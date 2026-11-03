@@ -834,6 +834,49 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/LambVectorCube
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSLambVectorCube ./horses3d.ns LambVectorCube.control
         if: '!cancelled()'
+
+#
+# 53) Forward facing step with SVV
+# --------------------------------
+      - name: Build NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSForwardFacingStepSVV ./horses3d.ns FFS_SVV.control
+        if: '!cancelled()'
+#
+# 54) Taylor-Green vortex with SVV-LES
+# ------------------------------------
+      - name: Build NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSTaylorGreenSVVLES ./horses3d.ns TaylorGreenSVVLES.control
+        if: '!cancelled()'
+#
+# 55) Mach 2 cylinder with GMM shock capturing
+# --------------------------------------------
+      - name: Build NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMM ./horses3d.ns CylinderGMM.control
+        if: '!cancelled()'
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################
