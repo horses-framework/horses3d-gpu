@@ -883,20 +883,19 @@ jobs:
 # 22) Forward facing step with SVV
 # --------------------------------
 
-# Debug builds stop in Face_AdaptSolToFace: the 2D mesh has order 0 in one direction, and anisotropic faces are not projected
-      # - name: Build ForwardFacingStepSVV
-      #   working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build ForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run ForwardFacingStepSVV
-      #   working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns FFS_SVV.control
-      #   if: '!cancelled()'
+      - name: Run ForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns FFS_SVV.control
+        if: '!cancelled()'
 
 #
 # 23) Forward facing step with SSPRK33 and limiter
