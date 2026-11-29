@@ -1363,6 +1363,22 @@
 
          call self % storage % destruct()
          call self % storage % construct ( NNew(1), NNew(2), NNew(3), computeGradients, anJacobian, prevSol_num,0)
+!
+!        Shock-capturing sensor: construct resets it to 1 (a shock), the element keeps its value
+!        ---------------------------------------------------------------------------------------
+         self % storage % sensor       = tempStorage % sensor
+         self % storage % prev_sensor  = tempStorage % prev_sensor
+         self % storage % first_sensed = tempStorage % first_sensed
+#ifdef NAVIERSTOKES
+!
+!        Shock capturing: HexMesh_AllocateStorage allocates the artificial viscous
+!        flux, so it is rebuilt here at the new order
+!        -------------------------------------------------------------------------
+         if ( allocated(tempStorage % AviscContravariantFlux) ) then
+            allocate( self % storage % AviscContravariantFlux(1:NCONS, 0:NNew(1), 0:NNew(2), 0:NNew(3), 1:NDIM) )
+            self % storage % AviscContravariantFlux = 0.0_RP
+         end if
+#endif
 
          call tempStorage % InterpolateSolution (self % storage, nodes, saveGradients)
 

@@ -149,7 +149,7 @@ module ShockCapturing
 
    public :: SCdev_isActive
    public :: SC_ComputeElementAviscFlux, SC_ProlongAviscFluxToFaces
-   public :: SC_UpdateSensorOnDevice, SC_UpdateHostArtificialDiss
+   public :: SC_UpdateSensorOnDevice, SC_UpdateHostArtificialDiss, SC_FitToMesh
 !
 !  ========
    contains
@@ -848,6 +848,21 @@ module ShockCapturing
       end do
 
    end subroutine SC_UpdateHostArtificialDiss
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
+   subroutine SC_FitToMesh(mesh)
+!
+!     Data that depends on the orders of the mesh: only SVV has some. The orders
+!     change with p-adaptation, and are lower on the truncation-error sensor's
+!     coarse mesh and on the multigrid levels.
+!
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+
+      if (SCdev_isSVV(1)) call SVV % FitDeviceData(mesh)
+
+   end subroutine SC_FitToMesh
 !
 !///////////////////////////////////////////////////////////////////////////////
 !

@@ -341,6 +341,11 @@ module SpatialDiscretization
 !
          INTEGER :: k
 !
+!        Shock capturing: SVV filters of the orders of this mesh, which the host path below reads
+!        (multigrid levels of the truncation-error estimates are evaluated here first)
+!        -----------------------------------------------------------------------------------------
+         if (SCdev_isActive) call SC_FitToMesh(mesh)
+!
 !        -----------------------------------------
 !        Prolongation of the solution to the faces
 !        -----------------------------------------
@@ -1318,6 +1323,10 @@ module SpatialDiscretization
          implicit none
          type(HexMesh), intent(inout) :: mesh
          integer :: eID
+
+!$omp single
+         call SC_FitToMesh(mesh)
+!$omp end single
 
          !$acc parallel loop gang present(mesh) async(1)
          do eID = 1, size(mesh % elements)

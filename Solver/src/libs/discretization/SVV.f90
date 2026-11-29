@@ -71,6 +71,7 @@ module SpectralVanishingViscosity
          procedure :: ConstructFilter    => SVV_ConstructFilter
          procedure :: ComputeInnerFluxes => SVV_ComputeInnerFluxes
          procedure :: UpdateFilters      => SVV_UpdateFilters
+         procedure :: FitDeviceData      => SVV_FitDeviceData
          procedure :: Describe           => SVV_Describe
          procedure :: destruct           => SVV_destruct
    end type SVV_t
@@ -276,8 +277,8 @@ module SpectralVanishingViscosity
          SVVdev_lowPass = (self % filterType == LPASS_FILTER)
          !$acc update device(SVVdev_kind, SVVdev_lowPass)
 !
-!        Sized for the orders at start-up: like the filters, it does not follow
-!        a change of order during the run
+!        Sized for the orders at start-up; SVV_FitDeviceData follows a change
+!        of order during the run
 !
          safedeallocate(SVVdev_W)
          safedeallocate(SVVdev_mu)
@@ -354,6 +355,67 @@ module SpectralVanishingViscosity
          !$acc update device(SVVdev_filter)
 
       end subroutine SVV_UpdateFilters
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine SVV_FitDeviceData(self, mesh)
+!
+!        Fit the device data to the orders of mesh, which p-adaptation changes,
+!        and which are lower on the truncation-error sensor's coarse mesh and
+!        on the multigrid levels: filters of new orders, and per-element scratch
+!        for the largest orders and number of elements seen so far. Cheap enough
+!        for every call: three maxval and a loop over the orders.
+!
+         use HexMeshClass, only: HexMesh
+         implicit none
+         class(SVV_t)                 :: self
+         type(HexMesh), intent(in)    :: mesh
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer :: N, nEl, Nmx(NDIM)
+         logical :: newFilter
+
+         nEl = size(mesh % elements)
+         Nmx = [maxval(mesh % Nx), maxval(mesh % Ny), maxval(mesh % Nz)]
+!
+!        Filters of every order that has nodal storage (the elements' orders have it)
+!        ----------------------------------------------------------------------------
+         newFilter = .false.
+         do N = 0, min(maxval(Nmx), Nmax, ubound(NodalStorage, 1))
+            if ( NodalStorage(N) % Constructed .and. .not. self % filters(N) % constructed ) then
+               call self % ConstructFilter(N)
+               SVVdev_filter(0:N, 0:N, N) = self % filters(N) % Q
+               newFilter = .true.
+            end if
+         end do
+         if ( newFilter ) then
+            !$acc wait(1)
+            !$acc update device(SVVdev_filter)
+         end if
+
+         if ( .not. allocated(SVVdev_W) ) return
+         if (       Nmx(1) <= ubound(SVVdev_W, 2) .and. Nmx(2) <= ubound(SVVdev_W, 3) &
+              .and. Nmx(3) <= ubound(SVVdev_W, 4) .and. nEl    <= ubound(SVVdev_W, 6) ) return
+!
+!        Larger scratch: its values need not be kept, each element call fills them
+!        -------------------------------------------------------------------------
+         Nmx = max(Nmx, [ubound(SVVdev_W, 2), ubound(SVVdev_W, 3), ubound(SVVdev_W, 4)])
+         nEl = max(nEl, ubound(SVVdev_W, 6))
+         !$acc wait(1)
+         deallocate(SVVdev_W, SVVdev_mu)
+         allocate(SVVdev_W(1:NCONS, 0:Nmx(1), 0:Nmx(2), 0:Nmx(3), 1:NDIM, 1:nEl))
+         allocate(SVVdev_mu(1:2, 0:Nmx(1), 0:Nmx(2), 0:Nmx(3), 1:nEl))
+         if ( size(SVVdev_diss) < nEl ) then
+            deallocate(SVVdev_diss)
+            allocate(SVVdev_diss(1:nEl))
+            SVVdev_diss = 0.0_RP
+            !$acc update device(SVVdev_diss)
+         end if
+
+      end subroutine SVV_FitDeviceData
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////
 !
