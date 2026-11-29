@@ -1192,6 +1192,15 @@ module ShockCapturing
 
       end select
 !
+!     The flux kernel (SC_ArtificialViscousFlux_0D, CPU and GPU) has the
+!     Guermond-Popov flux of entropy variables only, whatever the host pointer
+!     ------------------------------------------------------------------------
+      if ( self % fluxType == SC_GP_ID .and. grad_vars /= GRADVARS_ENTROPY ) then
+         write(STD_OUT,*) "ERROR. SC_ArtificialViscousFlux_0D has the Guermond-Popov (2014) ", &
+                          "artificial viscosity for Entropy gradient variables only"
+         error stop
+      end if
+!
 !     Flat copy for the device kernels (pushed by SC_SyncDeviceConfig)
 !     ---------------------------------------------------------------
       SCdev_hasMethod(region) = .true.
