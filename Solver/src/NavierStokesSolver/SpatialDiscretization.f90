@@ -255,6 +255,14 @@ module SpatialDiscretization
          else
             HOElements = .false.
          end if
+!
+!        The multi-level time derivative (Euler RK3) does not compute the artificial viscosity
+!        ------------------------------------------------------------------------------------
+         if (HOElements .and. SCdev_isActive) then
+            write(STD_OUT,'(A)') "ERROR. Shock capturing is not available with 'Explicit method = Euler RK3'."
+            errorMessage(STD_OUT)
+            error stop
+         end if
 
          call SetBoundaryConditionsEqn(NS_BC)
 !
