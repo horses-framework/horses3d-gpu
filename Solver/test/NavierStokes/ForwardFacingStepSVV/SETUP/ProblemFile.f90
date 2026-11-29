@@ -525,7 +525,7 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=29)                  :: testName = "Forward Facing Step (SVV)"
             type(FTAssertionsManager), pointer :: sharedManager
-            real(kind=RP), parameter           :: SVVdiss = 7.56510e-8_RP
+            real(kind=RP), parameter           :: SVVdiss = 3.2662914953011934e-5_RP
             real(kind=RP), parameter           :: res(5) = [ 3593.8000_RP, &
                                                              870.3135_RP, &
                                                              208.6886_RP, &
@@ -560,9 +560,10 @@ end module ProblemFileFunctions
                                tol           = 1.0e-3_RP, &
                                msg           = "Energy residual")
 
-            call FTAssertEqual(expectedValue = svvDiss, &
-                               actualValue   = monitors % volumeMonitors(1) % values(1,1), &
-                               tol           = 1.0e-3_RP, &
+!           As a ratio: FTAssertEqual compares absolutely below the tolerance
+            call FTAssertEqual(expectedValue = 1.0_RP, &
+                               actualValue   = monitors % volumeMonitors(1) % values(1,1) / SVVdiss, &
+                               tol           = 1.0e-7_RP, &
                                msg           = "SVV dissipation")
 
             call sharedManager % summarizeAssertions(title = testName,iUnit = 6)
@@ -572,7 +573,7 @@ end module ProblemFileFunctions
                write(6,*) "This test checks if: "
                write(6,*) "   - The restart file was read correctly (changes in output file format)"
                write(6,*) "   - The residuals are 'exact' (1e-3)"
-               write(6,*) "   - The SVV dissipation is 'exact' (1e-3)"
+               write(6,*) "   - The SVV dissipation is 'exact' (1e-7 relative)"
             else
                write(6,*) testName, " ... Failed"
                error stop 99

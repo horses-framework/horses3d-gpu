@@ -546,7 +546,7 @@ end module ProblemFileFunctions
             TYPE(FTAssertionsManager), POINTER :: sharedManager
             real(kind=RP), parameter           :: kinEn = 0.12499999968280391_RP
             real(kind=RP), parameter           :: kinEnRate = -7.6138351130710094e-8_RP
-            real(kind=RP), parameter           :: SVVdiss = 7.7873340678919037e-8_RP
+            real(kind=RP), parameter           :: SVVdiss = 2.6074138500269587e-8_RP
             real(kind=RP), parameter           :: res(5) = [ 9.6089299201416065e-5_RP,   &
                                                              0.12704234777396151_RP,   &
                                                              0.12704234731965755_RP,   &
@@ -592,8 +592,9 @@ end module ProblemFileFunctions
                                tol           = 1.0e-7_RP, &
                                msg           = "Kinetic energy rate")
 
-            call FTAssertEqual(expectedValue = svvDiss + 1.0_RP, &
-                               actualValue   = monitors % volumeMonitors(3) % values(1,1) + 1.0_RP, &
+!           As a ratio: FTAssertEqual compares absolutely below the tolerance
+            call FTAssertEqual(expectedValue = 1.0_RP, &
+                               actualValue   = monitors % volumeMonitors(3) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &
                                msg           = "SVV dissipation")
 

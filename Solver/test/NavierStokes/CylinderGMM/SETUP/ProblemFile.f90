@@ -525,23 +525,26 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=*), parameter        :: testName = "Cylinder (shock capturing with GMM)"
             type(FTAssertionsManager), pointer :: sharedManager
-            real(kind=RP), parameter           :: res(5) = [ 136.8806_RP, &
-                                                             44.4832_RP, &
+!           Continuity, x-momentum and energy to 1e-5: shock capturing changes them by 6e-5. The y- and
+!           z-momentum residuals depend on which elements the GMM sensor flags, which differs between
+!           compilers (e.g. gfortran and nvfortran), so they keep a loose tolerance.
+            real(kind=RP), parameter           :: res(5) = [ 136.88061149_RP, &
+                                                             44.483226631_RP, &
                                                              0.0_RP, &
                                                              165.9623_RP, &
-                                                             156.9187_RP  ]
+                                                             156.91869290_RP  ]
 
             call initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
             call FTAssertEqual(expectedValue = res(1), &
                                actualValue   = monitors % residuals % values(1,1), &
-                               tol           = 1.0e-3_RP, &
+                               tol           = 1.0e-5_RP, &
                                msg           = "Continuity residual")
 
             call FTAssertEqual(expectedValue = res(2), &
                                actualValue   = monitors % residuals % values(2,1), &
-                               tol           = 1.0e-3_RP, &
+                               tol           = 1.0e-5_RP, &
                                msg           = "X-momentum residual")
 
             call FTAssertEqual(expectedValue = res(3) + 1.0_RP, &
@@ -556,7 +559,7 @@ end module ProblemFileFunctions
 
             call FTAssertEqual(expectedValue = res(5), &
                                actualValue   = monitors % residuals % values(5,1), &
-                               tol           = 1.0e-3_RP, &
+                               tol           = 1.0e-5_RP, &
                                msg           = "Energy residual")
 
             call sharedManager % summarizeAssertions(title = testName,iUnit = 6)
@@ -564,7 +567,7 @@ end module ProblemFileFunctions
             if ( sharedManager % numberOfAssertionFailures() == 0 ) then
                write(6,*) testName, " ... Passed"
                write(6,*) "This test checks if: "
-               write(6,*) "   - The residuals are 'exact' (1e-3)"
+               write(6,*) "   - The residuals are 'exact' (1e-5, y- and z-momentum 1e-3)"
             else
                write(6,*) testName, " ... Failed"
                error stop 99
