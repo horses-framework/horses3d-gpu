@@ -553,6 +553,7 @@ module SpatialDiscretization
                end if
             end if
 !$omp end single
+            if ( flowIsNavierStokes .and. ShockCapturingDriver % isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
 !
 !           **************************************
 !           Compute Riemann solver of shared faces
@@ -1336,6 +1337,7 @@ module SpatialDiscretization
 
          call SC_UpdateHostArtificialDiss(mesh)
          call SC_ProlongAviscFluxToFaces(mesh)
+         call RotateRotaryFacesAviscFlux(mesh)
 
       end subroutine TimeDerivative_ComputeArtificialViscosity
 !

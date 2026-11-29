@@ -22,6 +22,7 @@ module RotaryFaceRotations
    private
    public RotateRotaryFacesSolution, RotateRotaryFacesGradients
    public RotateRotaryMPIFacesSolution, RotateRotaryMPIFacesGradients
+   public RotateRotaryFacesAviscFlux, RotateRotaryMPIFacesAviscFlux
    public RotateBackRotaryFacesGradientFlux, RotateBackRotaryFacesFlux
    public CountRotaryFaces
 
@@ -146,6 +147,71 @@ module RotaryFaceRotations
 !$acc wait(1)
 !$omp end do
    end subroutine RotateRotaryMPIFacesGradients
+
+   subroutine RotateRotaryFacesAviscFlux(self)
+!
+!     Interior faces: rotate the shock-capturing artificial viscous flux prolonged to side 2. Its momentum rows
+!     are a vector, so they are averaged with side 1's in side 1's frame; RotateBackRotaryFacesFlux returns the
+!     result to side 2's frame.
+!
+      implicit none
+      type(HexMesh), intent(inout) :: self
+      integer                          :: iEl, eID, k, fID, i, j, nEl
+
+      if (.not. rotationParams % periodicEnabled) return
+
+      nEl = size(self % elements)
+!$omp barrier   ! The shock-capturing prolongation before this one is not work-shared
+!$omp do schedule(runtime) private(eID, k, fID, i, j)
+!$acc parallel loop gang present(self) private(eID, fID) async(1)
+      do iEl = 1, nEl
+         eID = iEl
+         !$acc loop seq
+         do k = 1, 6
+            fID = self % elements(eID) % faceIDs(k)
+            if (.not. IsRotarySide2(self % faces(fID), self % elements(eID) % faceSide(k))) cycle
+            !$acc loop vector collapse(2)
+            do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
+               self % faces(fID) % storage(2) % AviscFlux(2:4,i,j) = &
+                  RotateVectorAroundAxis(self % faces(fID) % storage(2) % AviscFlux(2:4,i,j), &
+                                         -self % faces(fID) % rotaryAngle, rotationParams % axis)
+            end do ; end do
+         end do
+      end do
+!$acc end parallel loop
+!$acc wait(1)
+!$omp end do
+   end subroutine RotateRotaryFacesAviscFlux
+
+   subroutine RotateRotaryMPIFacesAviscFlux(self)
+!
+!     MPI faces: rotate the received shock-capturing artificial viscous flux into the frame of the local side
+!
+      implicit none
+      type(HexMesh), intent(inout) :: self
+      integer                          :: iFace, fID, side, i, j
+      real(kind=RP)                    :: angle
+
+      if (.not. rotationParams % periodicEnabled) return
+
+!$omp do schedule(runtime) private(fID, side, angle, i, j)
+!$acc parallel loop gang present(self) private(fID, side, angle) async(1)
+      do iFace = 1, size(self % faces_mpi)
+         fID = self % faces_mpi(iFace)
+         if (self % faces(fID) % rotaryAngle == 0.0_RP) cycle
+         side  = ReceivedSide(self % faces(fID))
+         angle = merge(-1.0_RP, 1.0_RP, side == 2) * self % faces(fID) % rotaryAngle
+         !$acc loop vector collapse(2)
+         do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
+            self % faces(fID) % storage(side) % AviscFlux(2:4,i,j) = &
+               RotateVectorAroundAxis(self % faces(fID) % storage(side) % AviscFlux(2:4,i,j), &
+                                      angle, rotationParams % axis)
+         end do ; end do
+      end do
+!$acc end parallel loop
+!$acc wait(1)
+!$omp end do
+   end subroutine RotateRotaryMPIFacesAviscFlux
 
    subroutine RotateBackRotaryFacesGradientFlux(self, no_of_faces, face_ids)
 !
