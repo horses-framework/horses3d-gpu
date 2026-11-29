@@ -61,7 +61,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openmpi-bin libopenmpi-dev
-          export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
           mpif90 --version
           mpif90 --showme
           mpicc --version
@@ -74,12 +73,23 @@ jobs:
           mpifort --showme
           gcc --version
 
-      # Install gmsh (used to generate test meshes from their .geo sources)
-      - name: Install gmsh
+      # Meshes repository and Gmsh (Python API), available to all the tests:
+      #   $HORSES3D_MESHES_DIR : clone of https://github.com/horses-framework/horses3d-meshes
+      #   $GMSH_PYTHON         : Python interpreter with the gmsh module, to run the mesh scripts
+      - name: Checkout horses3d-meshes
+        uses: actions/checkout@v3
+        with:
+          repository: horses-framework/horses3d-meshes
+          path: horses3d-meshes
+
+      - name: Install Gmsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gmsh
-          gmsh --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglu1-mesa libgl1 libxcursor1 libxft2 libxinerama1 libfontconfig1
+          python3 -m venv "$RUNNER_TEMP/gmsh-venv"
+          "$RUNNER_TEMP/gmsh-venv/bin/pip" install -q gmsh
+          echo "HORSES3D_MESHES_DIR=$GITHUB_WORKSPACE/horses3d-meshes" >> $GITHUB_ENV
+          echo "GMSH_PYTHON=$RUNNER_TEMP/gmsh-venv/bin/python" >> $GITHUB_ENV
 
       # # Install parallel HDF5 (OpenMPI version)
       # - name: Install HDF5 (parallel, OpenMPI)
@@ -93,7 +103,6 @@ jobs:
       - name: Install HDF5 (gnu)
         if: (matrix.compiler == 'gfortran') 
         run: |
-          export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
           wget "https://support.hdfgroup.org/ftp/HDF5/releases/hdf5-1.12/hdf5-1.12.0/src/hdf5-1.12.0.tar.gz"
           tar -xvf hdf5-1.12.0.tar.gz
           cd hdf5-1.12.0
@@ -119,9 +128,8 @@ jobs:
       # # UNCOMMENT TO USE CACHED IFORT 
       # #  if: (steps.cache-intel-compilers.outputs.cache-hit != 'true')
       #   run: |
-      #     wget https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
-      #     sudo apt-key add GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
-      #     sudo add-apt-repository "deb https://apt.repos.intel.com/oneapi all main"
+      #     wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi-archive-keyring.gpg > /dev/null
+      #     echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" | sudo tee /etc/apt/sources.list.d/oneAPI.list
       #     sudo apt-get update
 
       # - name: Install Intel oneAPI
@@ -139,6 +147,9 @@ jobs:
       - name: Install METIS (intel)
         # if: (steps.cache-metis.outputs.cache-hit != 'true')
         # wget "http://glaros.dtc.umn.edu/gkhome/fetch/sw/metis/metis-5.1.0.tar.gz" (OLD LINK TO METIS)
+        # CMake 4 (ubuntu-latest) rejects METIS 5.1.0's cmake_minimum_required(VERSION 2.8)
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: 3.5
         if: (matrix.compiler == 'ifort') 
         run: |
           # source /opt/intel/oneapi/setvars.sh || true
@@ -155,9 +166,11 @@ jobs:
       - name: Install METIS (gnu)
       # if: (steps.cache-metis.outputs.cache-hit != 'true')
       # wget "http://glaros.dtc.umn.edu/gkhome/fetch/sw/metis/metis-5.1.0.tar.gz" (OLD LINK TO METIS)
+        # CMake 4 (ubuntu-latest) rejects METIS 5.1.0's cmake_minimum_required(VERSION 2.8)
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: 3.5
         if: (matrix.compiler == 'gfortran') 
         run: |
-          export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
           wget "https://src.fedoraproject.org/lookaside/pkgs/metis/metis-5.1.0.tar.gz/5465e67079419a69e0116de24fce58fe/metis-5.1.0.tar.gz" 
           tar -xvf metis-5.1.0.tar.gz
           cd metis-5.1.0
@@ -190,8 +203,6 @@ jobs:
       - name: Compile horses3d
         working-directory: ./Solver
         run: |
-         export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
-          
          # Compile the code
          make allclean MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}" EXTRA_LDFLAGS="$EXTRA_LINK_FLAGS"
          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
@@ -207,14 +218,12 @@ jobs:
       - name: Build unit test WallShearStress
         working-directory: ./Solver/test/Components/WallShearStress
         run: |
-         export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
          make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
       - name: Run unit test WallShearStress
         working-directory: ./Solver/test/Components/WallShearStress
         run: |
-         export OMPI_FCFLAGS="-DOMPI_SKIP_MPIF08" # deactivate mpi_f08 interface to avoid compilation problems
          make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
@@ -1426,7 +1435,8 @@ jobs:
         working-directory: ./Solver/test/Euler/IsentropicVortex
         run: |
           # source /opt/intel/oneapi/setvars.sh || true
-          (cd MESH && gmsh -3 isentropicvortex2D.geo -o isentropicvortex2D.msh)
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/isentropic-vortex/isentropic_vortex_2d.py" -o MESH/isentropicvortex2D.msh
           (cd SETUP && make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}")
         if: '!cancelled()'
 
@@ -1435,6 +1445,23 @@ jobs:
         run: |
           # source /opt/intel/oneapi/setvars.sh || true
           mpiexec --oversubscribe -n 8 ./horses3d.ns IsentropicVortex.control
+        if: '!cancelled()'
+
+#
+# 52) Rotary periodic
+# ----------------
+      - name: Setup RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/RotaryPeriodic.msh
+          (cd SETUP && make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}")
+        if: '!cancelled()'
+
+      - name: Run RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns RotaryPeriodic.control
         if: '!cancelled()'
 
 #
