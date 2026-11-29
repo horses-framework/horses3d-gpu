@@ -2,7 +2,7 @@
 module ShockCapturing
 
    use SMConstants,                only: RP, STD_OUT, LINE_LENGTH, NDIM, IX, IY, IZ
-   use PhysicsStorage,             only: NCONS, NGRAD
+   use PhysicsStorage,             only: NCONS, NGRAD, flowIsNavierStokes
    use FluidData,                  only: dimensionless
    use Utilities,                  only: toLower
    use DGSEMClass,                 only: ComputeTimeDerivative_f, DGSem
@@ -138,8 +138,8 @@ module ShockCapturing
    real(RP) :: SCdev_sqrtAlpha2(2)   = 0.0_RP
    real(RP) :: SCdev_sqrtMu2Alpha(2) = 0.0_RP
 !
-!  copyin, so that the defaults reach the device also when
-!  Initialize_ShockCapturing is not called (Euler)
+!  copyin, so that the defaults are on the device before
+!  Initialize_ShockCapturing pushes the configuration (SC_SyncDeviceConfig)
 !
    !$acc declare copyin(SCdev_isActive)
    !$acc declare copyin(SCdev_hasMethod, SCdev_update, SCdev_fluxType)
@@ -297,7 +297,11 @@ module ShockCapturing
       implicit none
       type(SCdriver_t), intent(in) :: self
 
-      SCdev_isActive = self % isActive
+!
+!     The artificial viscosity acts in Navier-Stokes flows only, as in legacy:
+!     with Euler the sensor is computed, but nothing is applied
+!
+      SCdev_isActive = self % isActive .and. flowIsNavierStokes
 
       !$acc update device(SCdev_isActive)
       !$acc update device(SCdev_hasMethod, SCdev_update, SCdev_fluxType)
@@ -909,6 +913,10 @@ module ShockCapturing
       call Subsection_Header("Shock-Capturing")
 
       call self % sensor % Describe()
+
+      if (.not. flowIsNavierStokes) then
+         write(STD_OUT,"(30X,A,A)") "->", " Euler flow: the sensor is computed, but no artificial viscosity is applied"
+      end if
 
       if (allocated(self % method1)) then
          write(STD_OUT,*) ""

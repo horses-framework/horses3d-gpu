@@ -460,7 +460,7 @@ module SpatialDiscretization
 !        Shock-capturing (artificial viscosity)
 !        *******************************
 !
-         if (ShockCapturingDriver % isActive) then
+         if (SCdev_isActive) then
             call TimeDerivative_ComputeArtificialViscosity(mesh)
          end if
 !
@@ -477,7 +477,7 @@ module SpatialDiscretization
 
 #if defined(_HAS_MPI_)
 !$omp single
-         if (ShockCapturingDriver % isActive) then
+         if (SCdev_isActive) then
             call mesh % UpdateMPIFacesAviscflux(NCONS)
          end if
 !$omp end single
@@ -547,13 +547,13 @@ module SpatialDiscretization
 
 !$omp single
             if ( flowIsNavierStokes ) then
-               if ( ShockCapturingDriver % isActive ) then
+               if ( SCdev_isActive ) then
                   call mpi_barrier(MPI_COMM_WORLD, ierr)     ! TODO: This can't be the best way :(
                   call mesh % GatherMPIFacesAviscflux(NCONS)
                end if
             end if
 !$omp end single
-            if ( flowIsNavierStokes .and. ShockCapturingDriver % isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
+            if ( SCdev_isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
 !
 !           **************************************
 !           Compute Riemann solver of shared faces
@@ -817,7 +817,7 @@ module SpatialDiscretization
 
 #if defined(_HAS_MPI_)
 !$omp single
-         if (ShockCapturingDriver % isActive) then
+         if (SCdev_isActive) then
             call mesh % UpdateMPIFacesAviscflux(NCONS)
          end if
 !$omp end single
@@ -880,7 +880,7 @@ module SpatialDiscretization
 
 !$omp single
             if ( flowIsNavierStokes ) then
-               if ( ShockCapturingDriver % isActive ) then
+               if ( SCdev_isActive ) then
                   call mpi_barrier(MPI_COMM_WORLD, ierr)     ! TODO: This can't be the best way :(
                   call mesh % GatherMPIFacesAviscflux(NCONS)
                end if
