@@ -988,6 +988,23 @@ jobs:
         if: '!cancelled()'
 
 #
+# 27b) Mach 2 cylinder with GMM shock capturing, standard (not split) form
+# ------------------------------------------------------------------------
+#     Coverage test only: the shock-capturing AV branch of the standard-form volume
+#     integral. This combination has not been validated (see the control file).
+      - name: Build CylinderGMMStandard
+        working-directory: ./Solver/test/NavierStokes/CylinderGMMStandard/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run CylinderGMMStandard
+        working-directory: ./Solver/test/NavierStokes/CylinderGMMStandard
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderGMMStandard.control
+        if: '!cancelled()'
+
+#
 # 28) Cylinder with Reinforcement Learning p-adaptation
 # --------------------------------------------
 # GPU

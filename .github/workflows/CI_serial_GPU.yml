@@ -877,6 +877,21 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/CylinderGMM
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMM ./horses3d.ns CylinderGMM.control
         if: '!cancelled()'
+#
+# 55b) Mach 2 cylinder with GMM shock capturing, standard (not split) form
+# ------------------------------------------------------------------------
+#     Coverage test only; this combination has not been validated (see the control file)
+      - name: Build NSCylinderGMMStandard
+        working-directory: ./Solver/test/NavierStokes/CylinderGMMStandard/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSCylinderGMMStandard
+        working-directory: ./Solver/test/NavierStokes/CylinderGMMStandard
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMMStandard ./horses3d.ns CylinderGMMStandard.control
+        if: '!cancelled()'
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################
