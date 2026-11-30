@@ -320,6 +320,13 @@ module Storage
 !
 !        gamma and R for Pressure(Q) in the gradient-variable conversions
 !        ----------------------------------------------------------------
+!        horses2plt never constructs the NS physics, so thermodynamics was never
+!        set (its fields have no default value) and Pressure(Q) did not use the
+!        run's gamma: converting entropy-variable gradients, which divide by p,
+!        gave NaN. The NS solver saves gamma and R in the reference values of
+!        every solution file. Files that hold no gamma (saved as 0) skip this
+!        and keep the old behaviour.
+!
          if (self % refs(GAMMA_REF) > 1.0_RP) call SetThermodynamicsFromRefs(self % refs)
 !
 !        Read coordinates
@@ -637,6 +644,10 @@ module Storage
 !        Thermodynamics from the reference values of a solution file,
 !        as in PhysicsStorage_NS (ThermodynamicsAir)
 !        *************************************************************
+!        Every derived field is computed from gamma and R with the same
+!        formulas as ThermodynamicsAir, in the same order of the
+!        Thermodynamics_t components (name, R, gamma, sqrtGamma,
+!        gammaMinus1, ..., cp, cv, bulk viscosity ratio).
          use FluidData, only: Thermodynamics_t, SetThermodynamics
          implicit none
          real(kind=RP), intent(in) :: refs(NO_OF_SAVED_REFS)

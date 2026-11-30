@@ -258,6 +258,12 @@ module SpatialDiscretization
 !
 !        The multi-level time derivative (Euler RK3) does not compute the artificial viscosity
 !        ------------------------------------------------------------------------------------
+!        TimeDerivative_ComputeQDotHO (the HO_Elements path) never calls
+!        TimeDerivative_ComputeArtificialViscosity, but it still exchanges the MPI
+!        AV fluxes and uses computeElementInterfaceFlux, which subtracts the face
+!        AviscFlux. It would apply a stale AV on the faces and none in the
+!        volume, so the run stops instead of giving a silently wrong answer.
+!
          if (HOElements .and. SCdev_isActive) then
             write(STD_OUT,'(A)') "ERROR. Shock capturing is not available with 'Explicit method = Euler RK3'."
             errorMessage(STD_OUT)
@@ -352,6 +358,10 @@ module SpatialDiscretization
 !        Shock capturing: SVV filters of the orders of this mesh, which the host path below reads
 !        (multigrid levels of the truncation-error estimates are evaluated here first)
 !        -----------------------------------------------------------------------------------------
+!        The isolated time derivative still uses the host (legacy) AV path:
+!        TimeDerivative_StrongVolumetricContribution -> ShockCapturingDriver % ComputeViscosity,
+!        whose SVV method reads SVV % filters(N) for the orders of this (coarser) mesh.
+!
          if (SCdev_isActive) call SC_FitToMesh(mesh)
 !
 !        -----------------------------------------
@@ -468,6 +478,11 @@ module SpatialDiscretization
 !        Shock-capturing (artificial viscosity)
 !        *******************************
 !
+!        Here because it needs the lifted gradients (ComputeGradient, before this
+!        routine), and must come before the volume integrals (which read the
+!        element AV flux) and before the MPI send and the face fluxes below (which
+!        read the face AV flux). It does not use mu_NS: the AV has its own viscosity.
+!
          if (SCdev_isActive) then
             call TimeDerivative_ComputeArtificialViscosity(mesh)
          end if
@@ -484,6 +499,13 @@ module SpatialDiscretization
          end select
 
 #if defined(_HAS_MPI_)
+!
+!        Send this rank's side of the MPI faces' AV flux (it waits for the face
+!        prolongation of TimeDerivative_ComputeArtificialViscosity). It is received
+!        by GatherMPIFacesAviscflux below, before the MPI face fluxes. The test was
+!        ShockCapturingDriver % isActive: it is SCdev_isActive now, so that Euler
+!        runs (no AV) do not exchange it either.
+!
 !$omp single
          if (SCdev_isActive) then
             call mesh % UpdateMPIFacesAviscflux(NCONS)
@@ -561,6 +583,11 @@ module SpatialDiscretization
                end if
             end if
 !$omp end single
+!
+!           The received side of a rotary periodic MPI face is in the neighbour's
+!           frame: rotate its momentum rows, as is done above for the solution
+!           and the gradients
+!
             if ( SCdev_isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
 !
 !           **************************************
@@ -1328,6 +1355,19 @@ module SpatialDiscretization
 !
 !        Artificial viscous flux of every element, prolonged to the faces
 !
+!        The device path of the shock capturing (see the header of ShockCapturing.f90):
+!          1. SC_FitToMesh: SVV filters and scratch for the current orders (host)
+!          2. one gang per element: storage % AviscContravariantFlux
+!          3. SVV dissipation back to the host, for the monitors
+!          4. element AV flux -> face storage(1|2) % AviscFlux
+!          5. rotary periodic faces: side 2 into side 1's frame
+!        All kernels go to async queue 1, in this order; the routines that need
+!        the results on the host (3, and the MPI send later) wait on that queue.
+!        On CPU builds the OpenACC directives are inactive and this is plain host code.
+!
+!        It is called from inside the OpenMP parallel region of ComputeTimeDerivative.
+!        SC_FitToMesh may reallocate module arrays, so it runs on one thread.
+!
          use HexMeshClass
          implicit none
          type(HexMesh), intent(inout) :: mesh
@@ -1417,6 +1457,11 @@ module SpatialDiscretization
 !
 !           Artificial viscosity, with the sign of the viscous flux
 !           -------------------------------------------------------
+!           contravariantFlux holds F_inviscid - F_viscous here; the AV is one
+!           more viscous flux, so it is subtracted, as the host path does
+!           (contravariantFlux = inviscid - viscous - Avisc). It is added before
+!           the single weak volume integral, so the AV costs no extra integral.
+!
             if (SCdev_isActive) then
                !$acc loop vector collapse(3)
                do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
@@ -1498,6 +1543,11 @@ module SpatialDiscretization
 !
 !        Artificial viscosity, with the sign of the viscous flux
 !        -------------------------------------------------------
+!        Split form: contravariantFlux holds the (negative) viscous flux only,
+!        the inviscid part being the two-point split flux below. The AV is
+!        subtracted from it, as in the host path, where the AV is added to the
+!        viscous flux of the split form.
+!
          if (SCdev_isActive) then
             !$acc loop vector collapse(3)
             do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
@@ -1613,6 +1663,17 @@ module SpatialDiscretization
 !
 !           Artificial viscosity: average of both sides
 !           -------------------------------------------
+!           FStar(1) is the Riemann flux and FStar(2) the viscous flux, both per
+!           unit area, hence the face Jacobian. AviscFlux(1) and AviscFlux(2) are
+!           the prolonged contravariant AV fluxes of the two elements, which
+!           already contain the face Jacobian (Ja^i . F at the face), and side 2
+!           was stored with its sign flipped (Face_AdaptAviscToFace), so both are
+!           in the direction of the face normal. Their average is the central AV
+!           flux, the one legacy used (the commented-out Avisc_flux in
+!           computeMPIFaceFlux before this change), with the viscous sign.
+!           The test is outside the node loop so that runs without shock
+!           capturing keep the original loop unchanged.
+!
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
                   fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
@@ -1689,6 +1750,9 @@ module SpatialDiscretization
 !
 !           Artificial viscosity (see computeElementInterfaceFlux)
 !           ------------------------------------------------------
+!           The other side's AviscFlux came from the neighbour rank
+!           (GatherMPIFacesAviscflux), already rotated on rotary periodic faces.
+!
             if (SCdev_isActive) then
                !$acc loop seq
                do eq = 1, NCONS
@@ -1813,6 +1877,16 @@ module SpatialDiscretization
 !                 Artificial viscosity, before FlowNeumann so that the wall
 !                 conditions act on it too (the Jacobian is applied below)
 !                 ---------------------------------------------------------
+!                 FStar(2) is the viscous flux per unit area at this point:
+!                 AviscFlux(1), the prolonged contravariant AV flux of the only
+!                 element, is divided by the face Jacobian to match, and is
+!                 added to it, so it enters (FStar(1) - FStar(2)) * J below
+!                 with the sign of the viscous flux. FlowNeumann then
+!                 overwrites the rows its boundary condition prescribes (a
+!                 no-slip wall: zero mass flux, and no heat flux if adiabatic)
+!                 for the sum, as for the viscous flux alone. The
+!                 wall-function branch above sets FStar(2) itself and adds no AV.
+!
                   if (SCdev_isActive) then
                      !$acc loop seq
                      do eq = 1, NCONS
@@ -1914,6 +1988,12 @@ module SpatialDiscretization
 !        Viscous flux computed from the gradients of the gradient variables
 !        selected by the user (grad_vars)
 !        ------------------------------------------------------------------
+!
+!        The volume and face viscous fluxes of this file called
+!        ViscousFlux_STATE directly, which was consistent only because the
+!        gradients were always those of the state. Now that the gradients follow
+!        grad_vars, the flux has to read them in the same variables: this is the
+!        device-safe select (no procedure pointer) that picks the matching flux.
 !
          !$acc routine seq
          implicit none

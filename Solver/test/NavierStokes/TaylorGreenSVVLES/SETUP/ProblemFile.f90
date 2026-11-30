@@ -593,6 +593,9 @@ end module ProblemFileFunctions
                                msg           = "Kinetic energy rate")
 
 !           As a ratio: FTAssertEqual compares absolutely below the tolerance
+!           (|actual - expected| <= tol when expected <= tol). The old check, SVVdiss + 1 against
+!           actual + 1 at 1e-7, accepted any |actual - SVVdiss| <= 1e-7, and SVVdiss ~ 1e-8: a zero
+!           dissipation (artificial viscosity off) passed. The ratio makes it a relative check at 1e-7.
             call FTAssertEqual(expectedValue = 1.0_RP, &
                                actualValue   = monitors % volumeMonitors(3) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &

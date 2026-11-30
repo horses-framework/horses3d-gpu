@@ -437,6 +437,12 @@
 
       select case (side)
       case(1)
+!
+!           Side 1 loops over the element's orders, side 2 over the face's. On the
+!           faces of meshes made 2D (see Face_AdaptSolToFace) the face has one more
+!           node in the extruded direction: side 1 leaves it unwritten here, side 2
+!           repeats the element value (min below).
+!
             !$acc loop vector collapse(3)
             do j=0,Nely ; do i=0,Nelx ; do eq = 1, nEqn
                select case (dir)
@@ -552,6 +558,13 @@
    ! Device version of Face_AdaptAviscFluxToFace, simplified as Face_AdaptSolToFace is:
    ! it takes into account rotation (and the sign change of the right side) but not
    ! projections. I.e., non-conforming (mortar) faces are not supported
+   !
+   ! AVn_e is the element's AV flux along its own outward normal, at the element's
+   ! face nodes (HexElement_ProlongAviscToFaces). The outward normal of the side-2
+   ! element points against the face normal, so side 2 is stored with a minus sign:
+   ! both sides then hold the flux along the face normal, and the face flux can use
+   ! their average directly (computeElementInterfaceFlux). The host version does the
+   ! same. min(i,Nelx), min(j,Nely): see Face_AdaptSolToFace (meshes made 2D).
    subroutine Face_AdaptAviscToFace(self, nEqn, Nelx, Nely, AVn_e, side)
       !$acc routine vector
       use MappedGeometryClass

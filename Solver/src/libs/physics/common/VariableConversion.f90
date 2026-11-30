@@ -40,6 +40,18 @@ module VariableConversion
 !     rho and mu are only used by the multiphase solver (density and chemical potential).
 !     ---------------------------------------------------------------------------------------
 !
+!     This is the single place where the state becomes gradient variables. Before, each
+!     caller picked its own conversion, and most NS callers hard-coded the state
+!     (NSGradientVariables_STATE) whatever "gradient variables" said; now all of them
+!     call this with the same gradVars, so the local gradients, the face jumps of the
+!     BR1/BR2/IP schemes and the boundary states of the wall BCs use the same variables:
+!        * HexMesh_ComputeLocalGradient_GradVars (element nodes)
+!        * BR1/BR2/IP interface, MPI and boundary routines (face nodes)
+!        * NoSlipWall, FreeSlipWall and Generic BCs (FlowGradVars)
+!     gradVars is passed in rather than read from grad_vars because the Cahn-Hilliard
+!     equation always uses the state (EllipticDiscretization % GradientVariables).
+!     It is "acc routine seq" and has no procedure pointers, so the device kernels call it.
+!
       pure subroutine GradientVariables_Selector(gradVars, nEqn, nGradEqn, Q, U, rho, mu)
          !$acc routine seq
          use SMConstants, only: RP

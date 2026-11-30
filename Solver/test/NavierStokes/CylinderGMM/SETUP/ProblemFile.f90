@@ -528,6 +528,9 @@ end module ProblemFileFunctions
 !           Continuity, x-momentum and energy to 1e-5: shock capturing changes them by 6e-5. The y- and
 !           z-momentum residuals depend on which elements the GMM sensor flags, which differs between
 !           compilers (e.g. gfortran and nvfortran), so they keep a loose tolerance.
+!           FTAssertEqual compares relatively when the expected value is above the tolerance (all of
+!           these), so 1e-5 here is a relative tolerance: a run with the artificial viscosity off fails.
+!           The old 1e-3 passed with it off, which is how the AV could go missing unnoticed.
             real(kind=RP), parameter           :: res(5) = [ 136.88061149_RP, &
                                                              44.483226631_RP, &
                                                              0.0_RP, &

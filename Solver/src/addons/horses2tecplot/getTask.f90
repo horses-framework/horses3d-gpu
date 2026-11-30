@@ -334,7 +334,14 @@ module getTask
          oldStats = controlVariables % logicalValueForKey("legacy stats")
          Lreference = controlVariables % getValueOrDefault("reference length (m)", 1.0_RP)
          hasExtraGradients = controlVariables % logicalValueForKey("has gradients")
-
+!
+!        Two settings come from the solver's "gradient variables" key:
+!        * grad_vars of the physics (SetGradientVariables, here), read by the
+!          physics routines that horses2plt calls and that select on grad_vars;
+!        * gradVarsOfSolution (SetGradientVariablesOfSolution, below), which says
+!          what the saved gradients are and sets the getVelocityGradients pointer.
+!        The --gradient-variables command-line flag sets only the second one.
+!
          if (controlVariables % containsKey("gradient variables")) then
             gradient_variables = controlVariables % stringValueForKey("gradient variables", LINE_LENGTH)
             call toLower(gradient_variables)

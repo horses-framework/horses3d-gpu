@@ -561,6 +561,9 @@ end module ProblemFileFunctions
                                msg           = "Energy residual")
 
 !           As a ratio: FTAssertEqual compares absolutely below the tolerance
+!           (|actual - expected| <= tol when expected <= tol). The old check, expected = SVVdiss ~ 1e-8
+!           with tol = 1e-3, passed for any value below 1e-3, zero included, so it could not tell that
+!           the artificial viscosity was off. The ratio makes it a relative check at 1e-7.
             call FTAssertEqual(expectedValue = 1.0_RP, &
                                actualValue   = monitors % volumeMonitors(1) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &

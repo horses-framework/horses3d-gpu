@@ -368,7 +368,11 @@ module FreeSlipWallBCClass
             !$acc loop vector collapse(2) private(Q, Q_aux, u_star, u_int)            
             do j = 0, mesh % faces(fID) % Nf(2)  ; do i = 0, mesh % faces(fID) % Nf(1)
                Q = mesh % faces(fID) % storage(1) % Q(:,i,j)
-
+!
+!              The BC's share of the gradient lifting is the jump between the wall state
+!              and the interior in the gradient variables, so it uses the same conversion
+!              as the local gradients and the interior faces (it was NSGradientVariables_STATE).
+!
                call GradientVariables_Selector(grad_vars, NCONS, NGRAD, Q, u_int, 0.0_RP, 0.0_RP)
 
                Q_aux(IRHO) = Q(IRHO)

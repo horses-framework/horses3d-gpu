@@ -154,6 +154,10 @@ module RotaryFaceRotations
 !     are a vector, so they are averaged with side 1's in side 1's frame; RotateBackRotaryFacesFlux returns the
 !     result to side 2's frame.
 !
+!     Same rotation, same angle sign and same element loop as RotateRotaryFacesSolution, applied to AviscFlux
+!     instead of Q; the mass and energy rows are scalars and stay as they are. Without it, the face average
+!     in computeElementInterfaceFlux would add momentum fluxes expressed in two different frames.
+!
       implicit none
       type(HexMesh), intent(inout) :: self
       integer                          :: iEl, eID, k, fID, i, j, nEl
@@ -186,6 +190,9 @@ module RotaryFaceRotations
    subroutine RotateRotaryMPIFacesAviscFlux(self)
 !
 !     MPI faces: rotate the received shock-capturing artificial viscous flux into the frame of the local side
+!
+!     As RotateRotaryMPIFacesSolution: the received side is side 2 or side 1 (ReceivedSide), and the angle
+!     changes sign accordingly. Called after GatherMPIFacesAviscflux has put the received side on the device.
 !
       implicit none
       type(HexMesh), intent(inout) :: self

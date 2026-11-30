@@ -1,6 +1,58 @@
 #include "Includes.h"
 module ShockCapturing
-
+!
+!  *****************************************************************************
+!
+!     Shock capturing: a sensor flags the troubled elements, and an artificial
+!     viscosity (AV) is added to the Navier-Stokes fluxes of those elements.
+!
+!     Sensor regions. Every element carries a sensor value s (storage % sensor),
+!     computed once per time step by the sensor (SC_detect):
+!        s <= 0      -> no artificial viscosity
+!        0 < s < 1   -> region 1, "Shock first method"  (method1)
+!        s >= 1      -> region 2, "Shock second method" (method2)
+!     A region without a method adds no viscosity. Each method is either
+!     "non-filtered" (SC_NoSVV_t: a viscous flux, physical or Guermond-Popov)
+!     or "SVV" (SC_SVV_t: the same kind of flux, spectrally filtered).
+!
+!     Two implementations of the same artificial viscosity live in this module:
+!
+!     1) Host path (legacy): SC_viscosity -> method % Viscosity, polymorphic,
+!        one element at a time, prolonging its own flux to the faces. Only the
+!        isolated time derivative of the truncation-error estimates uses it
+!        (TimeDerivative_StrongVolumetricContribution in the NS
+!        SpatialDiscretization).
+!
+!     2) Device path: SC_ComputeElementAviscFlux (one element) and
+!        SC_ProlongAviscFluxToFaces (all faces), called from
+!        TimeDerivative_ComputeArtificialViscosity in the NS
+!        SpatialDiscretization. This is the path of the normal time derivative.
+!        It runs on the GPU with OpenACC and, since the OpenACC directives are
+!        plain comments without OpenACC, it is also the CPU path.
+!
+!     Both paths must stay equivalent: the device path reproduces the host
+!     arithmetic, with the sums in the same order, so that its results match
+!     the host path (and legacy) to round-off. A change to one path needs the
+!     same change in the other.
+!
+!     Why a second implementation: OpenACC compute regions cannot call
+!     type-bound procedures, dispatch on polymorphic objects, or call procedure
+!     pointers. The device path therefore reads a flat copy of the
+!     configuration (the SCdev_* variables below, filled by the methods'
+!     initializers and pushed by SC_SyncDeviceConfig), and replaces each
+!     procedure pointer by a select case on an integer (SC_ArtificialViscousFlux_0D
+!     here, SVV_Hflux_0D and SVV_Flux_0D in SpectralVanishingViscosity).
+!
+!     Data flow of the device path, every call of the time derivative:
+!        element storage % AviscContravariantFlux   (SC_ComputeElementAviscFlux)
+!          -> face storage(1:2) % AviscFlux         (SC_ProlongAviscFluxToFaces)
+!          -> volume integral: contravariantFlux -= AviscContravariantFlux
+!          -> face fluxes:     FStar -= 1/2 (AviscFlux(1) + AviscFlux(2))
+!     storage % AviscContravariantFlux exists only in shock-capturing runs
+!     (HexMesh_AllocateStorage), and so do the device copies of both arrays.
+!
+!  *****************************************************************************
+!
    use SMConstants,                only: RP, STD_OUT, LINE_LENGTH, NDIM, IX, IY, IZ
    use PhysicsStorage,             only: NCONS, NGRAD, flowIsNavierStokes
    use FluidData,                  only: dimensionless
@@ -120,6 +172,24 @@ module ShockCapturing
 !  (1: first method, 2: second method): polymorphic components and procedure
 !  pointers cannot be used in OpenACC compute regions.
 !
+!  Who writes what:
+!     * NoSVV_initialize and SVV_initialize fill the entries of their region,
+!       with the same values their host object keeps (mu1, mu2, sqrt_mu1, ...).
+!     * SC_SyncDeviceConfig sets SCdev_isActive and pushes everything to the
+!       device, once, at the end of Initialize_ShockCapturing.
+!  Nothing changes them afterwards, so the device copies never go stale.
+!
+!  SCdev_isActive is the switch of the whole device path: every call site in
+!  the NS SpatialDiscretization (and the MPI exchanges of the AV flux) tests it,
+!  instead of ShockCapturingDriver % isActive, because it is also .false. for
+!  Euler flows (see SC_SyncDeviceConfig).
+!
+!     SCdev_hasMethod(r)     : region r has a method (else: no viscosity there)
+!     SCdev_update(r)        : how mu is computed (SC_CONST_ID, SC_SENSOR_ID, SC_SMAG_ID)
+!     SCdev_fluxType(r)      : non-filtered flux (SC_PHYS_ID or SC_GP_ID)
+!     SCdev_mu1/2(r)         : non-filtered viscosities (low / high end of the region)
+!     SCdev_smagC/WallModel  : Smagorinsky constant and wall model (SC_SMAG_ID)
+!
    logical  :: SCdev_isActive        = .false.
    logical  :: SCdev_hasMethod(2)    = .false.
    integer  :: SCdev_update(2)       = SC_CONST_ID
@@ -129,7 +199,15 @@ module ShockCapturing
    real(RP) :: SCdev_smagC(2)        = 0.0_RP
    integer  :: SCdev_smagWallModel(2) = 0
 !
-!  SVV only (the filter itself is in SpectralVanishingViscosity)
+!  SVV only (the filter itself is in SpectralVanishingViscosity). The SVV method
+!  works with square roots of the viscosities, as SC_SVV_t does: the SVV flux is
+!  built as sqrt(D) * filter(sqrt(D) * grad U), so each factor carries sqrt(mu).
+!
+!     SCdev_isSVV(r)         : region r uses SC_ComputeElementSVVFlux
+!     SCdev_alphaPropMu(r)   : alpha = sqrt_mu2alpha * mu ("Shock alpha/mu" given)
+!     SCdev_sqrtMu1/2(r)     : sqrt(mu1), sqrt(mu2)
+!     SCdev_sqrtAlpha1/2(r)  : sqrt(alpha1), sqrt(alpha2) (when alpha is not prop. to mu)
+!     SCdev_sqrtMu2Alpha(r)  : sqrt(alpha/mu)
    logical  :: SCdev_isSVV(2)        = .false.
    logical  :: SCdev_alphaPropMu(2)  = .false.
    real(RP) :: SCdev_sqrtMu1(2)      = 0.0_RP
@@ -139,7 +217,9 @@ module ShockCapturing
    real(RP) :: SCdev_sqrtMu2Alpha(2) = 0.0_RP
 !
 !  copyin, so that the defaults are on the device before
-!  Initialize_ShockCapturing pushes the configuration (SC_SyncDeviceConfig)
+!  Initialize_ShockCapturing pushes the configuration (SC_SyncDeviceConfig).
+!  "declare" on module variables gives them a device copy for the whole run,
+!  which routines with "acc routine" can read without a data clause.
 !
    !$acc declare copyin(SCdev_isActive)
    !$acc declare copyin(SCdev_hasMethod, SCdev_update, SCdev_fluxType)
@@ -201,6 +281,9 @@ module ShockCapturing
 !
 !        Push the defaults to the device
 !        -------------------------------
+!        (SCdev_isActive = .false. switches the whole device path off, so no
+!        other SCdev_* value is read in a run without shock capturing)
+!
          call SC_SyncDeviceConfig(self)
          return
       end if
@@ -283,6 +366,9 @@ module ShockCapturing
 !
 !     Flatten the configuration for the device
 !     ----------------------------------------
+!     The methods' initializers above have already written their SCdev_*
+!     entries; this pushes them, after the sensor, which needs no device data.
+!
       call SC_SyncDeviceConfig(self)
 
    end subroutine Initialize_ShockCapturing
@@ -300,6 +386,11 @@ module ShockCapturing
 !
 !     The artificial viscosity acts in Navier-Stokes flows only, as in legacy:
 !     with Euler the sensor is computed, but nothing is applied
+!     (legacy only added the AV inside "if (flowIsNavierStokes)" blocks, see
+!     TimeDerivative_StrongVolumetricContribution). ShockCapturingDriver %
+!     isActive stays .true. with Euler: the time integrator keeps calling the
+!     sensor, and storage % sensor can still be saved with the solution.
+!     SCdev_isActive is the flag that gates the AV itself.
 !
       SCdev_isActive = self % isActive .and. flowIsNavierStokes
 
@@ -316,6 +407,12 @@ module ShockCapturing
    subroutine SC_UpdateSensorOnDevice(mesh)
 !
 !     The sensor is computed on the host
+!
+!     The sensor value is a scalar component of each element's storage, which
+!     is deep-copied to the device element by element (HexMesh_CreateDeviceData),
+!     so it is updated element by element too. The updates are queued on the
+!     same async queue (1) as the kernels of the time derivative and waited
+!     for here, so that the next time derivative reads the new sensor.
 !
       implicit none
       type(HexMesh), intent(in) :: mesh
@@ -349,6 +446,15 @@ module ShockCapturing
 !
 !     The sensor runs on the host
 !     ---------------------------
+!     Called by the time integrator once per time step (and once before the
+!     first step), not at every Runge-Kutta stage.
+!     All the sensors (GMM, integral, modal, truncation error, ...) are host
+!     code: UpdateHostData waits for the device and copies Q, its gradients and
+!     the viscosities of every element to the host, the sensor writes
+!     storage % sensor, and SC_UpdateSensorOnDevice sends it back. This copy is
+!     the main extra cost of shock capturing on the GPU; moving the sensors to
+!     the device would remove it. On CPU builds both copies do nothing.
+!
       call sem % mesh % UpdateHostData()
 
       call self % sensor % Compute(sem, t)
@@ -379,7 +485,10 @@ module ShockCapturing
       real(RP) :: switch
       logical  :: updated
 
-
+!
+!     Host path (legacy). Its region choice is reproduced by the device path in
+!     SC_ComputeElementAviscFlux: keep both in sync.
+!
       switch = e % storage % sensor
       updated = .false.
 
@@ -409,6 +518,13 @@ module ShockCapturing
    pure subroutine SC_ArtificialViscousFlux_0D(region, Q, Q_x, Q_y, Q_z, mu, beta, kappa, F)
 !
 !     Device version of the ViscousFlux procedure pointer of SC_NoSVV_t
+!
+!     NoSVV_initialize points the host pointer at one of these four fluxes from
+!     (fluxType, grad_vars); this routine makes the same choice with a select
+!     case at every node, since a procedure pointer cannot be called on the
+!     device. The Guermond-Popov flux exists for entropy gradient variables
+!     only: NoSVV_initialize stops for any other choice, so the default branch
+!     of the outer select is always the physical flux.
 !
       !$acc routine seq
       use Physics,        only: GuermondPopovFlux_ENTROPY, ViscousFlux_STATE, &
@@ -445,6 +561,20 @@ module ShockCapturing
 !
 !     Device version of SC_viscosity and NoSVV_viscosity for one element. The
 !     flux is prolonged to the faces by SC_ProlongAviscFluxToFaces.
+!
+!     Launched with one gang per element by TimeDerivative_ComputeArtificialViscosity
+!     ("acc routine vector": the loops over the nodes below are vector loops).
+!     It writes e % storage % AviscContravariantFlux, the AV flux already in
+!     contravariant form (multiplied by the metric terms Ja^i), which is what
+!     the volume integrals and the face prolongation need.
+!
+!     Three outcomes, as in the host path:
+!        region 0      : zero flux and zero dissipation (SC_viscosity's "not updated")
+!        SVV region    : SC_ComputeElementSVVFlux (SVV_viscosity)
+!        other region  : the non-filtered flux below (NoSVV_viscosity)
+!
+!     eID is needed only to index the per-element SVV scratch (SVVdev_W,
+!     SVVdev_mu, SVVdev_diss), which lives in module arrays, not in the element.
 !
       !$acc routine vector
 #if !defined (SPALARTALMARAS)
@@ -491,16 +621,33 @@ module ShockCapturing
             end do
          end do                ; end do                ; end do
          e % storage % artificialDiss = 0.0_RP
+!        SVVdev_diss is the copy of artificialDiss that SC_UpdateHostArtificialDiss
+!        sends to the host for the monitors: it has to be zeroed as well
          if (SCdev_isSVV(1)) SVVdev_diss(eID) = 0.0_RP
 
       else
-
+!
+!        Non-filtered method. Note that artificialDiss is not written here:
+!        NoSVV_viscosity does not write it either (it keeps the value of the
+!        last SVV evaluation of the element, if any), and the monitors must see
+!        the same value on both paths.
+!
+!        delta: filter width of the Smagorinsky update, (volume / nodes)^(1/3),
+!        the same expression as SVV_viscosity and the LES models use
+!
          delta = ( e % geom % Volume                                            &
                  / real((e % Nxyz(1)+1)*(e % Nxyz(2)+1)*(e % Nxyz(3)+1), RP) )  &
                  ** (1.0_RP / 3.0_RP)
 !
 !     Viscosity and flux, node by node
 !     --------------------------------
+!     mu scales with e % hn (element size over polynomial order), as on the
+!     host. The three update strategies give the same values as
+!     NoSVV_viscosity: "constant" (merge(mu2, mu1, s >= 1) there), "sensor"
+!     (linear in s between mu1 and mu2) and "Smagorinsky" (LES viscosity). The
+!     host computes mu for the whole element first and then the fluxes; here
+!     both are done in the same node loop, which gives the same numbers.
+!
       !$acc loop vector collapse(3) private(covariantFlux, mu, kappa)
       do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
 
@@ -529,6 +676,12 @@ module ShockCapturing
 
          end select
 
+!
+!        Thermal conductivity from mu (constant Prandtl number), and no bulk
+!        viscosity (beta = 0): the non-filtered method has no alpha viscosity,
+!        see the TODO in NoSVV_viscosity. covariantFlux is the Cartesian flux,
+!        named as in the host routine.
+!
          kappa = dimensionless % mu_to_kappa * mu
 
          call SC_ArtificialViscousFlux_0D(region, e % storage % Q(:,i,j,k),   &
@@ -536,7 +689,10 @@ module ShockCapturing
                                           e % storage % U_y(:,i,j,k),         &
                                           e % storage % U_z(:,i,j,k),         &
                                           mu, 0.0_RP, kappa, covariantFlux)
-
+!
+!        Contravariant flux, F^i = Ja^i . F, in the same order of operations as
+!        NoSVV_viscosity
+!
          !$acc loop seq
          do eq = 1, NCONS
             e % storage % AviscContravariantFlux(eq,i,j,k,IX) =                       &
@@ -572,6 +728,34 @@ module ShockCapturing
 !     and there is no USE here: otherwise gfortran makes a temporary, or saves
 !     the FP state, at every call.
 !
+!     It follows SVV_viscosity + SVV % ComputeInnerFluxes step by step:
+!
+!        1. sqrt(mu), sqrt(alpha) at each node    (SC_SVVViscosity_0D)
+!        2. H = sqrt(J) * Hflux(Q, grad U)        (SVV_Hflux_0D)
+!        3. Hf = filter_zeta(filter_eta(filter_xi(H))), with the 1D filter
+!           matrix of each direction's order (SVVdev_filter(:,:,N))
+!        4. low-pass filter type: Hf = H - Hf, so that only the high modes are
+!           dissipated (the high-pass type filters them directly)
+!        5. F = sqrt(1/J) * SVV flux(Q, Hf)       (SVV_Flux_0D)
+!        6. artificialDiss = sum over the nodes of w J (grad U . F), over the
+!           variables of SVV % entropy_indexes (eqMin:eqMax below)
+!        7. contravariant flux, Ja^i . F
+!
+!     Every sum runs over the same index, in the same order, as on the host, so
+!     the flux is the same to round-off. The dissipation is a reduction over
+!     the nodes: with OpenACC its order is up to the compiler.
+!
+!     Memory: the host routine keeps nine element-sized temporaries (Hx..Hzf_aux).
+!     A device routine cannot allocate element-sized automatic arrays per call,
+!     so the filter passes ping-pong between two element-sized buffers instead:
+!     H -> SVVdev_W, xi pass -> AviscContravariantFlux, eta pass -> SVVdev_W,
+!     zeta pass -> local Hf, and the final flux overwrites
+!     AviscContravariantFlux. AviscContravariantFlux has the shape
+!     (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM), the same as one slice of SVVdev_W.
+!     SVVdev_mu keeps sqrt(mu) and sqrt(alpha) from step 1 for step 5.
+!
+!     The host routine also sets e % Psvv, which nothing reads; it is not set here.
+!
       !$acc routine vector
       implicit none
       type(Element), intent(inout) :: e
@@ -595,6 +779,10 @@ module ShockCapturing
 !
 !     Variables entering the dissipation estimate (SVV % entropy_indexes)
 !     -------------------------------------------------------------------
+!     InitializeSVV sets entropy_indexes = [2,3,4] for the physical dissipation
+!     with energy variables (velocity gradients only) and [1,...,5] otherwise;
+!     SVVdev_kind encodes the same choice.
+!
       if (SVVdev_kind == SVV_PHYS_ENERGY) then
          eqMin = 2 ; eqMax = 4
       else
@@ -603,6 +791,10 @@ module ShockCapturing
 !
 !     Unfiltered H, scaled with sqrt(J)
 !     ---------------------------------
+!     (steps 1 and 2; H goes to SVVdev_W). Each pass below reads one buffer
+!     and writes the other, so no vector lane reads a value that another lane
+!     of the same pass is writing.
+!
       !$acc loop vector collapse(3) private(Qn, Uxn, Uyn, Uzn, H, sqrt_mu, sqrt_alpha, sqrtJ)
       do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
          call SC_SVVGetNode(e, i, j, k, Qn, Uxn, Uyn, Uzn)
@@ -623,6 +815,8 @@ module ShockCapturing
 !
 !     Filter in xi
 !     ------------
+!     SVVdev_W -> AviscContravariantFlux, used here as scratch
+!
       !$acc loop vector collapse(3) private(Hf, f)
       do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
          Hf = 0.0_RP
@@ -648,6 +842,8 @@ module ShockCapturing
 !
 !     Filter in eta
 !     -------------
+!     AviscContravariantFlux -> SVVdev_W (H itself is no longer needed)
+!
       !$acc loop vector collapse(3) private(Hf, f)
       do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
          Hf = 0.0_RP
@@ -673,6 +869,10 @@ module ShockCapturing
 !
 !     Filter in zeta, then the SVV flux
 !     ---------------------------------
+!     SVVdev_W -> local Hf, then steps 4 to 7 at the same node; the final
+!     contravariant flux overwrites the scratch in AviscContravariantFlux,
+!     which the eta pass has finished reading.
+!
       SVV_diss = 0.0_RP
       !$acc loop vector collapse(3) reduction(+:SVV_diss) &
       !$acc private(Qn, Uxn, Uyn, Uzn, H, Hf, cartesianFlux, sqrt_mu, sqrt_alpha, sqrtJ, f, dissNode)
@@ -694,6 +894,12 @@ module ShockCapturing
          sqrt_mu    = SVVdev_mu(1,i,j,k,eID)
          sqrt_alpha = SVVdev_mu(2,i,j,k,eID)
 
+!
+!        Low-pass filter: keep the high modes, H - filtered(H). The unfiltered H
+!        was overwritten by the eta pass, so it is recomputed at this node
+!        (same inputs, same values) instead of keeping a third element-sized
+!        buffer.
+!
          if (SVVdev_lowPass) then
             call SVV_Hflux_0D(Qn, Uxn, Uyn, Uzn, sqrt_mu, sqrt_alpha, H(:,IX), H(:,IY), H(:,IZ))
             sqrtJ = sqrt(e % geom % jacobian(i,j,k))
@@ -719,6 +925,10 @@ module ShockCapturing
 !
 !        Dissipation estimate
 !        --------------------
+!        Quadrature of grad U . F over the element, the value reported by the
+!        "artificial dissipation" volume monitor (and added to the kinetic
+!        energy and entropy rate monitors)
+!
          dissNode = 0.0_RP
          !$acc loop seq
          do eq = eqMin, eqMax
@@ -762,6 +972,12 @@ module ShockCapturing
 !
 !     sqrt(mu) and sqrt(alpha) at one node, as in SVV_viscosity (alpha is zero
 !     where SVV_viscosity leaves it undefined)
+!
+!     SVV_viscosity computes these for the whole element before filtering; the
+!     values are the same. "Undefined": with the Smagorinsky update the host
+!     never sets salpha, but AV_initialize requires "Shock alpha/mu" with
+!     Smagorinsky, so sqrt_alpha comes from sqrt_mu and salpha is never used.
+!     Smagorinsky_ComputeViscosity returns mu itself, hence the sqrt.
 !
       !$acc routine seq
       implicit none
@@ -815,6 +1031,11 @@ module ShockCapturing
 !
 !     Q and the gradients of node (i,j,k) as contiguous arrays
 !
+!     The 0D flux routines take explicit-shape arrays; passing the sections
+!     e % storage % Q(:,i,j,k) directly can make gfortran build a temporary at
+!     every call in this kernel (see SC_ComputeElementSVVFlux), so each node is
+!     copied once and the local copies are reused by every call at that node.
+!
       !$acc routine seq
       implicit none
       type(Element), intent(in)  :: e
@@ -839,6 +1060,16 @@ module ShockCapturing
 !
 !     SVV dissipation of each element back to the host, for the monitors
 !
+!     The kernel writes e % storage % artificialDiss in the device copy of each
+!     element's storage, which HexMesh_UpdateHostData does not bring back. So
+!     the kernel also writes SVVdev_diss(eID), a flat module array that one
+!     update returns at once, and its values are copied into the host storage
+!     here. On CPU builds both are the same memory and the copy changes nothing.
+!
+!     Called after every element flux computation (every time derivative),
+!     since the monitors may be written after any step; the wait makes it a
+!     synchronization point with the device.
+!
       implicit none
       type(HexMesh), intent(inout) :: mesh
       integer :: eID
@@ -861,6 +1092,15 @@ module ShockCapturing
 !     change with p-adaptation, and are lower on the truncation-error sensor's
 !     coarse mesh and on the multigrid levels.
 !
+!     The non-filtered method has no order-dependent data. SVV needs one 1D
+!     filter matrix per polynomial order and per-element scratch sized for the
+!     largest orders (SVV_FitDeviceData). Rather than hooking every place where
+!     the orders change, this is called before each use: at the start of every
+!     artificial-viscosity computation (TimeDerivative_ComputeArtificialViscosity)
+!     and before the isolated time derivative, whose host path also reads the
+!     SVV filters. It costs a few maxval and a loop over the orders when
+!     nothing changed.
+!
       implicit none
       type(HexMesh), intent(in) :: mesh
 
@@ -874,6 +1114,19 @@ module ShockCapturing
 !
 !     Element AV flux to the faces, on the device. As HexMesh_ProlongSolToFaces,
 !     it handles rotated faces but not p-nonconforming ones.
+!
+!     On the host path each method prolongs its own flux at the end of
+!     % Viscosity (e % ProlongAviscFluxToFaces); here the prolongation is a
+!     separate pass over all elements, launched after all the element fluxes
+!     are computed (same async queue).
+!
+!     One iteration per (element, local face) pair; fID is the local face
+!     index 1..6, and faceIDs(fID) the global face. Each pair writes only its
+!     own side of the face (storage(faceSide)), so the two elements of an
+!     interior face never write the same array: no race. Boundary faces get
+!     side 1 only; MPI faces get the local side, and the other side arrives
+!     through HexMesh_UpdateMPIFacesAviscFlux/GatherMPIFacesAviscFlux.
+!     A face has at most (N+1)^2 nodes, hence the short vector length.
 !
       implicit none
       type(HexMesh), intent(inout) :: mesh
@@ -1218,6 +1471,12 @@ module ShockCapturing
 !     The flux kernel (SC_ArtificialViscousFlux_0D, CPU and GPU) has the
 !     Guermond-Popov flux of entropy variables only, whatever the host pointer
 !     ------------------------------------------------------------------------
+!     Today the select above already stops in that case. This check is kept
+!     separate on purpose: if the host select gains Guermond-Popov fluxes for
+!     state or energy variables, the host path would accept them, but the
+!     kernel would still silently use the entropy one. It must be lifted only
+!     together with a new case in SC_ArtificialViscousFlux_0D.
+!
       if ( self % fluxType == SC_GP_ID .and. grad_vars /= GRADVARS_ENTROPY ) then
          write(STD_OUT,*) "ERROR. SC_ArtificialViscousFlux_0D has the Guermond-Popov (2014) ", &
                           "artificial viscosity for Entropy gradient variables only"
@@ -1226,6 +1485,12 @@ module ShockCapturing
 !
 !     Flat copy for the device kernels (pushed by SC_SyncDeviceConfig)
 !     ---------------------------------------------------------------
+!     The same values the host object uses in NoSVV_viscosity. The flux is
+!     stored as fluxType, not as the pointer: SC_ArtificialViscousFlux_0D
+!     derives the same flux from (fluxType, grad_vars). AV_initialize reads the
+!     update strategy for region 1 only; region 2 is always SC_CONST_ID. The
+!     Smagorinsky values are read only with SC_SMAG_ID.
+!
       SCdev_hasMethod(region) = .true.
       SCdev_update(region)    = self % updateMethod
       SCdev_fluxType(region)  = self % fluxType
@@ -1470,10 +1735,18 @@ module ShockCapturing
 !
 !     Start the SVV module
 !     --------------------
+!     (SVV is a single module object, shared by both regions if both use SVV.
+!     InitializeSVV also fills its device copy: the filters, SVVdev_kind,
+!     SVVdev_lowPass, and the per-element scratch sized for the current mesh.)
+!
       call InitializeSVV(SVV, controlVariables, mesh)
 !
 !     Flat copy for the device kernels (pushed by SC_SyncDeviceConfig)
 !     ---------------------------------------------------------------
+!     The square roots this object computed above, read by SC_SVVViscosity_0D.
+!     Only the alpha entries that apply are written; the others keep their
+!     zero defaults and are never read.
+!
       SCdev_hasMethod(region)   = .true.
       SCdev_isSVV(region)       = .true.
       SCdev_update(region)      = self % updateMethod

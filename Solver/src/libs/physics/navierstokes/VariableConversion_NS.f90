@@ -430,7 +430,15 @@ module VariableConversion_NS
 
          pDivRho = Pressure(Q) / Q(IRHO)
          U = Q(IRHOU:IRHOW) / Q(IRHO)
-
+!
+!        Entropy variables (NSGradientVariables_ENTROPY): W(2:4) = rho u / p, W(5) = -rho / p,
+!        so u = -W(2:4) / W(5) and
+!           grad u = -grad W(2:4) / W(5) + W(2:4) grad W(5) / W(5)^2
+!                  = (p/rho) grad W(2:4) + u (p/rho) grad W(5)
+!                  = (p/rho) (grad W(2:4) + u grad W(5))
+!        The previous form, (p/rho) grad W(2:4) + u/(p/rho) grad W(5), had the second term
+!        divided by p/rho instead of multiplied by it.
+!
          U_x = pDivRho * (Q_x(IRHOU:IRHOW) + U * Q_x(IRHOE))
          U_y = pDivRho * (Q_y(IRHOU:IRHOW) + U * Q_y(IRHOE))
          U_z = pDivRho * (Q_z(IRHOU:IRHOW) + U * Q_z(IRHOE))
@@ -440,6 +448,12 @@ module VariableConversion_NS
 !     Device-side equivalent of the getVelocityGradients procedure pointer
 !     (procedure pointers cannot be called from OpenACC compute regions)
 !     --------------------------------------------------------------------
+!     set_getVelocityGradients points getVelocityGradients at one of the three
+!     routines from grad_vars; this makes the same choice at each call. The LES
+!     models used getVelocityGradients_State unconditionally, which is wrong as
+!     soon as the gradients are not those of the state (now that they really
+!     are entropy or energy gradients when so requested); they call this instead.
+!
       pure subroutine getVelocityGradients_selector(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
          !$acc routine seq
          implicit none

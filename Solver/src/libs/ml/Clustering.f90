@@ -212,6 +212,18 @@ module Clustering
 !  minimal standard generator, so that every compiler (CPU and GPU builds)
 !  gets the same centroids. Only the root rank calls it.
 !
+!  Why: the clusters a GMM converges to depend on its initial centroids, and
+!  the intrinsic random_number gives different sequences (and default seeds)
+!  with gfortran, ifort and nvfortran. The shock-capturing sensor would then
+!  flag different elements with each compiler, and a regression test could
+!  not have one reference value. The root rank still broadcasts the centroids,
+!  so all ranks use the same ones, as before.
+!
+!  The generator: seed <- 16807 * seed mod (2^31 - 1), evaluated with
+!  Schrage's factorization (q = m / a, r = mod(m, a)), so that no intermediate
+!  overflows a 32-bit integer. The seed is module state: the sequence goes on
+!  from call to call in a run, and starts again at the same seed in every run.
+!
    subroutine clustering_random(x)
       implicit none
       real(RP), intent(out) :: x(:,:)

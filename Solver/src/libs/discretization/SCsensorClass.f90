@@ -1149,6 +1149,15 @@ module SCsensorClass
 !           maxval(maxloc(prob(cnt+1:cnt+n,1:nclusters), dim=2)), which corrupts
 !           the heap with nvfortran. The strict ">" keeps maxloc's tie-breaking.
 !           ----------------------------------------------------------------------
+!           The fit sorts the clusters by the distance of their centroid to the
+!           origin (sort_clusters in Clustering.f90), so a higher cluster index
+!           means larger (div v)^2 and |grad p|^2: a stronger shock. The element
+!           takes the strongest cluster found at any of its nodes, mapped to
+!           0, 1/(nclusters-1), ..., 1: with 4 clusters, s = 1 (the second
+!           shock-capturing method) only in the elements of the top cluster.
+!           The loop is the same reduction as the intrinsic version: jmax is the
+!           first column with the largest probability of node ip.
+!
             cluster = 1
             do ip = cnt + 1, cnt + n
                jmax = 1

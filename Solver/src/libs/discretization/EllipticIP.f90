@@ -226,6 +226,12 @@ module EllipticIP
             HOElements = .false.
          end if
 
+!
+!        gradVars: see BR1_LiftGradients. The local gradients, of the same
+!        variables, are now computed here instead of in the solvers; the
+!        interface, MPI and boundary routines below take jumps of the same
+!        variables (their NS branches used NSGradientVariables_STATE).
+!
          gradVars = self % GradientVariables()
 !
 !        *********************************
