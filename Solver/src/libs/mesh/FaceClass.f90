@@ -379,8 +379,17 @@
       type(Face),   intent(inout)              :: self
       integer,       intent(in)                :: nEqn
       integer,       intent(in)                :: Nelx, Nely
-      real(kind=RP), intent(in)                :: Qe(1:NCONS, 0:Nelx, 0:Nely)
       integer,       intent(in)                :: side
+!
+!     The input is the face's Q_aux, filled by the element (HexElement_Prolong*ToFaces).
+!     Q_aux is allocated with this side's storage orders, storage(side) % Nel, which on
+!     meshes made 2D for MPI keep order 1 in the direction where the element now has
+!     order 0 (CorrectOrderFor2DMesh runs after the faces are linked). The dummy must
+!     therefore have Q_aux's own extents: dimensioned with the element orders (Nelx,
+!     Nely), sequence association would read Q_aux with the wrong stride whenever the
+!     collapsed direction is the first face index. Nelx and Nely only clamp the indices.
+!
+      real(kind=RP), intent(in)                :: Qe(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
 !
 !     ---------------
 !     Local variables
@@ -424,8 +433,8 @@
       type(Face),   intent(inout)  :: self
       integer,       intent(in)     :: nEqn 
       integer,       intent(in)     :: Nelx, Nely
-      real(kind=RP), intent(in)     :: Uxe(1:NCONS, 0:Nelx, 0:Nely)
       integer,       intent(in)     :: side
+      real(kind=RP), intent(in)     :: Uxe(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
       integer,       intent(in)     :: dir
 
 !
@@ -438,20 +447,20 @@
       select case (side)
       case(1)
 !
-!           Side 1 loops over the element's orders, side 2 over the face's. On the
-!           faces of meshes made 2D (see Face_AdaptSolToFace) the face has one more
-!           node in the extruded direction: side 1 leaves it unwritten here, side 2
-!           repeats the element value (min below).
+!           Both sides loop over the face's orders and clamp the element index, as
+!           Face_AdaptSolToFace does: on the faces of meshes made 2D for MPI the face has
+!           one more node in the extruded direction, which gets the element value.
+!           (Side 1 used to loop over the element's orders and left that node unwritten.)
 !
             !$acc loop vector collapse(3)
-            do j=0,Nely ; do i=0,Nelx ; do eq = 1, nEqn
+            do j = 0, self % NfLeft(2) ; do i = 0, self % NfLeft(1) ; do eq = 1, nEqn
                select case (dir)
                case (1)
-                     self % storage(1) % U_x(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_x(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                case (2)
-                     self % storage(1) % U_y(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_y(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                case (3)
-                     self % storage(1) % U_z(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_z(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                end select
             end do ; end do ; end do
       case(2)
@@ -572,8 +581,8 @@
       type(Face),    intent(inout)  :: self
       integer,       intent(in)     :: nEqn
       integer,       intent(in)     :: Nelx, Nely
-      real(kind=RP), intent(in)     :: AVn_e(1:NCONS, 0:Nelx, 0:Nely)
       integer,       intent(in)     :: side
+      real(kind=RP), intent(in)     :: AVn_e(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
 !
 !     ---------------
 !     Local variables
