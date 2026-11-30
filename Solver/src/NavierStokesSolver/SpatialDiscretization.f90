@@ -1824,10 +1824,43 @@ module SpatialDiscretization
             !$acc parallel loop gang present(mesh) async(1)
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
+!
+!              Viscous flux and artificial viscosity first, as on the other faces and as
+!              in legacy; WallViscousFlux below then replaces only the momentum rows
+!              ------------------------------------------------------------------------
+!              Before, this branch called WallViscousFlux on whatever FStar(2) held, so
+!              its mass and energy rows were left from the previous evaluation, and the
+!              AV was missing. FlowNeumann still overwrites the rows its condition
+!              prescribes (for an adiabatic no-slip wall, mass and energy), so only the
+!              energy row of an isothermal wall changes in the end.
+!
+               call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
+                                         mesh % faces(fID) % Nf(2), 0, &
+                                         mesh % faces(fID) % storage(1) % Q , &
+                                         mesh % faces(fID) % storage(1) % U_x, &
+                                         mesh % faces(fID) % storage(1) % U_y, &
+                                         mesh % faces(fID) % storage(1) % U_z, &
+                                         mesh % faces(fID) % storage(1) % mu_NS, &
+                                         mesh % faces(fID) % storage(1) % unStar)
 
                !$acc loop vector collapse(2) private(Q, V, Vavg, x)
                do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
-                  
+
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
+                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
+                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
+                  end do
+                  if (SCdev_isActive) then
+                     !$acc loop seq
+                     do eq = 1, NCONS
+                        mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(2) % FStar(eq,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % AviscFlux(eq,i,j) &
+                                                                       / mesh % faces(fID) % geom % jacobian(i,j)
+                     end do
+                  end if
+
                   faceID_wm = fID_zoneStart + zonefID
 
                   call WallGetFaceConnectedQ(mesh, mesh % faces(fID), Q, x, faceID_wm, i, j)
@@ -1889,7 +1922,7 @@ module SpatialDiscretization
 !                 overwrites the rows its boundary condition prescribes (a
 !                 no-slip wall: zero mass flux, and no heat flux if adiabatic)
 !                 for the sum, as for the viscous flux alone. The
-!                 wall-function branch above sets FStar(2) itself and adds no AV.
+!                 wall-function branch above does the same before WallViscousFlux.
 !
                   if (SCdev_isActive) then
                      !$acc loop seq
