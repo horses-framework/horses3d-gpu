@@ -229,7 +229,7 @@ module ShockCapturing
 
    public :: SCdev_isActive
    public :: SC_ComputeElementAviscFlux, SC_ProlongAviscFluxToFaces
-   public :: SC_UpdateSensorOnDevice, SC_UpdateHostArtificialDiss, SC_FitToMesh
+   public :: SC_UpdateSensorOnDevice, SC_UpdateHostArtificialDiss, SC_FitToMesh, SC_CheckConformingFaces
 !
 !  ========
    contains
@@ -1066,9 +1066,11 @@ module ShockCapturing
 !     update returns at once, and its values are copied into the host storage
 !     here. On CPU builds both are the same memory and the copy changes nothing.
 !
-!     Called after every element flux computation (every time derivative),
-!     since the monitors may be written after any step; the wait makes it a
-!     synchronization point with the device.
+!     Called by the time integrator right before the monitors are updated (only
+!     the monitors read artificialDiss), not after every element flux
+!     computation: the wait makes it a synchronization point with the device, and
+!     once per step is enough. The kernel writes SVVdev_diss at every stage, so
+!     the value copied is the one of the last stage, as before.
 !
       implicit none
       type(HexMesh), intent(inout) :: mesh
@@ -1107,6 +1109,46 @@ module ShockCapturing
       if (SCdev_isSVV(1)) call SVV % FitDeviceData(mesh)
 
    end subroutine SC_FitToMesh
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
+   subroutine SC_CheckConformingFaces(mesh)
+!
+!     Stop on p-nonconforming faces
+!
+!     The device path copies each element's AV flux to the face nodes without
+!     projecting it onto the face order (Face_AdaptAviscToFace, like
+!     Face_AdaptSolToFace for the solution). On a face whose order differs from
+!     an element's, the averaged flux would be silently wrong and no longer
+!     conservative, so the run stops instead. The host path (isolated time
+!     derivative) does project and does not need this.
+!
+!     A face is conforming when both sides have the face's order (NfLeft = Nf
+!     and NfRight = Nf; boundary faces copy the element's order to both sides,
+!     MPI faces get the neighbour's from the partition). The faces of meshes
+!     made 2D for MPI are conforming in this sense (order 1 on both sides).
+!     Called before each artificial-viscosity computation, on the host: a loop
+!     of integer comparisons over the faces, which runs while the device works
+!     through the kernels already queued.
+!
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+      integer :: fID
+
+      do fID = 1, size(mesh % faces)
+         if (      any(mesh % faces(fID) % NfLeft  /= mesh % faces(fID) % Nf) &
+              .or. any(mesh % faces(fID) % NfRight /= mesh % faces(fID) % Nf) ) then
+            write(STD_OUT,'(A,I0,A,2(1X,I0),A,2(1X,I0),A,2(1X,I0),A)') &
+               "ERROR. Shock capturing does not support p-nonconforming faces: face ", fID, &
+               " has order", mesh % faces(fID) % Nf, " and element orders", mesh % faces(fID) % NfLeft, &
+               " and", mesh % faces(fID) % NfRight, "."
+            write(STD_OUT,'(A)') "       The artificial viscous flux is copied to the faces without projection."
+            errorMessage(STD_OUT)
+            error stop
+         end if
+      end do
+
+   end subroutine SC_CheckConformingFaces
 !
 !///////////////////////////////////////////////////////////////////////////////
 !

@@ -1356,13 +1356,14 @@ module SpatialDiscretization
 !        Artificial viscous flux of every element, prolonged to the faces
 !
 !        The device path of the shock capturing (see the header of ShockCapturing.f90):
-!          1. SC_FitToMesh: SVV filters and scratch for the current orders (host)
+!          1. SC_FitToMesh: SVV filters and scratch for the current orders, and a
+!             stop on p-nonconforming faces (host)
 !          2. one gang per element: storage % AviscContravariantFlux
-!          3. SVV dissipation back to the host, for the monitors
-!          4. element AV flux -> face storage(1|2) % AviscFlux
-!          5. rotary periodic faces: side 2 into side 1's frame
-!        All kernels go to async queue 1, in this order; the routines that need
-!        the results on the host (3, and the MPI send later) wait on that queue.
+!          3. element AV flux -> face storage(1|2) % AviscFlux
+!          4. rotary periodic faces: side 2 into side 1's frame
+!        All kernels go to async queue 1, in this order; the MPI send later waits
+!        on that queue. The SVV dissipation goes back to the host only before the
+!        monitors are updated (SC_UpdateHostArtificialDiss, in the time integrator).
 !        On CPU builds the OpenACC directives are inactive and this is plain host code.
 !
 !        It is called from inside the OpenMP parallel region of ComputeTimeDerivative.
@@ -1375,6 +1376,7 @@ module SpatialDiscretization
 
 !$omp single
          call SC_FitToMesh(mesh)
+         call SC_CheckConformingFaces(mesh)
 !$omp end single
 
 !$omp do schedule(runtime)
@@ -1385,9 +1387,6 @@ module SpatialDiscretization
          !$acc end parallel loop
 !$omp end do
 
-!$omp single
-         call SC_UpdateHostArtificialDiss(mesh)
-!$omp end single
          call SC_ProlongAviscFluxToFaces(mesh)
          call RotateRotaryFacesAviscFlux(mesh)
 
