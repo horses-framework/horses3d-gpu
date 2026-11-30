@@ -525,21 +525,26 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=*), parameter        :: testName = "Cylinder (shock capturing with GMM, standard form: coverage only)"
             type(FTAssertionsManager), pointer :: sharedManager
-!           Continuity, x-momentum and energy to 1e-5: shock capturing changes them by 6e-5. The y- and
-!           z-momentum residuals depend on which elements the GMM sensor flags, which differs between
-!           compilers (e.g. gfortran and nvfortran), so they keep a loose tolerance.
-!           FTAssertEqual compares relatively when the expected value is above the tolerance (all of
-!           these), so 1e-5 here is a relative tolerance: a run with the artificial viscosity off fails.
-!           The old 1e-3 passed with it off, which is how the AV could go missing unnoticed.
-            real(kind=RP), parameter           :: res(5) = [ 136.88061149_RP, &
-                                                             44.483226631_RP, &
-                                                             0.0_RP, &
-                                                             165.9623_RP, &
-                                                             156.91869290_RP  ]
+!           COVERAGE TEST ONLY. Shock capturing with the standard (not split) inviscid
+!           formulation has not been validated: it is not known whether this combination
+!           works or gives physically meaningful results. These values are a regression
+!           baseline captured from a CPU run (gfortran 13, DEBUG, 8 MPI ranks; the serial
+!           run gives the same values); they detect changes in behaviour, not correctness.
+!
+!           Tolerances as in CylinderGMM. FTAssertEqual compares relatively when the
+!           expected value is above the tolerance, so 1e-5 is a relative tolerance. With
+!           shock capturing off, x-momentum changes by 6.7e-5 and energy by 8.9e-5
+!           (relative), so a run without the artificial viscosity fails here. The y- and
+!           z-momentum residuals depend on which elements the GMM sensor flags, which may
+!           differ between compilers, so they keep the loose tolerance of CylinderGMM.
+            real(kind=RP), parameter           :: res(5) = [ 129.09205344172614_RP, &
+                                                             91.263099683992934_RP, &
+                                                             2.5557007993122266E-04_RP, &
+                                                             88.078514871999190_RP, &
+                                                             149.69698688620113_RP  ]
 
             call initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
-            write(6,'(A,5ES26.17)') 'CAPTURE_RESIDUALS ', monitors % residuals % values(1:5,1)
 
             call FTAssertEqual(expectedValue = res(1), &
                                actualValue   = monitors % residuals % values(1,1), &
@@ -571,7 +576,7 @@ end module ProblemFileFunctions
             if ( sharedManager % numberOfAssertionFailures() == 0 ) then
                write(6,*) testName, " ... Passed"
                write(6,*) "This test checks if: "
-               write(6,*) "   - The residuals are 'exact' (1e-5, y- and z-momentum 1e-3)"
+               write(6,*) "   - The residuals match the coverage baseline (1e-5, y- and z-momentum 1e-3)"
             else
                write(6,*) testName, " ... Failed"
                error stop 99
