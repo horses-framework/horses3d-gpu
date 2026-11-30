@@ -552,7 +552,7 @@ The options comprise following flags:
 
 \end{longtable}
 
-\textbf{Warning:} \textit{-{}-gradient-variables} (or the \textit{gradient variables} key of the *.h2t* control file) is a setting of \textit{horses2plt} itself, independent of the solver, and it silently defaults to \textit{state} when left unspecified. It must be set to exactly the same value used for the \textit{gradient variables} keyword when the simulation was run; otherwise every quantity derived from a velocity gradient in the postprocessed output (skin friction, vorticity, Q-criterion, wall shear stress, ...) will be computed from the wrong set of variables and will be silently wrong, with no error or warning raised.
+\textbf{Warning:} \textit{-{}-gradient-variables} (or the \textit{gradient variables} key of the *.h2t* control file) is a setting of \textit{horses2plt} itself, independent of the solver. When it is left unspecified, the *.h2t* path uses \textit{energy} for \textit{flow equations = ins} or \textit{mu} and \textit{state} otherwise, while the command line, which does not know which solver wrote the file, uses \textit{state} and prints a notice. An unknown value stops \textit{horses2plt} with an error. It must be set to exactly the same value used for the \textit{gradient variables} keyword when the simulation was run; otherwise every quantity derived from a velocity gradient in the postprocessed output (skin friction, vorticity, Q-criterion, wall shear stress, ...) will be computed from the wrong set of variables and will be silently wrong, with no error or warning raised.
 
 Additionally, depending on the type of solution file, the user can specify additional options.
 

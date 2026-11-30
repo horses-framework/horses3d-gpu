@@ -610,6 +610,14 @@ module Storage
 !        solution file: "state", "entropy" or "energy".
 !        **********************************************************
 !
+!        The single place where horses2plt reads a gradient-variables
+!        name, from the .h2t control file or from --gradient-variables.
+!        It sets both settings that depend on it, so that they cannot
+!        disagree: gradVarsOfSolution (what the saved gradients are; it
+!        selects the getVelocityGradients routine) and the physics
+!        grad_vars (read by the physics routines that select on it).
+!        An unknown name stops with one error message.
+!
          use Utilities, only: toLower
          implicit none
          character(len=*), intent(in) :: gradVarsName
@@ -634,6 +642,8 @@ module Storage
             errorMessage(STD_OUT)
             error stop
          end select
+
+         call SetGradientVariables(gradVarsOfSolution)
 
       end subroutine SetGradientVariablesOfSolution
 !
