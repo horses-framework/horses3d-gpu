@@ -64,7 +64,7 @@ module ShockCapturing
    use LESModels,                  only: Smagorinsky_t, Smagorinsky_ComputeViscosity
 #endif
    use SpectralVanishingViscosity, only: SVV, InitializeSVV, SVVdev_filter, SVVdev_kind, SVVdev_lowPass, &
-                                         SVVdev_W, SVVdev_mu, SVVdev_diss, SVV_PHYS_ENERGY,              &
+                                         SVVdev_mu, SVVdev_diss, SVV_PHYS_ENERGY,                        &
                                          SVV_Hflux_0D, SVV_Flux_0D
    use DGIntegrals,                only: ScalarWeakIntegrals, ScalarStrongIntegrals
    use NodalStorageClass,          only: NodalStorage
@@ -573,8 +573,8 @@ module ShockCapturing
 !        SVV region    : SC_ComputeElementSVVFlux (SVV_viscosity)
 !        other region  : the non-filtered flux below (NoSVV_viscosity)
 !
-!     eID is needed only to index the per-element SVV scratch (SVVdev_W,
-!     SVVdev_mu, SVVdev_diss), which lives in module arrays, not in the element.
+!     eID is needed only to index the per-element SVV scratch (SVVdev_mu,
+!     SVVdev_diss), which lives in module arrays, not in the element.
 !
       !$acc routine vector
 #if !defined (SPALARTALMARAS)
@@ -723,7 +723,7 @@ module ShockCapturing
    subroutine SC_ComputeElementSVVFlux(e, eID, region, switch)
 !
 !     Device version of SVV_viscosity for one element: H = sqrt(J) Hflux is
-!     filtered in xi, eta and zeta, with SVVdev_W and AviscContravariantFlux
+!     filtered in xi, eta and zeta, with contravariantFlux and AviscContravariantFlux
 !     taking turns as scratch. Q and its gradients are copied to local arrays,
 !     and there is no USE here: otherwise gfortran makes a temporary, or saves
 !     the FP state, at every call.
@@ -748,10 +748,13 @@ module ShockCapturing
 !     Memory: the host routine keeps nine element-sized temporaries (Hx..Hzf_aux).
 !     A device routine cannot allocate element-sized automatic arrays per call,
 !     so the filter passes ping-pong between two element-sized buffers instead:
-!     H -> SVVdev_W, xi pass -> AviscContravariantFlux, eta pass -> SVVdev_W,
-!     zeta pass -> local Hf, and the final flux overwrites
-!     AviscContravariantFlux. AviscContravariantFlux has the shape
-!     (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM), the same as one slice of SVVdev_W.
+!     H -> contravariantFlux, xi pass -> AviscContravariantFlux, eta pass ->
+!     contravariantFlux, zeta pass -> local Hf, and the final flux overwrites
+!     AviscContravariantFlux. Both have the shape (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM).
+!     e % storage % contravariantFlux is free at this point: in the NS solver
+!     only the two volume routines use it, they run after this kernel, and both
+!     write every node before reading it. (It used to be a separate module
+!     buffer, SVVdev_W, of the same size per element.)
 !     SVVdev_mu keeps sqrt(mu) and sqrt(alpha) from step 1 for step 5.
 !
 !     The host routine also sets e % Psvv, which nothing reads; it is not set here.
@@ -791,7 +794,7 @@ module ShockCapturing
 !
 !     Unfiltered H, scaled with sqrt(J)
 !     ---------------------------------
-!     (steps 1 and 2; H goes to SVVdev_W). Each pass below reads one buffer
+!     (steps 1 and 2; H goes to contravariantFlux). Each pass below reads one buffer
 !     and writes the other, so no vector lane reads a value that another lane
 !     of the same pass is writing.
 !
@@ -808,14 +811,14 @@ module ShockCapturing
          do dir = 1, NDIM
             !$acc loop seq
             do eq = 1, NCONS
-               SVVdev_W(eq,i,j,k,dir,eID) = sqrtJ * H(eq,dir)
+               e % storage % contravariantFlux(eq,i,j,k,dir) = sqrtJ * H(eq,dir)
             end do
          end do
       end do       ; end do       ; end do
 !
 !     Filter in xi
 !     ------------
-!     SVVdev_W -> AviscContravariantFlux, used here as scratch
+!     contravariantFlux -> AviscContravariantFlux, used here as scratch
 !
       !$acc loop vector collapse(3) private(Hf, f)
       do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
@@ -827,7 +830,7 @@ module ShockCapturing
             do dir = 1, NDIM
                !$acc loop seq
                do eq = 1, NCONS
-                  Hf(eq,dir) = Hf(eq,dir) + f * SVVdev_W(eq,l,j,k,dir,eID)
+                  Hf(eq,dir) = Hf(eq,dir) + f * e % storage % contravariantFlux(eq,l,j,k,dir)
                end do
             end do
          end do
@@ -842,7 +845,7 @@ module ShockCapturing
 !
 !     Filter in eta
 !     -------------
-!     AviscContravariantFlux -> SVVdev_W (H itself is no longer needed)
+!     AviscContravariantFlux -> contravariantFlux (H itself is no longer needed)
 !
       !$acc loop vector collapse(3) private(Hf, f)
       do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
@@ -862,14 +865,14 @@ module ShockCapturing
          do dir = 1, NDIM
             !$acc loop seq
             do eq = 1, NCONS
-               SVVdev_W(eq,i,j,k,dir,eID) = Hf(eq,dir)
+               e % storage % contravariantFlux(eq,i,j,k,dir) = Hf(eq,dir)
             end do
          end do
       end do       ; end do       ; end do
 !
 !     Filter in zeta, then the SVV flux
 !     ---------------------------------
-!     SVVdev_W -> local Hf, then steps 4 to 7 at the same node; the final
+!     contravariantFlux -> local Hf, then steps 4 to 7 at the same node; the final
 !     contravariant flux overwrites the scratch in AviscContravariantFlux,
 !     which the eta pass has finished reading.
 !
@@ -885,7 +888,7 @@ module ShockCapturing
             do dir = 1, NDIM
                !$acc loop seq
                do eq = 1, NCONS
-                  Hf(eq,dir) = Hf(eq,dir) + f * SVVdev_W(eq,i,j,l,dir,eID)
+                  Hf(eq,dir) = Hf(eq,dir) + f * e % storage % contravariantFlux(eq,i,j,l,dir)
                end do
             end do
          end do

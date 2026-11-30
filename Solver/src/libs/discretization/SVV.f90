@@ -17,7 +17,7 @@ module SpectralVanishingViscosity
 
    private
    public   SVV, InitializeSVV
-   public   SVVdev_filter, SVVdev_kind, SVVdev_lowPass, SVVdev_W, SVVdev_mu, SVVdev_diss
+   public   SVVdev_filter, SVVdev_kind, SVVdev_lowPass, SVVdev_mu, SVVdev_diss
    public   SVV_PHYS_ENERGY, SVV_PHYS_ENTROPY, SVV_GP_ENTROPY
    public   SVV_Hflux_0D, SVV_Flux_0D
 
@@ -83,7 +83,7 @@ module SpectralVanishingViscosity
 !  SC_ComputeElementSVVFlux, in ShockCapturing.f90.
 !     SVVdev_kind, SVVdev_lowPass : Compute_Hflux/Compute_SVV and filterType
 !     SVVdev_filter(:,:,N)        : filters(N) % Q
-!     SVVdev_W, SVVdev_mu         : per-element scratch
+!     SVVdev_mu                   : per-element scratch
 !     SVVdev_diss                 : dissipation of each element, for the monitors
 !
 !  Why each one exists:
@@ -92,10 +92,9 @@ module SpectralVanishingViscosity
 !   * SVVdev_filter replaces self % filters(N) % Q, an array of derived types
 !     with allocatable components (one per order), by one dense array: filter
 !     of order N in SVVdev_filter(0:N, 0:N, N). It is (Nmax+1)^3 reals, 74 KB.
-!   * SVVdev_W is the per-element buffer of the filter passes (see
-!     SC_ComputeElementSVVFlux): one element's worth of fluxes,
-!     NCONS x (N+1)^3 x NDIM, the size of storage % AviscContravariantFlux. It
-!     is indexed by eID because every element is processed at the same time.
+!   * The filter passes need two element-sized buffers. They use the element's
+!     own storage % AviscContravariantFlux and storage % contravariantFlux
+!     (see SC_ComputeElementSVVFlux); there is no module scratch for them.
 !   * SVVdev_mu keeps sqrt(mu) and sqrt(alpha) of each node between the first
 !     and the last pass of the kernel.
 !   * SVVdev_diss: see SC_UpdateHostArtificialDiss.
@@ -111,11 +110,10 @@ module SpectralVanishingViscosity
    integer,  protected :: SVVdev_kind    = SVV_PHYS_ENERGY
    logical,  protected :: SVVdev_lowPass = .false.
    real(RP), protected :: SVVdev_filter(0:Nmax, 0:Nmax, 0:Nmax) = 0.0_RP
-   real(RP), allocatable :: SVVdev_W(:,:,:,:,:,:)   !< (1:NCONS, 0:Nx, 0:Ny, 0:Nz, 1:NDIM, eID)
    real(RP), allocatable :: SVVdev_mu(:,:,:,:,:)    !< (1:2, 0:Nx, 0:Ny, 0:Nz, eID): sqrt(mu), sqrt(alpha)
    real(RP), allocatable :: SVVdev_diss(:)          !< (eID)
 
-   !$acc declare create(SVVdev_kind, SVVdev_lowPass, SVVdev_filter, SVVdev_W, SVVdev_mu, SVVdev_diss)
+   !$acc declare create(SVVdev_kind, SVVdev_lowPass, SVVdev_filter, SVVdev_mu, SVVdev_diss)
 
    abstract interface
       subroutine Compute_SVV_f(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
@@ -306,11 +304,8 @@ module SpectralVanishingViscosity
 !        (The deallocations make a second call harmless, e.g. when both
 !        shock-capturing methods are SVV and each initializes the module.)
 !
-         safedeallocate(SVVdev_W)
          safedeallocate(SVVdev_mu)
          safedeallocate(SVVdev_diss)
-         allocate(SVVdev_W(1:NCONS, 0:maxval(mesh % Nx), 0:maxval(mesh % Ny), 0:maxval(mesh % Nz), &
-                           1:NDIM, 1:size(mesh % elements)))
          allocate(SVVdev_mu(1:2, 0:maxval(mesh % Nx), 0:maxval(mesh % Ny), 0:maxval(mesh % Nz), &
                             1:size(mesh % elements)))
          allocate(SVVdev_diss(1:size(mesh % elements)))
@@ -412,7 +407,7 @@ module SpectralVanishingViscosity
 !        and before the isolated time derivative. Without it, an element whose
 !        order has no filter would read a zero filter matrix (the default of
 !        SVVdev_filter), and an order or element count above the start-up size
-!        would index SVVdev_W out of bounds. The host path needs the filters too:
+!        would index SVVdev_mu out of bounds. The host path needs the filters too:
 !        SVV_ComputeInnerFluxes reads self % filters(N) % Q unconditionally.
 !
          nEl = size(mesh % elements)
@@ -438,9 +433,9 @@ module SpectralVanishingViscosity
             !$acc update device(SVVdev_filter)
          end if
 
-         if ( .not. allocated(SVVdev_W) ) return
-         if (       Nmx(1) <= ubound(SVVdev_W, 2) .and. Nmx(2) <= ubound(SVVdev_W, 3) &
-              .and. Nmx(3) <= ubound(SVVdev_W, 4) .and. nEl    <= ubound(SVVdev_W, 6) ) return
+         if ( .not. allocated(SVVdev_mu) ) return
+         if (       Nmx(1) <= ubound(SVVdev_mu, 2) .and. Nmx(2) <= ubound(SVVdev_mu, 3) &
+              .and. Nmx(3) <= ubound(SVVdev_mu, 4) .and. nEl    <= ubound(SVVdev_mu, 5) ) return
 !
 !        Larger scratch: its values need not be kept, each element call fills them
 !        -------------------------------------------------------------------------
@@ -449,11 +444,10 @@ module SpectralVanishingViscosity
 !        does not reallocate at every call. SVVdev_diss keeps its values unless
 !        it has to grow, since the monitors read it.
 !
-         Nmx = max(Nmx, [ubound(SVVdev_W, 2), ubound(SVVdev_W, 3), ubound(SVVdev_W, 4)])
-         nEl = max(nEl, ubound(SVVdev_W, 6))
+         Nmx = max(Nmx, [ubound(SVVdev_mu, 2), ubound(SVVdev_mu, 3), ubound(SVVdev_mu, 4)])
+         nEl = max(nEl, ubound(SVVdev_mu, 5))
          !$acc wait(1)
-         deallocate(SVVdev_W, SVVdev_mu)
-         allocate(SVVdev_W(1:NCONS, 0:Nmx(1), 0:Nmx(2), 0:Nmx(3), 1:NDIM, 1:nEl))
+         deallocate(SVVdev_mu)
          allocate(SVVdev_mu(1:2, 0:Nmx(1), 0:Nmx(2), 0:Nmx(3), 1:nEl))
          if ( size(SVVdev_diss) < nEl ) then
             deallocate(SVVdev_diss)
@@ -1233,7 +1227,6 @@ module SpectralVanishingViscosity
             end if
          end do
 
-         safedeallocate(SVVdev_W)
          safedeallocate(SVVdev_mu)
          safedeallocate(SVVdev_diss)
 
