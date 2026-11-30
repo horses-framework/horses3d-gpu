@@ -525,6 +525,9 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=29)                  :: testName = "Forward Facing Step (SVV)"
             type(FTAssertionsManager), pointer :: sharedManager
+!           Reference SVV dissipation: legacy HORSES3D (horses-framework/horses3d at 18486ec)
+!           gives 3.2662914953011928e-5 (gfortran 13, serial), 2e-16 from this value. Legacy's own
+!           test still has 7.56510e-8, which its absolute 1e-3 check cannot tell apart.
             real(kind=RP), parameter           :: SVVdiss = 3.2662914953011934e-5_RP
             real(kind=RP), parameter           :: res(5) = [ 3593.8000_RP, &
                                                              870.3135_RP, &

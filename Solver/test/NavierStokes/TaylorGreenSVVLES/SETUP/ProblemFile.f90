@@ -544,8 +544,12 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             CHARACTER(LEN=29)                  :: testName = "Taylor-Green vortex (SVV-LES)"
             TYPE(FTAssertionsManager), POINTER :: sharedManager
-            real(kind=RP), parameter           :: kinEn = 0.12499999968280391_RP
-            real(kind=RP), parameter           :: kinEnRate = -7.6138351130710094e-8_RP
+!           Reference values: legacy HORSES3D (horses-framework/horses3d at 18486ec) and this
+!           code give bit-identical monitors for this case (gfortran 13, serial). Legacy's own
+!           test still has older values for the SVV dissipation (7.787e-8) and the kinetic-energy
+!           rate (-7.614e-8), which its checks (+1 shift) cannot tell apart from these.
+            real(kind=RP), parameter           :: kinEn = 0.12499999989532021_RP
+            real(kind=RP), parameter           :: kinEnRate = -2.4248179765015049e-8_RP
             real(kind=RP), parameter           :: SVVdiss = 2.6074138500269587e-8_RP
             real(kind=RP), parameter           :: res(5) = [ 9.6089299201416065e-5_RP,   &
                                                              0.12704234777396151_RP,   &
@@ -587,9 +591,13 @@ end module ProblemFileFunctions
                                tol           = 1.0e-7_RP, &
                                msg           = "Kinetic energy")
 
-            call FTAssertEqual(expectedValue = kinEnRate + 1.0_RP, &
-                               actualValue   = monitors % volumeMonitors(2) % values(1,1) + 1.0_RP, &
-                               tol           = 1.0e-7_RP, &
+!           As a ratio, for the same reason as the SVV dissipation below: with the +1 shift any
+!           value within 1e-7 of the reference passed, zero included. The rate is a small
+!           difference of large terms, so it gets 1e-4 rather than 1e-7, to leave room for the
+!           different summation order of GPU builds.
+            call FTAssertEqual(expectedValue = 1.0_RP, &
+                               actualValue   = monitors % volumeMonitors(2) % values(1,1) / kinEnRate, &
+                               tol           = 1.0e-4_RP, &
                                msg           = "Kinetic energy rate")
 
 !           As a ratio: FTAssertEqual compares absolutely below the tolerance
@@ -608,6 +616,7 @@ end module ProblemFileFunctions
                write(6,*) "This test checks if:"
                write(6,*) "   - The residuals are exact to 1e-7"
                write(6,*) "   - The kinetic energy and the SVV dissipation are also exact (1e-7)"
+               write(6,*) "   - The kinetic energy rate is exact to 1e-4 (relative)"
             else
                write(6,*) testName, " ... Failed"
                error stop 99
