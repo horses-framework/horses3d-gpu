@@ -1377,13 +1377,17 @@ module SpatialDiscretization
          call SC_FitToMesh(mesh)
 !$omp end single
 
+!$omp do schedule(runtime)
          !$acc parallel loop gang present(mesh) async(1)
          do eID = 1, size(mesh % elements)
             call SC_ComputeElementAviscFlux(mesh % elements(eID), eID)
          end do
          !$acc end parallel loop
+!$omp end do
 
+!$omp single
          call SC_UpdateHostArtificialDiss(mesh)
+!$omp end single
          call SC_ProlongAviscFluxToFaces(mesh)
          call RotateRotaryFacesAviscFlux(mesh)
 
