@@ -622,8 +622,9 @@ module ShockCapturing
          end do                ; end do                ; end do
          e % storage % artificialDiss = 0.0_RP
 !        SVVdev_diss is the copy of artificialDiss that SC_UpdateHostArtificialDiss
-!        sends to the host for the monitors: it has to be zeroed as well
-         if (SCdev_isSVV(1)) SVVdev_diss(eID) = 0.0_RP
+!        sends to the host for the monitors: it has to be zeroed as well.
+!        Either region may be the SVV one (SVVdev_diss is allocated then).
+         if (SCdev_isSVV(1) .or. SCdev_isSVV(2)) SVVdev_diss(eID) = 0.0_RP
 
       else
 !
@@ -1074,7 +1075,9 @@ module ShockCapturing
       type(HexMesh), intent(inout) :: mesh
       integer :: eID
 
-      if (.not. SCdev_isSVV(1)) return
+!     Either region may be the SVV one (e.g. a non-filtered first method and
+!     an SVV second method)
+      if (.not. (SCdev_isSVV(1) .or. SCdev_isSVV(2))) return
 
       !$acc wait(1)
       !$acc update self(SVVdev_diss)
@@ -1104,7 +1107,9 @@ module ShockCapturing
       implicit none
       type(HexMesh), intent(in) :: mesh
 
-      if (SCdev_isSVV(1)) call SVV % FitDeviceData(mesh)
+!     Either region may be the SVV one (e.g. a non-filtered first method and
+!     an SVV second method)
+      if (SCdev_isSVV(1) .or. SCdev_isSVV(2)) call SVV % FitDeviceData(mesh)
 
    end subroutine SC_FitToMesh
 !
