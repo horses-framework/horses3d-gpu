@@ -109,6 +109,7 @@ module ProbeClass
          character(len=STR_LEN_MONITORS)  :: variable
          character(len=STR_LEN_MONITORS)  :: outputFormat
          character(len=STR_LEN_MONITORS)  :: varNameLower
+         logical                          :: ownershipResolved
 
          self % isFileProbe = .false.
          if ( present(isFileProbe_in) ) self % isFileProbe = isFileProbe_in
@@ -268,7 +269,12 @@ module ProbeClass
 !           available), and resolve which rank owns it - unless the caller
 !           already did both in bulk for this whole probe batch.
 !           ---------------------------------------------------------------------------
-            if ( present(ownershipResolved_in) .and. ownershipResolved_in ) then
+!           Fortran does not short-circuit .and.: reading an absent optional
+!           (inline probes pass none) crashes under nvfortran, so test it apart.
+            ownershipResolved = .false.
+            if ( present(ownershipResolved_in) ) ownershipResolved = ownershipResolved_in
+
+            if ( ownershipResolved ) then
                self % eID    = eID_in
                self % xi     = xi_in
                self % active = active_in
