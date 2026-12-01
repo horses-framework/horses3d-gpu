@@ -88,12 +88,15 @@ Real-time keywords may not work in parallel MPI computations. It depends on how 
 | variable  | *CHARACTER*: Variable to be monitored. Implemented options are: pressure, velocity, u, v, w, mach, k, rho. | **Mandatory Keyword** |
 | position  | *REAL(3)*: Coordinates of the point to be monitored.        | **Mandatory Keyword** |
 
-Each probe writes its results to a dedicated `.probe` file, whose header reports the
-monitor name and its `x, y, z` coordinates on a single line:
+Each probe writes its results to a dedicated `<solution_file>.<name>.probe` file, whose
+header reports the monitor name, the selected variable and the probe coordinates:
 
 ```
- Monitor name:      probe_1
-      x, y, z coordinates:         5.0000000000E-01    0.0000000000E+00    0.0000000000E+00
+Monitor name:       wake_u
+Selected variable:  u
+       x coordinate:         0.0000000000E+00
+       y coordinate:         2.0000000000E+00
+       z coordinate:         4.0000000000E+00
 ```
 
 ### Probes from a file
@@ -132,11 +135,20 @@ For Navier-Stokes, the variables that can be sampled are `pressure`, `velocity`,
 2.0d0     1.d0   0.d0
 ```
 
-Lines that are empty or start with `#` are ignored; every remaining line holds the
-`x y z` coordinates of one probe. For each of these probes a dedicated output file
+Lines that are empty or start with `#` are ignored, as are lines with fewer than three
+values; every remaining line holds the `x y z` coordinates of one probe (separated by
+spaces or tabs). For each of these probes a dedicated output file
 `<solution_file>.probe_N.probe` is created (`N` being the probe's position in the
 file), with one column per variable (as listed in `variables`) and one row per saved
-time step (in addition to the `Iteration` and `Time` columns).
+time step (in addition to the `Iteration` and `Time` columns). File-probe output
+(ASCII and HDF5) is written to a `probes/` subdirectory next to the solution files;
+the inline `#define probe N` monitors keep their usual location.
+
+Variable names, the `output format` value and the `resume` value are case-insensitive.
+An unknown variable stops the run at startup. The gradient variables (`u_x` ... `rho_z`)
+require the gradients to be computed (Navier-Stokes, or `compute gradients = .true.`)
+with `gradient variables = state` (the default). File probes cannot be combined with
+p-adaptation yet.
 
 To keep the per-iteration screen log readable when many probes are defined this way,
 file-based probes are excluded from it; their output files are still written normally.

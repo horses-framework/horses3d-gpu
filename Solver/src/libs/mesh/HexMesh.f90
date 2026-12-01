@@ -4550,22 +4550,30 @@ slavecoord:             DO l = 1, 4
             end if
          end if
 !
-!        If the spatial hash found nothing the point is almost certainly outside
-!        this rank's partition; skip the O(N_elem) linear scan entirely and let
-!        the boundary-elements pass below handle the rare curved-boundary edge
-!        cases.  The original O(N_elem) fallback was catastrophic for runs with
-!        O(1e6) probes on O(1e2) ranks because every non-owning rank executed
-!        the full scan for every probe in its bounding box.
-         return
-!
-!        As a last resource, search using FindPointWithCoords only in boundary elements
+!        As a last resource, search using FindPointWithCoords only in boundary elements.
+!        This catches points inside curved boundary elements but outside their
+!        linear (straight-sided) shape, which the linear search above misses.
+!        In 3D, the per-element rejection box (built in BuildSpatialGrid from the
+!        geometry nodes, curved interiors included) skips the Newton solve for
+!        elements that cannot contain the point, so ranks that do not own the
+!        point pay one cheap box test per boundary element instead of one Newton
+!        solve. 2D meshes (dir2D_ctrl > 0) ignore one coordinate in the Newton
+!        solve, so the box test is not applied there.
 !        ------------------------------------------------------------------------------
          do zoneID=1, size(self % zones)
             do fID=1, self % zones(zoneID) % no_of_faces
 
                op_eID = self % faces ( self % zones(zoneID) % faces(fID) ) % elementIDs(1)
+               if ( op_eID < 1 .or. op_eID > self % no_of_elements ) cycle
+
+               if ( allocated(self % sgrid % boxLo) .and. self % dir2D_ctrl == 0 ) then
+                  if ( any( x < self % sgrid % boxLo(:,op_eID) ) .or. &
+                       any( x > self % sgrid % boxHi(:,op_eID) ) ) cycle
+               end if
+
                success = self % elements (op_eID) % FindPointWithCoords(x, self % dir2D_ctrl, xi)
                if ( success ) then
+                  eID = op_eID
                   HexMesh_FindPointWithCoords = .true.
                   return
                end if
@@ -4703,7 +4711,8 @@ slavecoord:             DO l = 1, 4
 !        without it every failed lookup costs a Newton solve per visited neighbour,
 !        which dominates the file-probe preprocessing time.
 !        -----------------------------------------------------------------------
-         if ( allocated(self % sgrid % boxLo) ) then
+!        Not applied to 2D meshes: their Newton solve ignores the dir2D coordinate.
+         if ( allocated(self % sgrid % boxLo) .and. self % dir2D_ctrl == 0 ) then
             mayContain = all( x .ge. self % sgrid % boxLo(:,eID) ) .and. &
                          all( x .le. self % sgrid % boxHi(:,eID) )
          else

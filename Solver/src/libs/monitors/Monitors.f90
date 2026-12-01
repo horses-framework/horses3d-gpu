@@ -160,6 +160,7 @@ module MonitorsClass
          procedure   :: WriteToFile     => Monitor_WriteToFile
          procedure   :: WritePostProcessingSummary => Monitor_WritePostProcessingSummary
          procedure   :: ResumeFileProbes => Monitor_ResumeFileProbes
+         procedure   :: CheckFileProbeGradients => Monitor_CheckFileProbeGradients
          procedure   :: destruct        => Monitor_Destruct
          procedure   :: copy            => Monitor_Assign
          generic     :: assignment(=)   => copy
@@ -175,6 +176,7 @@ module MonitorsClass
          use FTValueDictionaryClass
          use mainKeywordsModule
          use MPI_Process_Info
+         use Utilities, only: toLower
 #ifdef _HAS_MPI_
          use mpi
 #endif
@@ -238,12 +240,7 @@ module MonitorsClass
             probes_dir           = "probes"
             probes_solution_file = "probes/" // trim(solution_file)
          end if
-         if (MPI_Process % isRoot) then
-            call execute_command_line('mkdir -p "' // trim(probes_dir) // '"', wait=.true.)
-         end if
-#ifdef _HAS_MPI_
-         if ( MPI_Process % doMPIAction ) call MPI_Barrier(MPI_COMM_WORLD, ierr)
-#endif
+!        (the directory is only created when there are file probes, see below)
          Monitors % probes_solution_file = trim(probes_solution_file)
 !
 !        Search in case file for probes, surface monitors, and volume monitors
@@ -286,6 +283,11 @@ module MonitorsClass
 
                if ( len_trim(probesVariablesLine) .gt. 0 ) then
                   call splitIntoTokens( trim(probesVariablesLine), probesVariables, no_of_probesVariables )
+!                 Variable names are case-insensitive (as for '#define probe N')
+                  do i = 1, no_of_probesVariables
+                     call toLower(probesVariables(i))
+                  end do
+                  call checkFileProbeVariables(probesVariables)
                else
                   write(STD_OUT,*) "Error: 'variables' must be specified inside the '#define probe file' block."
                   stop
@@ -322,7 +324,8 @@ module MonitorsClass
          allocate ( Monitors % probes ( Monitors % no_of_probes )  )
          !$acc update device(Monitors)
          do i = 1 , Monitors % no_of_probes
-            call Monitors % probes(i) % Initialization ( mesh , i, probes_solution_file , FirstCall )
+!           Inline probes keep their original output location and format
+            call Monitors % probes(i) % Initialization ( mesh , i, solution_file , FirstCall )
          end do
 
 !        File-probes (bulk "#define probe file" block) no longer get a
@@ -334,6 +337,16 @@ module MonitorsClass
 !        up to O(1e6) probes on every single MPI rank.
 !        --------------------------------------------------------------
          if ( no_of_fileProbes .gt. 0 ) then
+!
+!           File-probe output goes to <dir>/probes/ (no_of_fileProbes is the
+!           same on every rank, so the barrier is reached by all of them)
+!           ------------------------------------------------------------------
+            if (MPI_Process % isRoot) then
+               call execute_command_line('mkdir -p "' // trim(probes_dir) // '"', wait=.true.)
+            end if
+#ifdef _HAS_MPI_
+            if ( MPI_Process % doMPIAction ) call MPI_Barrier(MPI_COMM_WORLD, ierr)
+#endif
             Monitors % probesFileName         = trim(probesFileName)
             Monitors % probeFileSaveTimestep  = probeFileSaveTimestep
             Monitors % probeFileOutputFormat  = probeFileOutputFormat
@@ -1197,6 +1210,34 @@ module MonitorsClass
 #endif
    end subroutine Monitor_ResumeFileProbes
 
+   subroutine Monitor_CheckFileProbeGradients(self)
+!
+!     The gradient file-probe variables (u_x ... rho_z) are built from
+!     storage % U_x/U_y/U_z assuming they hold gradients of the conservative
+!     state, which is only true with 'gradient variables = state' (the
+!     default). Must be called once the spatial discretization is set up.
+!
+      use MPI_Process_Info
+      implicit none
+      class(Monitor_t), intent(in) :: self
+#if defined(FLOW) && defined(NAVIERSTOKES)
+      integer :: v
+
+      if ( self % no_of_fileProbes .le. 0 ) return
+      if ( .not. allocated(self % probesVariables) ) return
+      if ( grad_vars .eq. GRADVARS_STATE ) return
+
+      do v = 1, size(self % probesVariables)
+         if ( fileProbeVarIsGradient( fileProbeVarCode(self % probesVariables(v)) ) ) then
+            if ( MPI_Process % isRoot ) write(STD_OUT,'(A,A,A)') &
+               "ERROR: '#define probe file': gradient variable '", trim(self % probesVariables(v)), &
+               "' is only available with 'gradient variables = state'."
+            error stop "File-probe gradient variable requires state gradient variables"
+         end if
+      end do
+#endif
+   end subroutine Monitor_CheckFileProbeGradients
+
 !
 !//////////////////////////////////////////////////////////////////////////////
 !
@@ -1327,6 +1368,7 @@ end subroutine getNoOfMonitors
 !     ******************************************************************
 !
       use ParamfileRegions, only: getSquashedLine
+      use Utilities,        only: toLower
       implicit none
       character(len=LINE_LENGTH), intent(out) :: fileName
       character(len=LINE_LENGTH), intent(out) :: variablesLine
@@ -1391,7 +1433,8 @@ end subroutine getNoOfMonitors
          elseif ( getSquashedLine(line(1:position-1)) .eq. getSquashedLine("output format") ) then
             valStr = adjustl( removeQuotes( line(position+1:) ) )
             valStr = adjustl( getSquashedLine(valStr) )
-            if ( index(valStr, "HDF5") .gt. 0 ) then
+            call toLower(valStr)
+            if ( index(valStr, "hdf5") .gt. 0 ) then
                outputFormat = "HDF5"
             else
                outputFormat = "ASCII"
@@ -1399,6 +1442,7 @@ end subroutine getNoOfMonitors
          elseif ( getSquashedLine(line(1:position-1)) .eq. getSquashedLine("resume") ) then
             valStr = adjustl( removeQuotes( line(position+1:) ) )
             valStr = adjustl( getSquashedLine(valStr) )
+            call toLower(valStr)
             resume = ( index(valStr, ".true.") .gt. 0 .or. index(valStr, "true") .gt. 0 .or. &
                        index(valStr, "yes")    .gt. 0 .or. index(valStr, "1")    .gt. 0 )
          end if
@@ -1436,8 +1480,9 @@ end subroutine getNoOfMonitors
 !     Local variables
 !     ---------------
 !
-      integer                    :: fID, io
+      integer                    :: fID, io, nTok
       character(len=LINE_LENGTH) :: line
+      character(len=STR_LEN_MONITORS), allocatable :: tokens(:)
 
       n = 0
       open ( newunit = fID , file = fileName , status = "old" , action = "read" )
@@ -1449,6 +1494,14 @@ end subroutine getNoOfMonitors
          line = adjustl(line)
          if ( len_trim(line) .eq. 0 ) cycle
          if ( line(1:1) .eq. '#' )    cycle
+!
+!        Same rule as InitializeProbesFromFile: a probe line needs x, y and z.
+!        Lines with fewer tokens are skipped by both, so the count and the
+!        number of probes actually read always agree.
+!        --------------------------------------------------------------------
+         call splitIntoTokens(line, tokens, nTok)
+         deallocate(tokens)
+         if ( nTok .lt. 3 ) cycle
 
          n = n + 1
       end do
@@ -1469,9 +1522,14 @@ end subroutine getNoOfMonitors
 !
       character(len=LINE_LENGTH)      :: auxline
       character(len=STR_LEN_MONITORS) :: buffer(64)
-      integer                         :: pos
+      integer                         :: pos, ic
 
-      auxline = adjustl(line)
+      auxline = line
+!     Tabs and carriage returns (files written on Windows) separate tokens too
+      do ic = 1, len_trim(auxline)
+         if ( auxline(ic:ic) .eq. achar(9) .or. auxline(ic:ic) .eq. achar(13) ) auxline(ic:ic) = ' '
+      end do
+      auxline = adjustl(auxline)
       n = 0
 
       do while ( len_trim(auxline) .gt. 0 )
@@ -1495,6 +1553,104 @@ end subroutine getNoOfMonitors
       tokens(1:n) = buffer(1:n)
 
    end subroutine splitIntoTokens
+
+#ifdef FLOW
+   integer function fileProbeVarCode(name) result(code)
+!
+!     Code of a (lower-case) file-probe variable name, or FPVAR_UNKNOWN when
+!     the variable is not available for this solver/build. The lists match
+!     what Monitor_ComputeFileProbesCPU / Monitor_FileProbeKernel compute.
+!
+      implicit none
+      character(len=*), intent(in) :: name
+
+      code = FPVAR_UNKNOWN
+      select case ( trim(name) )
+#ifdef NAVIERSTOKES
+      case("pressure") ; code = FPVAR_PRESSURE
+      case("velocity") ; code = FPVAR_VELOCITY
+      case("u")        ; code = FPVAR_U
+      case("v")        ; code = FPVAR_V
+      case("w")        ; code = FPVAR_W
+      case("mach")     ; code = FPVAR_MACH
+      case("k")        ; code = FPVAR_K
+      case("rho")      ; code = FPVAR_RHO
+      case("u_x")      ; code = FPVAR_U_X
+      case("u_y")      ; code = FPVAR_U_Y
+      case("u_z")      ; code = FPVAR_U_Z
+      case("v_x")      ; code = FPVAR_V_X
+      case("v_y")      ; code = FPVAR_V_Y
+      case("v_z")      ; code = FPVAR_V_Z
+      case("w_x")      ; code = FPVAR_W_X
+      case("w_y")      ; code = FPVAR_W_Y
+      case("w_z")      ; code = FPVAR_W_Z
+      case("p_x")      ; code = FPVAR_P_X
+      case("p_y")      ; code = FPVAR_P_Y
+      case("p_z")      ; code = FPVAR_P_Z
+      case("rho_x")    ; code = FPVAR_RHO_X
+      case("rho_y")    ; code = FPVAR_RHO_Y
+      case("rho_z")    ; code = FPVAR_RHO_Z
+#endif
+#ifdef INCNS
+      case("pressure") ; code = FPVAR_PRESSURE
+      case("velocity") ; code = FPVAR_VELOCITY
+      case("u")        ; code = FPVAR_U
+      case("v")        ; code = FPVAR_V
+      case("w")        ; code = FPVAR_W
+      case("rho")      ; code = FPVAR_RHO
+#endif
+#ifdef MULTIPHASE
+      case("static-pressure") ; code = FPVAR_STATICPRES
+#endif
+#if defined(ACOUSTIC) && defined(_OPENACC)
+!     Only the GPU kernel implements the acoustic variables
+      case("pressure") ; code = FPVAR_PRESSURE
+      case("density")  ; code = FPVAR_DENSITY
+      case("u")        ; code = FPVAR_U
+      case("v")        ; code = FPVAR_V
+      case("w")        ; code = FPVAR_W
+#endif
+      end select
+
+   end function fileProbeVarCode
+
+   logical function fileProbeVarIsGradient(code)
+      implicit none
+      integer, intent(in) :: code
+      fileProbeVarIsGradient = ( code .ge. FPVAR_U_X .and. code .le. FPVAR_RHO_Z )
+   end function fileProbeVarIsGradient
+
+   subroutine checkFileProbeVariables(variables)
+!
+!     Stops with an error if a file-probe variable is unknown for this solver,
+!     or if a gradient variable is requested while gradients are not computed.
+!     Without this check those variables were silently written as zeros.
+!
+      use MPI_Process_Info
+      implicit none
+      character(len=*), intent(in) :: variables(:)
+      integer :: v, code
+
+      do v = 1, size(variables)
+         code = fileProbeVarCode(variables(v))
+         if ( code .eq. FPVAR_UNKNOWN ) then
+            if ( MPI_Process % isRoot ) write(STD_OUT,'(A,A,A)') &
+               "ERROR: '#define probe file': variable '", trim(variables(v)), &
+               "' is not available for this solver."
+            error stop "Unknown file-probe variable"
+         end if
+#ifdef NAVIERSTOKES
+         if ( fileProbeVarIsGradient(code) .and. .not. computeGradients ) then
+            if ( MPI_Process % isRoot ) write(STD_OUT,'(A,A,A)') &
+               "ERROR: '#define probe file': gradient variable '", trim(variables(v)), &
+               "' requires gradients to be computed (Navier-Stokes, or 'compute gradients = .true.')."
+            error stop "File-probe gradient variable without gradients"
+         end if
+#endif
+      end do
+
+   end subroutine checkFileProbeVariables
+#endif
 
 #ifdef FLOW
    subroutine Monitor_FlushFileProbesNow(self, t_now, iter_now)
@@ -1951,7 +2107,7 @@ end subroutine getNoOfMonitors
       real(kind=RP),    intent(inout) :: l_vals(:,:)
       class(HexMesh),   intent(in)    :: mesh
       integer,          intent(in)    :: nfp, nv, Nm
-      integer        :: probe_idx, var_idx, ii, jj, kk, eID_loc
+      integer        :: probe_idx, var_idx, ii, jj, kk, eID_loc, Nx_loc, Ny_loc, Nz_loc
       real(kind=RP)  :: val, q_val
 #ifdef NAVIERSTOKES
       real(kind=RP)  :: g_rho, g_rhou, g_rhov, g_rhow, g_invRho, g_u, g_v, g_w, g_half_usq
@@ -1962,7 +2118,7 @@ end subroutine getNoOfMonitors
 #ifdef NAVIERSTOKES
       !$acc& private(g_rho, g_rhou, g_rhov, g_rhow, g_invRho, g_u, g_v, g_w, g_half_usq) &
 #endif
-      !$acc& private(val, q_val, eID_loc)
+      !$acc& private(val, q_val, eID_loc, Nx_loc, Ny_loc, Nz_loc)
       do probe_idx = 1, nfp
          if ( .not. l_own(probe_idx) ) then
             do var_idx = 1, nv
@@ -1970,10 +2126,17 @@ end subroutine getNoOfMonitors
             end do
          else
             eID_loc = l_eID(probe_idx)
+!           The loops run to the global maximum order Nm (rectangular, so they
+!           can be collapsed); nodes beyond this element's own order are skipped
+!           so that Q/U_x are never indexed out of bounds.
+            Nx_loc  = mesh % elements(eID_loc) % Nxyz(1)
+            Ny_loc  = mesh % elements(eID_loc) % Nxyz(2)
+            Nz_loc  = mesh % elements(eID_loc) % Nxyz(3)
             do var_idx = 1, nv
                val = 0.0_RP
                !$acc loop vector collapse(3) reduction(+:val)
                do kk = 0, Nm ; do jj = 0, Nm ; do ii = 0, Nm
+                  if ( ii .le. Nx_loc .and. jj .le. Ny_loc .and. kk .le. Nz_loc ) then
                   select case (l_varCodes(var_idx))
 #ifdef NAVIERSTOKES
                   case(FPVAR_PRESSURE)
@@ -2132,6 +2295,7 @@ end subroutine getNoOfMonitors
                   val = val + q_val * l_lxi(ii,probe_idx) &
                                     * l_leta(jj,probe_idx) &
                                     * l_lzeta(kk,probe_idx)
+                  end if
                end do ; end do ; end do
                l_vals(var_idx, probe_idx) = val
             end do
@@ -2235,6 +2399,15 @@ end subroutine getNoOfMonitors
       end if
 #endif
 !
+!     Every file-probe array below is sized nFound while the rest of the
+!     module uses no_of_fileProbes (= nfp), so both must match.
+!     ------------------------------------------------------------------
+      if ( nFound .ne. nfp ) then
+         if ( MPI_Process % isRoot ) write(STD_OUT,'(A,I0,A,I0)') &
+            "ERROR: probes file: counted ", nfp, " probes but read ", nFound
+         error stop "Inconsistent probes file"
+      end if
+!
       call system_clock(tinit_t1)
 !
 !     Pass 1b: every rank does its OWN local point search (no I/O, no MPI)
@@ -2334,34 +2507,7 @@ end subroutine getNoOfMonitors
 
          allocate( Monitors % fp_varCodes(nv) )
          do ii = 1, nv
-            select case (trim(Monitors % probesVariables(ii)))
-            case("pressure")       ; Monitors % fp_varCodes(ii) = FPVAR_PRESSURE
-            case("velocity")       ; Monitors % fp_varCodes(ii) = FPVAR_VELOCITY
-            case("u")              ; Monitors % fp_varCodes(ii) = FPVAR_U
-            case("v")              ; Monitors % fp_varCodes(ii) = FPVAR_V
-            case("w")              ; Monitors % fp_varCodes(ii) = FPVAR_W
-            case("mach")           ; Monitors % fp_varCodes(ii) = FPVAR_MACH
-            case("k")              ; Monitors % fp_varCodes(ii) = FPVAR_K
-            case("rho")            ; Monitors % fp_varCodes(ii) = FPVAR_RHO
-            case("static-pressure"); Monitors % fp_varCodes(ii) = FPVAR_STATICPRES
-            case("density")        ; Monitors % fp_varCodes(ii) = FPVAR_DENSITY
-            case("u_x")            ; Monitors % fp_varCodes(ii) = FPVAR_U_X
-            case("u_y")            ; Monitors % fp_varCodes(ii) = FPVAR_U_Y
-            case("u_z")            ; Monitors % fp_varCodes(ii) = FPVAR_U_Z
-            case("v_x")            ; Monitors % fp_varCodes(ii) = FPVAR_V_X
-            case("v_y")            ; Monitors % fp_varCodes(ii) = FPVAR_V_Y
-            case("v_z")            ; Monitors % fp_varCodes(ii) = FPVAR_V_Z
-            case("w_x")            ; Monitors % fp_varCodes(ii) = FPVAR_W_X
-            case("w_y")            ; Monitors % fp_varCodes(ii) = FPVAR_W_Y
-            case("w_z")            ; Monitors % fp_varCodes(ii) = FPVAR_W_Z
-            case("p_x")            ; Monitors % fp_varCodes(ii) = FPVAR_P_X
-            case("p_y")            ; Monitors % fp_varCodes(ii) = FPVAR_P_Y
-            case("p_z")            ; Monitors % fp_varCodes(ii) = FPVAR_P_Z
-            case("rho_x")          ; Monitors % fp_varCodes(ii) = FPVAR_RHO_X
-            case("rho_y")          ; Monitors % fp_varCodes(ii) = FPVAR_RHO_Y
-            case("rho_z")          ; Monitors % fp_varCodes(ii) = FPVAR_RHO_Z
-            case default           ; Monitors % fp_varCodes(ii) = FPVAR_UNKNOWN
-            end select
+            Monitors % fp_varCodes(ii) = fileProbeVarCode(Monitors % probesVariables(ii))
          end do
 
          allocate( Monitors % fp_eID      (nFound) )
@@ -2424,34 +2570,7 @@ end subroutine getNoOfMonitors
          allocate( Monitors % fp_cpu_lzeta(0:Nmax_loc, Monitors % fp_nOwned) )
          allocate( Monitors % fp_cpu_varCodes(nv) )
          do ii = 1, nv
-            select case (trim(Monitors % probesVariables(ii)))
-            case("pressure")        ; Monitors % fp_cpu_varCodes(ii) = FPVAR_PRESSURE
-            case("velocity")        ; Monitors % fp_cpu_varCodes(ii) = FPVAR_VELOCITY
-            case("u")               ; Monitors % fp_cpu_varCodes(ii) = FPVAR_U
-            case("v")               ; Monitors % fp_cpu_varCodes(ii) = FPVAR_V
-            case("w")               ; Monitors % fp_cpu_varCodes(ii) = FPVAR_W
-            case("mach")            ; Monitors % fp_cpu_varCodes(ii) = FPVAR_MACH
-            case("k")               ; Monitors % fp_cpu_varCodes(ii) = FPVAR_K
-            case("rho")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_RHO
-            case("static-pressure") ; Monitors % fp_cpu_varCodes(ii) = FPVAR_STATICPRES
-            case("density")         ; Monitors % fp_cpu_varCodes(ii) = FPVAR_DENSITY
-            case("u_x")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_U_X
-            case("u_y")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_U_Y
-            case("u_z")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_U_Z
-            case("v_x")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_V_X
-            case("v_y")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_V_Y
-            case("v_z")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_V_Z
-            case("w_x")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_W_X
-            case("w_y")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_W_Y
-            case("w_z")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_W_Z
-            case("p_x")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_P_X
-            case("p_y")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_P_Y
-            case("p_z")             ; Monitors % fp_cpu_varCodes(ii) = FPVAR_P_Z
-            case("rho_x")           ; Monitors % fp_cpu_varCodes(ii) = FPVAR_RHO_X
-            case("rho_y")           ; Monitors % fp_cpu_varCodes(ii) = FPVAR_RHO_Y
-            case("rho_z")           ; Monitors % fp_cpu_varCodes(ii) = FPVAR_RHO_Z
-            case default            ; Monitors % fp_cpu_varCodes(ii) = FPVAR_UNKNOWN
-            end select
+            Monitors % fp_cpu_varCodes(ii) = fileProbeVarCode(Monitors % probesVariables(ii))
          end do
 
 !        fp_ownedIdx now stores the LOCAL file-probe index (1..nFound)
