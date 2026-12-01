@@ -676,8 +676,9 @@ module getTask
 !        ---------------------------------------------------------------------------
          if (.not. hasGradVarsFlag) then
             call SetGradientVariablesOfSolution("state")
-            write(STD_OUT,'(A)') "Gradient variables of the saved gradients: state (default). " // &
-                                 "Pass --gradient-variables=energy for iNS and multiphase solutions."
+            write(STD_OUT,'(A)') "Gradient variables of the saved gradients: state (default). If the solution has " // &
+                                 "gradients, pass --gradient-variables= with the solver's gradient variables " // &
+                                 "(energy for iNS and multiphase solutions)."
          end if
 		 if ((fileType == OUTPUT_IS_FOAM).and. .not.(hasBoundaries)) then
 			write(STD_OUT,'(A)') "foam Output files need boundary file"

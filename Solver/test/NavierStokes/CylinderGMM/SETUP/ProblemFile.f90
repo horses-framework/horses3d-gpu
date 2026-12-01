@@ -531,8 +531,10 @@ end module ProblemFileFunctions
 !           FTAssertEqual compares relatively when the expected value is above the tolerance (all of
 !           these), so 1e-5 here is a relative tolerance: a run with the artificial viscosity off fails.
 !           The old 1e-3 passed with it off, which is how the AV could go missing unnoticed.
-!           Legacy HORSES3D (horses-framework/horses3d at 18486ec) gives the same continuity,
-!           x-momentum and energy residuals to about 1e-11 (gfortran 13, serial). The z-momentum
+!           Legacy HORSES3D (horses-framework/horses3d at 18486ec, gfortran 13, serial) gives the
+!           same continuity, x-momentum and energy residuals to about 6e-12 (relative) and the
+!           z-momentum residual to 3e-10; the y-momentum residual, which is close to zero, differs
+!           (1.5e-4 against 1.9e-4). The two codes also seed the GMM differently. The z-momentum
 !           reference is an nvfortran value; gfortran gives 165.95669 in both codes.
             real(kind=RP), parameter           :: res(5) = [ 136.88061149_RP, &
                                                              44.483226631_RP, &
