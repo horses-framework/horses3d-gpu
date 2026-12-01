@@ -197,46 +197,48 @@ jobs:
           make addons ADDONS=horses2tecplot COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
         if: '!cancelled()'
 
-      - name: Run NS Cylinder (surface wall variables) for horses2plt
+      # horses2plt is built here with COMM=PARALLEL, so it calls MPI_Init: it cannot be run in the shell
+      # of the runner (OpenMPI does not start there). The simulation, the conversions and the checks
+      # run together in one SLURM job, through "mpirun -np 1" as the solver. The directories MESH and
+      # RESULTS are created by the job itself: it runs as $CI_USER, and directories made by the
+      # runner (root) would not be writable by it.
+      - name: horses2plt - NS Cylinder and surface wall shear stress vector (u_tau_vector, tau, tau_x/y/z)
         working-directory: ./Solver/test/AddOns/horses2plt
         run: |
-          # MESH and RESULTS are created by the job itself: the SLURM job runs as $CI_USER,
-          # and directories made here (as root) would not be writable by it
           ln -sf ../../../bin/horses3d.ns horses3d.ns
           ln -sf ../../../bin/horses2plt horses2plt
-          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Parallel 'mkdir -p MESH RESULTS/surfaces && mpirun -np 1 --bind-to none ./horses3d.ns Cylinder.control'
-        if: '!cancelled()'
-
-      - name: horses2plt - surface wall shear stress vector (u_tau_vector, tau, tau_x/y/z)
-        working-directory: ./Solver/test/AddOns/horses2plt
-        run: |
-          source "$GITHUB_WORKSPACE/ci_env.sh"
+          cat > h2plt_wall_shear.sh << 'H2PLT_EOF'
+          set -e
           ulimit -s unlimited
+          mkdir -p MESH RESULTS/surfaces
+          mpirun -np 1 --bind-to none ./horses3d.ns Cylinder.control
           for conv in surface_wall surface_wall_vector surface_wall_vector_dimensionless; do
             rm -f RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec
-            ./horses2plt convert/$conv.convert
+            mpirun -np 1 --bind-to none ./horses2plt convert/$conv.convert
             ./check_tec.sh RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec QUADRILATERAL +u_tau +tau +rho
             if [ "$conv" != "surface_wall" ]; then
               ./check_tec.sh RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec QUADRILATERAL u_tau_x u_tau_y u_tau_z tau_x tau_y tau_z
               python3 check_wall_shear.py RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec 1.0e-4
             fi
           done
+          H2PLT_EOF
+          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Parallel 'bash h2plt_wall_shear.sh'
         if: '!cancelled()'
 
-      - name: Run NS Cylinder (signed u_tau) for horses2plt
-        working-directory: ./Solver/test/AddOns/horses2plt
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Sign_Parallel mpirun -np 1 --bind-to none ./horses3d.ns CylinderSign.control
-        if: '!cancelled()'
-
-      - name: horses2plt - signed wall shear stress, tau = tau_vector . t3 (normal from the surface mesh)
+      - name: horses2plt - NS Cylinder (signed u_tau) and signed wall shear stress, tau = tau_vector . t3 (normal from the surface mesh)
         working-directory: ./Solver/test/AddOns/horses2plt
         run: |
-          source "$GITHUB_WORKSPACE/ci_env.sh"
+          cat > h2plt_wall_shear_sign.sh << 'H2PLT_EOF'
+          set -e
           ulimit -s unlimited
+          mkdir -p MESH RESULTS/surfaces
+          mpirun -np 1 --bind-to none ./horses3d.ns CylinderSign.control
           rm -f RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec
-          ./horses2plt convert/surface_wall_vector_sign.convert
+          mpirun -np 1 --bind-to none ./horses2plt convert/surface_wall_vector_sign.convert
           ./check_tec.sh RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec QUADRILATERAL +u_tau u_tau_x u_tau_y u_tau_z +tau tau_x tau_y tau_z +rho
           python3 check_wall_shear.py RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec 1.0e-4 --signed --order 3 --aoa 0 90
+          H2PLT_EOF
+          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Sign_Parallel 'bash h2plt_wall_shear_sign.sh'
         if: '!cancelled()'
 
 ########################################################################
