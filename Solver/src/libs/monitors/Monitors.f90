@@ -2550,47 +2550,6 @@ end subroutine getNoOfMonitors
          end if
       end block
 
-!     Self-check of the point search: rebuild every owned file-probe's position from
-!     its element and reference coordinates, sum l_i(xi) l_j(eta) l_k(zeta) geom%x,
-!     and compare it with the requested one. A probe placed in the wrong element, or
-!     with an unconverged reference coordinate, shows up as a large error.
-!     -----------------------------------------------------------------------------
-      block
-         integer       :: ii, ie, ci, cj, ck, Nx3(3)
-         real(kind=RP) :: xrec(NDIM), err, maxPosErr
-
-         maxPosErr = 0.0_RP
-         do ii = 1, nFound
-            if ( globalOwner(ii) .ne. MPI_Process % rank ) cycle
-            ie  = eID_local(ii)
-            Nx3 = mesh % elements(ie) % Nxyz
-            block
-               real(kind=RP) :: lx(0:Nx3(1)), ly(0:Nx3(2)), lz(0:Nx3(3))
-               lx = NodalStorage(Nx3(1)) % lj(xi_local(1,ii))
-               ly = NodalStorage(Nx3(2)) % lj(xi_local(2,ii))
-               lz = NodalStorage(Nx3(3)) % lj(xi_local(3,ii))
-               xrec = 0.0_RP
-               do ck = 0, Nx3(3) ; do cj = 0, Nx3(2) ; do ci = 0, Nx3(1)
-                  xrec = xrec + lx(ci) * ly(cj) * lz(ck) * mesh % elements(ie) % geom % x(:,ci,cj,ck)
-               end do ; end do ; end do
-            end block
-            err = maxval( abs( xrec - allX(:,ii) ) )
-            if ( err .ne. err ) err = huge(1.0_RP)
-            maxPosErr = max(maxPosErr, err)
-         end do
-#ifdef _HAS_MPI_
-         if ( MPI_Process % doMPIAction ) then
-            call MPI_Allreduce(MPI_IN_PLACE, maxPosErr, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
-         end if
-#endif
-         Monitors % fp_maxPositionError = maxPosErr
-         if ( MPI_Process % isRoot ) then
-            write(STD_OUT,'(30X,A,ES10.3)') "-> File-probe position check, max |x_rec - x|: ", maxPosErr
-            if ( maxPosErr .gt. 1.0e-6_RP ) write(STD_OUT,'(30X,A)') &
-               "WARNING: some file-probes are not where requested (point search failure?)"
-         end if
-      end block
-
 !     Build MPI_Gatherv infrastructure: allows Monitor_UpdateFileProbes to use
 !     MPI_Gatherv to root instead of MPI_Allreduce on the full fp_buf, avoiding
 !     both the 43 MB zero-fill and the all-to-all reduction.
@@ -2666,6 +2625,47 @@ end subroutine getNoOfMonitors
 #endif
 
 #endif
+
+!     Self-check of the point search: rebuild every owned file-probe's position from
+!     its element and reference coordinates, sum l_i(xi) l_j(eta) l_k(zeta) geom%x,
+!     and compare it with the requested one. A probe placed in the wrong element, or
+!     with an unconverged reference coordinate, shows up as a large error.
+!     -----------------------------------------------------------------------------
+      block
+         integer       :: ii, ie, ci, cj, ck, Nx3(3)
+         real(kind=RP) :: xrec(NDIM), err, maxPosErr
+
+         maxPosErr = 0.0_RP
+         do ii = 1, nFound
+            if ( globalOwner(ii) .ne. MPI_Process % rank ) cycle
+            ie  = eID_local(ii)
+            Nx3 = mesh % elements(ie) % Nxyz
+            block
+               real(kind=RP) :: lx(0:Nx3(1)), ly(0:Nx3(2)), lz(0:Nx3(3))
+               lx = NodalStorage(Nx3(1)) % lj(xi_local(1,ii))
+               ly = NodalStorage(Nx3(2)) % lj(xi_local(2,ii))
+               lz = NodalStorage(Nx3(3)) % lj(xi_local(3,ii))
+               xrec = 0.0_RP
+               do ck = 0, Nx3(3) ; do cj = 0, Nx3(2) ; do ci = 0, Nx3(1)
+                  xrec = xrec + lx(ci) * ly(cj) * lz(ck) * mesh % elements(ie) % geom % x(:,ci,cj,ck)
+               end do ; end do ; end do
+            end block
+            err = maxval( abs( xrec - allX(:,ii) ) )
+            if ( err .ne. err ) err = huge(1.0_RP)
+            maxPosErr = max(maxPosErr, err)
+         end do
+#ifdef _HAS_MPI_
+         if ( MPI_Process % doMPIAction ) then
+            call MPI_Allreduce(MPI_IN_PLACE, maxPosErr, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+         end if
+#endif
+         Monitors % fp_maxPositionError = maxPosErr
+         if ( MPI_Process % isRoot ) then
+            write(STD_OUT,'(30X,A,ES10.3)') "-> File-probe position check, max |x_rec - x|: ", maxPosErr
+            if ( maxPosErr .gt. 1.0e-6_RP ) write(STD_OUT,'(30X,A)') &
+               "WARNING: some file-probes are not where requested (point search failure?)"
+         end if
+      end block
 
       call system_clock(tinit_t5)
 
