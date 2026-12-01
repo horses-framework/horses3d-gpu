@@ -233,7 +233,9 @@ jobs:
 #     Monitor_FileProbeKernel path, 2 MPI ranks -> exercises cross-rank
 #     file-probe ownership resolution on GPU. WITH_HDF5 is not configured
 #     on this runner, so the "HDF5" case falls back to the ASCII writer,
-#     but still runs the GPU file-probe kernel on its own control file.)
+#     but still runs the GPU file-probe kernel on its own control file;
+#     validate.py/validate_resume.py of that case need h5dump and .h5
+#     output, so only the ASCII case is validated here.)
 # ----------------------------------------------------------------------------
 
       - name: Build NSCylinderProbeFileASCII
@@ -247,6 +249,15 @@ jobs:
       - name: Run NSCylinderProbeFileASCII
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileASCII.control
+        if: '!cancelled()'
+
+      - name: Validate NSCylinderProbeFileASCII output
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: |
+          pip3 install --quiet --user numpy
+          echo "=== RESULTS/probes contents ==="
+          ls -la RESULTS/probes/ || echo "(directory missing)"
+          python3 validate.py RESULTS
         if: '!cancelled()'
 
 # Analytic linear field (0 time steps): every file-probe value and

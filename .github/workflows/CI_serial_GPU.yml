@@ -228,6 +228,15 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII_Serial ./horses3d.ns CylinderProbeFileASCII.control
         if: '!cancelled()'
 
+      - name: Validate NSCylinderProbeFileASCII output
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: |
+          pip3 install --quiet --user numpy
+          echo "=== RESULTS/probes contents ==="
+          ls -la RESULTS/probes/ || echo "(directory missing)"
+          python3 validate.py RESULTS
+        if: '!cancelled()'
+
 # Analytic linear field (0 time steps): every file-probe value and
 # gradient is compared with the exact field at the probe coordinates.
 
