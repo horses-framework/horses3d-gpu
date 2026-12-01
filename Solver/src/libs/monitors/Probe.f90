@@ -369,21 +369,37 @@ module ProbeClass
 !
 !        Write the file headers
 !        ----------------------
-            write( fID , '(A20,A  )') "Monitor name:      ", trim(self % monitorName)
-            write( fID , '(A25,ES24.10,2(4X,ES24.10))') "x, y, z coordinates: ", self % x(1), self % x(2), self % x(3)
+            if ( .not. self % isFileProbe ) then
+!
+!              Inline probes ('#define probe N', always one variable): same
+!              header as before the file-probe feature, which existing tools
+!              (e.g. utils/PythonUtilities/ScalarMonitor.py) parse.
+!              --------------------------------------------------------------
+               write( fID , '(A20,A  )') "Monitor name:      ", trim(self % monitorName)
+               write( fID , '(A20,A  )') "Selected variable: " , trim(self % variableNames(1))
+               write( fID , '(A20,ES24.10)') "x coordinate: ", self % x(1)
+               write( fID , '(A20,ES24.10)') "y coordinate: ", self % x(2)
+               write( fID , '(A20,ES24.10)') "z coordinate: ", self % x(3)
 
-            write( fID , * )
-            write( fID , '(A10,2X,A24)' , advance = "no") "Iteration" , "Time"
-            do v = 1 , self % nVars
-!              File-probes have no persisted variableNames(:) (see above) -
-!              read the header names straight off variables_in instead.
-               if ( present(x_in) ) then
-                  write( fID , '(2X,A24)' , advance = "no") trim(variables_in(v))
-               else
-                  write( fID , '(2X,A24)' , advance = "no") trim(self % variableNames(v))
-               end if
-            end do
-            write( fID , * )
+               write( fID , * )
+               write( fID , '(A10,2X,A24,2X,A24)' ) "Iteration" , "Time" , trim(self % variableNames(1))
+            else
+               write( fID , '(A20,A  )') "Monitor name:      ", trim(self % monitorName)
+               write( fID , '(A25,ES24.10,2(4X,ES24.10))') "x, y, z coordinates: ", self % x(1), self % x(2), self % x(3)
+
+               write( fID , * )
+               write( fID , '(A10,2X,A24)' , advance = "no") "Iteration" , "Time"
+               do v = 1 , self % nVars
+!                 File-probes have no persisted variableNames(:) (see above) -
+!                 read the header names straight off variables_in instead.
+                  if ( present(x_in) ) then
+                     write( fID , '(2X,A24)' , advance = "no") trim(variables_in(v))
+                  else
+                     write( fID , '(2X,A24)' , advance = "no") trim(self % variableNames(v))
+                  end if
+               end do
+               write( fID , * )
+            end if
 
             if ( self % isFileProbe ) then
                ! Keep file open for low-overhead per-timestep appends
@@ -840,11 +856,16 @@ module ProbeClass
                else
                   open( newunit = fID , file = trim ( self % fileName ) , action = "write" , access = "append" , status = "old" )
                end if
-               write( fID , '(I10,2X,ES24.16)' , advance = "no" ) iter(i) , t(i)
-               do v = 1 , self % nVars
-                  write( fID , '(2X,ES24.16)' , advance = "no" ) self % values(v,i)
-               end do
-               write( fID , * )
+               if ( self % nVars .eq. 1 ) then
+!                 Single variable (all inline probes): original row format
+                  write( fID , '(I10,2X,ES24.16,2X,ES24.16)' ) iter(i) , t(i) , self % values(1,i)
+               else
+                  write( fID , '(I10,2X,ES24.16)' , advance = "no" ) iter(i) , t(i)
+                  do v = 1 , self % nVars
+                     write( fID , '(2X,ES24.16)' , advance = "no" ) self % values(v,i)
+                  end do
+                  write( fID , * )
+               end if
                if ( self % fileUnit < 0 ) close ( fID )
                self % lastSavedTime = t(i)
             end do

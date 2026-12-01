@@ -114,7 +114,8 @@ def main():
     case = "CylinderProbeFileHDF5"
 
     h5_path = os.path.join(probes_dir, f"{case}.probes.h5")
-    inline_path = os.path.join(probes_dir, f"{case}.wake_u.probe")
+    # inline probes keep the original location: RESULTS/<case>.<name>.probe
+    inline_path = os.path.join(results_dir, f"{case}.wake_u.probe")
 
     errors = []
 

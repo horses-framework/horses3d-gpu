@@ -59,7 +59,8 @@ def main():
     case = "CylinderProbeFileASCII"
 
     # File paths
-    inline_path = os.path.join(probes_dir, f"{case}.wake_u.probe")
+    # inline probes keep the original location: RESULTS/<case>.<name>.probe
+    inline_path = os.path.join(results_dir, f"{case}.wake_u.probe")
     # 1 classic probe + 4 file probes → file probes are probe_2 … probe_5
     fp_paths = [os.path.join(probes_dir, f"{case}.probe_{i}.probe") for i in range(2, 6)]
 
