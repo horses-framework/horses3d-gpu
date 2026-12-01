@@ -1070,6 +1070,11 @@
                   surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
                end if
 
+               if ( AlmostEqual(self % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               end if
+
                self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
                next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
             end if
@@ -1088,6 +1093,11 @@
                if ( AlmostEqual(self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime) ) then
                   surfacesMesh % autosave % performAutosave = .TRUE.
                   surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave%time_interval
+               end if
+
+               if ( AlmostEqual(self % pAdaptator % nextAdaptationTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
                end if
 
                self % pAdaptator % nextAdaptationTime = self % pAdaptator % nextAdaptationTime + self % pAdaptator % time_interval
@@ -1110,6 +1120,11 @@
                   self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
                end if
 
+               if ( AlmostEqual(surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               end if
+
                surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
                next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
             end if
@@ -1119,6 +1134,21 @@
             if ( self % lambsave % nextAutosaveTime < (t + dt_out) ) then
                dt_out = self % lambsave % nextAutosaveTime - t
                self % lambsave % performAutosave = .TRUE.
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, self % autosave % nextAutosaveTime) ) then
+                  self % autosave % performAutosave = .TRUE.
+                  self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
+               end if
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime) ) then
+                  self % pAdaptator % performPAdaptationT = .TRUE.
+                  self % pAdaptator % nextAdaptationTime = self % pAdaptator % nextAdaptationTime + self % pAdaptator % time_interval
+               end if
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, surfacesMesh % autosave % nextAutosaveTime) ) then
+                  surfacesMesh % autosave % performAutosave = .TRUE.
+                  surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
+               end if
 
                self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
                next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
