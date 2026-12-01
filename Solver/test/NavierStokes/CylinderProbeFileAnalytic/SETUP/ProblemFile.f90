@@ -623,7 +623,7 @@ end module ProblemFileFunctions
                         idir     = index("xyz", vname(len_trim(vname):len_trim(vname)))
                         expected = AnalyticGradient(ivar, idir)
                      end select
-                     err = abs( monitors % FileProbeValue(iv,k) - expected )
+                     err = abs( monitors % fp_buf((k-1)*nv+iv) - expected )
                      if ( .not. (err .le. maxErr(iv)) ) then
                         maxErr(iv) = err
                         worst(iv)  = k
