@@ -48,6 +48,7 @@ module Storage
       real(kind=RP), pointer     :: wallY(:,:,:,:) => null()
       real(kind=RP), pointer     :: mu_sgs(:,:,:,:) => null()
       real(kind=RP), pointer     :: stats(:,:,:,:) => null()
+      real(kind=RP), pointer     :: favre(:,:,:,:) => null()
       real(kind=RP)              :: sensor
 !                                /* Output quantities */
       integer                    :: Nout(NDIM)
@@ -63,6 +64,7 @@ module Storage
       real(kind=RP), pointer     :: wallYout(:,:,:,:) => null()
       real(kind=RP), pointer     :: mu_sgsout(:,:,:,:) => null()
       real(kind=RP), pointer     :: statsout(:,:,:,:) => null()
+      real(kind=RP), pointer     :: favreout(:,:,:,:) => null()
 
       real(kind=RP), allocatable :: outputVars(:,:,:,:)
    end type Element_t
