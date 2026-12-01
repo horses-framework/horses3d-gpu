@@ -511,11 +511,6 @@ end module ProblemFileFunctions
 !
 !//////////////////////////////////////////////////////////////////////// 
 ! 
-#ifdef _OPENACC
-#define FPVAL(v,k) monitors % fp_values_gpu(v,k)
-#else
-#define FPVAL(v,k) monitors % fp_buf(((k)-1)*nv+(v))
-#endif
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
@@ -568,6 +563,9 @@ end module ProblemFileFunctions
 !
             CHARACTER(LEN=48)                  :: testName = "Cylinder - file probes vs analytic linear field"
             TYPE(FTAssertionsManager), POINTER :: sharedManager
+            integer                            :: myRank, ierr
+            logical                            :: isRootRank
+            real(kind=RP)                      :: maxPosErr
             INTEGER                            :: k, iv, nv, ivar, idir
             INTEGER,       ALLOCATABLE         :: worst(:)
             REAL(KIND=RP), ALLOCATABLE         :: maxErr(:)
@@ -581,6 +579,15 @@ end module ProblemFileFunctions
 !           -----------------------------------------------------------------
 !
 #if defined(NAVIERSTOKES)
+!
+!           Rank of this process: MPI_Process % isRoot is not usable here, since
+!           this shared library carries its own, never initialised, copy of it.
+!           ---------------------------------------------------------------
+            isRootRank = .true.
+#ifdef _HAS_MPI_
+            call MPI_Comm_rank(MPI_COMM_WORLD, myRank, ierr)
+            isRootRank = ( myRank .eq. 0 )
+#endif
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
@@ -589,7 +596,7 @@ end module ProblemFileFunctions
             maxErr = 0.0_RP
             worst  = 0
 
-            if ( MPI_Process % isRoot ) then
+            if ( isRootRank ) then
                CALL FTAssertEqual(expectedValue = 0, actualValue = count(.not. monitors % fp_active), &
                                   msg = "File-probes not found in mesh")
 
@@ -616,7 +623,7 @@ end module ProblemFileFunctions
                         idir     = index("xyz", vname(len_trim(vname):len_trim(vname)))
                         expected = AnalyticGradient(ivar, idir)
                      end select
-                     err = abs( FPVAL(iv,k) - expected )
+                     err = abs( monitors % FileProbeValue(iv,k) - expected )
                      if ( .not. (err .le. maxErr(iv)) ) then
                         maxErr(iv) = err
                         worst(iv)  = k

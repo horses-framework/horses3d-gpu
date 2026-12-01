@@ -159,6 +159,8 @@ module MonitorsClass
          procedure   :: WriteToFile     => Monitor_WriteToFile
          procedure   :: WritePostProcessingSummary => Monitor_WritePostProcessingSummary
          procedure   :: ResumeFileProbes => Monitor_ResumeFileProbes
+         procedure   :: FileProbeValue => Monitor_FileProbeValue
+         procedure   :: FileProbePositionError => Monitor_FileProbePositionError
          procedure   :: destruct        => Monitor_Destruct
          procedure   :: copy            => Monitor_Assign
          generic     :: assignment(=)   => copy
@@ -1195,6 +1197,79 @@ module MonitorsClass
       end if
 #endif
    end subroutine Monitor_ResumeFileProbes
+
+   function Monitor_FileProbeValue(self, v, k) result(val)
+!
+!     Value of variable v at file-probe k, from the host buffer filled by the
+!     last file-probe update: fp_values_gpu in OpenACC builds, fp_buf otherwise.
+!     The test ProblemFiles are compiled without the library's preprocessor
+!     flags, so they read the values through here instead of the fields.
+!
+      implicit none
+      class(Monitor_t), intent(in) :: self
+      integer,          intent(in) :: v, k
+      real(kind=RP)                :: val
+#ifdef _OPENACC
+      val = self % fp_values_gpu(v,k)
+#else
+      val = self % fp_buf( (k-1)*size(self % probesVariables) + v )
+#endif
+   end function Monitor_FileProbeValue
+
+   function Monitor_FileProbePositionError(self, mesh) result(maxErr)
+!
+!     Largest distance between each owned file-probe's coordinates and the
+!     position rebuilt from its stored element and Lagrange weights,
+!     sum l_i(xi) l_j(eta) l_k(zeta) geom%x(:,i,j,k). A wrong element or an
+!     unconverged reference coordinate from the point search makes it large.
+!     Reduced over all ranks. Only data and MPI_COMM_WORLD are used (no module
+!     state), so it can be called from the test shared library.
+!
+#ifdef _HAS_MPI_
+      use mpi
+#endif
+      implicit none
+      class(Monitor_t), intent(in) :: self
+      class(HexMesh),   intent(in) :: mesh
+      real(kind=RP)                :: maxErr
+      integer                      :: p, ie, ii, jj, kk, Nx(3), ierr, nranks
+      real(kind=RP)                :: xrec(NDIM), err
+#ifndef _OPENACC
+      integer                      :: q
+#endif
+
+      maxErr = 0.0_RP
+#ifdef _OPENACC
+      do p = 1, self % no_of_fileProbes
+         if ( .not. self % fp_ownsProbe(p) ) cycle
+         ie = self % fp_eID(p)
+#else
+      do q = 1, self % fp_nOwned
+         p  = self % fp_ownedIdx(q)
+         ie = self % fp_cpu_eID(q)
+#endif
+         Nx   = mesh % elements(ie) % Nxyz
+         xrec = 0.0_RP
+         do kk = 0, Nx(3) ; do jj = 0, Nx(2) ; do ii = 0, Nx(1)
+#ifdef _OPENACC
+            xrec = xrec + self % fp_lxi(ii,p) * self % fp_leta(jj,p) * self % fp_lzeta(kk,p) &
+                        * mesh % elements(ie) % geom % x(:,ii,jj,kk)
+#else
+            xrec = xrec + self % fp_cpu_lxi(ii,q) * self % fp_cpu_leta(jj,q) * self % fp_cpu_lzeta(kk,q) &
+                        * mesh % elements(ie) % geom % x(:,ii,jj,kk)
+#endif
+         end do ; end do ; end do
+         err = maxval( abs( xrec - self % fp_x(:,p) ) )
+         if ( err .ne. err ) err = huge(1.0_RP)
+         maxErr = max(maxErr, err)
+      end do
+#ifdef _HAS_MPI_
+      call MPI_Comm_size(MPI_COMM_WORLD, nranks, ierr)
+      if ( nranks .gt. 1 ) then
+         call MPI_Allreduce(MPI_IN_PLACE, maxErr, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+      end if
+#endif
+   end function Monitor_FileProbePositionError
 
 !
 !//////////////////////////////////////////////////////////////////////////////

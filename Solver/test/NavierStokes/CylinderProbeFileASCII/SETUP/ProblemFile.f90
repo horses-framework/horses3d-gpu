@@ -479,11 +479,6 @@ end module ProblemFileFunctions
 !
 !//////////////////////////////////////////////////////////////////////// 
 ! 
-#ifdef _OPENACC
-#define FPVAL(v,k) monitors % fp_values_gpu(v,k)
-#else
-#define FPVAL(v,k) monitors % fp_buf(((k)-1)*nv+(v))
-#endif
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
@@ -539,6 +534,9 @@ end module ProblemFileFunctions
             INTEGER                            :: eID
             INTEGER                            :: i, j, k, N, nv
             TYPE(FTAssertionsManager), POINTER :: sharedManager
+            integer                            :: myRank, ierr
+            logical                            :: isRootRank
+            real(kind=RP)                      :: maxPosErr
             LOGICAL                            :: success
 !
 !           -----------------------------------------------------------------------------------------
@@ -575,6 +573,15 @@ end module ProblemFileFunctions
 !
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
 
+!
+!           Rank of this process: MPI_Process % isRoot is not usable here, since
+!           this shared library carries its own, never initialised, copy of it.
+!           ---------------------------------------------------------------
+            isRootRank = .true.
+#ifdef _HAS_MPI_
+            call MPI_Comm_rank(MPI_COMM_WORLD, myRank, ierr)
+            isRootRank = ( myRank .eq. 0 )
+#endif
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
@@ -627,12 +634,12 @@ end module ProblemFileFunctions
 !           MPI reduction in one shot.
 !           -----------------------------------------------------------------
 !
-!           fp_buf is root-only (MPI_Gatherv to rank 0); guard assertions.
-            if ( MPI_Process % isRoot ) then
+!           On CPU builds the reduced values are only kept on rank 0; guard assertions.
+            if ( isRootRank ) then
                nv = size(monitors % probesVariables)
                DO k = 1, 4
                   CALL FTAssertEqual(expectedValue = wake_u + 1.0_RP, &
-                                     actualValue   = FPVAL(1,k) + 1.0_RP, &
+                                     actualValue   = monitors % FileProbeValue(1,k) + 1.0_RP, &
                                      tol           = 1.d-11, &
                                      msg           = "File-probe x-velocity at the point [0,2.0,4.0]")
                END DO
@@ -642,112 +649,55 @@ end module ProblemFileFunctions
 !              captured from an actual CI run (CI_parallel_NS, run 36995526283).
 !              ---------------------------------------------------------------
                CALL FTAssertEqual(expectedValue = -5.1694788113224519E-12_RP + 1.0_RP, &
-                                  actualValue   = FPVAL(2,1) + 1.0_RP, &
+                                  actualValue   = monitors % FileProbeValue(2,1) + 1.0_RP, &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe v at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 1.0000001564970464_RP, &
-                                  actualValue   = FPVAL(3,1), &
+                                  actualValue   = monitors % FileProbeValue(3,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe w at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 1.0000000480383817_RP, &
-                                  actualValue   = FPVAL(4,1), &
+                                  actualValue   = monitors % FileProbeValue(4,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe rho at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 7.9365084721826635_RP, &
-                                  actualValue   = FPVAL(5,1), &
+                                  actualValue   = monitors % FileProbeValue(5,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe pressure at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 0.30000004403061858_RP, &
-                                  actualValue   = FPVAL(6,1), &
+                                  actualValue   = monitors % FileProbeValue(6,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe mach at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 0.50000018051624784_RP, &
-                                  actualValue   = FPVAL(7,1), &
+                                  actualValue   = monitors % FileProbeValue(7,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe k at the point [0,2.0,4.0]")
 
                CALL FTAssertEqual(expectedValue = 1.0000001564970464_RP, &
-                                  actualValue   = FPVAL(8,1), &
+                                  actualValue   = monitors % FileProbeValue(8,1), &
                                   tol           = 1.d-11, &
                                   msg           = "File-probe velocity at the point [0,2.0,4.0]")
             end if
 !
 !           Every owned file-probe must map back onto its own coordinates:
-!           x_rec = sum l_i(xi) l_j(eta) l_k(zeta) * geom%x(:,i,j,k) over the
-!           stored element and Lagrange weights. Probes 5..nfp lie on three
+!           the position rebuilt from its stored element and Lagrange weights
+!           must equal the probe's coordinates. Probes 5..nfp lie on three
 !           lines crossing many element faces, so a wrong element or a xi
-!           from a failed Newton solve in the init-time search shows up here.
-!           Only data is read: calling mesh/spectral procedures from this
-!           shared library would pull non-PIC objects into the link.
+!           from a failed Newton solve in the point search shows up here.
+!           All ranks take part (the check reduces over ranks).
 !           -----------------------------------------------------------------
-            block
-               integer       :: p, q, ie, ii, jj, kk, nInactive, worst, ierr
-               integer       :: Nx(3)
-               real(kind=RP) :: xrec(NDIM), err, maxErr
-
-               maxErr    = 0.0_RP
-               worst     = 0
-               nInactive = count( .not. monitors % fp_active )
-#ifdef _OPENACC
-               do p = 1, monitors % no_of_fileProbes
-                  if ( .not. monitors % fp_ownsProbe(p) ) cycle
-                  ie   = monitors % fp_eID(p)
-                  Nx   = mesh % elements(ie) % Nxyz
-                  xrec = 0.0_RP
-                  do kk = 0, Nx(3) ; do jj = 0, Nx(2) ; do ii = 0, Nx(1)
-                     xrec = xrec + monitors % fp_lxi(ii,p) * monitors % fp_leta(jj,p) &
-                                 * monitors % fp_lzeta(kk,p) * mesh % elements(ie) % geom % x(:,ii,jj,kk)
-                  end do ; end do ; end do
-#else
-               do q = 1, monitors % fp_nOwned
-                  p    = monitors % fp_ownedIdx(q)
-                  ie   = monitors % fp_cpu_eID(q)
-                  Nx   = mesh % elements(ie) % Nxyz
-                  xrec = 0.0_RP
-                  do kk = 0, Nx(3) ; do jj = 0, Nx(2) ; do ii = 0, Nx(1)
-                     xrec = xrec + monitors % fp_cpu_lxi(ii,q) * monitors % fp_cpu_leta(jj,q) &
-                                 * monitors % fp_cpu_lzeta(kk,q) * mesh % elements(ie) % geom % x(:,ii,jj,kk)
-                  end do ; end do ; end do
-#endif
-                  err = maxval( abs( xrec - monitors % fp_x(:,p) ) )
-                  if ( .not. (err .le. maxErr) ) then
-                     maxErr = err
-                     worst  = p
-                  end if
-               end do
-
-               if ( worst .gt. 0 .and. .not. (maxErr .le. 1.0e-6_RP) ) &
-                  write(STD_OUT,'(A,I0,A,I0,A,ES12.4)') "File-probe position check: rank ", &
-                     MPI_Process % rank, ", worst probe ", worst, ", |x_rec - x| = ", maxErr
-#ifdef _HAS_MPI_
-               if ( MPI_Process % doMPIAction ) then
-                  call MPI_Allreduce(MPI_IN_PLACE, maxErr, 1, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
-               end if
-#endif
-               if ( MPI_Process % isRoot ) then
-                  CALL FTAssertEqual(expectedValue = 0, actualValue = nInactive, &
-                                     msg = "File-probes not found in mesh")
-                  CALL FTAssertEqual(expectedValue = 1.0_RP, actualValue = maxErr + 1.0_RP, &
-                                     tol = 1.d-6, &
-                                     msg = "File-probe element/weights reproduce probe position")
-               end if
-            end block
-!
-!           Values at the line probes, for capturing ground truth from CI logs.
-            if ( MPI_Process % isRoot ) then
-               do k = 5, monitors % no_of_fileProbes
-#ifdef _OPENACC
-                  write(STD_OUT,'(A,I4,*(1X,ES24.16))') "FP_GROUND_TRUTH ", k, monitors % fp_values_gpu(:,k)
-#else
-                  write(STD_OUT,'(A,I4,*(1X,ES24.16))') "FP_GROUND_TRUTH ", k, &
-                     monitors % fp_buf( (k-1)*size(monitors % probesVariables) + 1 : k*size(monitors % probesVariables) )
-#endif
-               end do
+            maxPosErr = monitors % FileProbePositionError(mesh)
+            if ( isRootRank ) then
+               CALL FTAssertEqual(expectedValue = 0, actualValue = count( .not. monitors % fp_active ), &
+                                  msg = "File-probes not found in mesh")
+               CALL FTAssertEqual(expectedValue = 1.0_RP, actualValue = maxPosErr + 1.0_RP, &
+                                  tol = 1.d-6, &
+                                  msg = "File-probe element/weights reproduce probe position")
             end if
 
             CALL FTAssertEqual(expectedValue = cd, &
