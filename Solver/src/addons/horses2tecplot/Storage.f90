@@ -10,7 +10,6 @@ module Storage
    public Mesh_t, Element_t, Boundary_t
    public NVARS, NGRADVARS, hasMPIranks, hasBoundaries, isOldStats
    public partitionFileName, boundaryFileName, flowEq
-   public hasExtraGradients, hasMu_NS, hasUt_NS, hasWallY, NSTAT, hasMu_sgs
    public NFAVRE_VARS, statsHasFavre
    public hasExtraGradients, hasMu_NS, hasUt_NS, hasUTauVec_NS, hasWallY, NSTAT, hasMu_sgs
 
