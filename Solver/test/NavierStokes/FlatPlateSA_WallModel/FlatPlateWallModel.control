@@ -1,0 +1,72 @@
+/* Flat plate with Spalart-Allmaras and a wall model (Reichardt law) */
+Flow equations        = "NSSA"
+mesh file name        = "../../TestMeshes/FlatPlateSA.msh"
+polynomial order      = 2
+Number of time steps  = 20
+Output Interval       = 10 for explicit
+autosave mode         = "iteration"
+autosave interval     = 1000
+
+Convergence tolerance = 1.d-10
+cfl                    = 0.9d0
+dcfl                   = 0.9d0
+mach number            = 0.2d0
+Reynolds number        = 5000000.0d0
+reference temperature (k) = 300.0d0
+
+discretization nodes  = Gauss-Lobatto
+solution file name    = "RESULTS/FlatPlateSA_WallModel.hsol"
+save gradients with solution = .true.
+restart               = .false.
+wall function            = standard
+wall function boundaries = "[NoSlipAdiabaticWall]"
+wall function use average = .false.
+restart file name     = "RESULTS/FlatPlateSA_WallModel.hsol"
+
+Inviscid Discretization   = standard
+riemann solver            = "lax-friedrichs"
+viscous discretization    = "BR1"
+simulation type           = steady-state
+time integration          = explicit
+partitioning = SFC
+!-------------------------------------------------------------
+! Inflow
+!-------------------------------------------------------------
+
+#define boundary Front
+  type = FreeSlipWall
+#end
+
+#define boundary Back
+  type = FreeSlipWall
+#end
+
+#define boundary ReflectiveWall
+  type = FreeSlipWall
+#end
+
+#define boundary INLET
+  type = Inflow
+#end
+
+#define boundary OUTLET
+  type = Outflow
+#end
+
+#define boundary NoSlipAdiabaticWall
+  type = NoSlipWall
+#end
+
+#define boundary Top
+  type = Inflow
+#end
+
+!-------------------------------------------------------------
+
+#define surface monitor 1
+name = Drag
+marker = NoSlipAdiabaticWall
+variable = drag
+reference surface = 0.002d0
+direction = [ 1.d0, 0.d0, 0.d0 ]
+#end
