@@ -948,6 +948,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# 20b) Flat-Plate test case for Spalart-Almaras with split-form DG (Pirozzoli)
+# ----------------------------
+
+      - name: Build FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlateSplitForm.control
+        if: '!cancelled()'
+
+#
 # 21) Numerical Jacobian for BIRK5
 # --------------------------------
 
