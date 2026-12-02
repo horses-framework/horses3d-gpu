@@ -469,7 +469,9 @@ end module ProblemFileFunctions
             use PhysicsStorage
             use FluidData
             use MonitorsClass
-            use MPI_Process_Info
+#ifdef _HAS_MPI_
+            use mpi
+#endif
             IMPLICIT NONE
             CLASS(HexMesh)                        :: mesh
             REAL(KIND=RP)                         :: time
@@ -503,11 +505,18 @@ end module ProblemFileFunctions
 !                                       (mu + mu_t)/mu_inf - 1, i.e. mu ~ mu_inf)
 !           Nondimensional free stream: rho = 1, u = 1, so cf = 2 tau_w.
 !           ---------------------------------------------------------------------------------
-            integer        :: zoneID, iF, fID, fu, ii, jj, kk, eID2
+            integer        :: zoneID, iF, fID, fu, ii, jj, kk, eID2, rank, ierr
             real(kind=RP)  :: rhoW, dudy, tauW, mu_inf
             character(len=64) :: fname
             mu_inf = dimensionless_ % mu
-            write(fname,'(A,I4.4,A)') "RESULTS/cf_", MPI_Process % rank, ".dat"
+!
+!           MPI rank, from MPI directly: the MPI_Process_Info module seen by the problem
+!           file library is not the one initialized by the solver
+            rank = 0
+#ifdef _HAS_MPI_
+            call mpi_comm_rank(MPI_COMM_WORLD, rank, ierr)
+#endif
+            write(fname,'(A,I4.4,A)') "RESULTS/cf_", rank, ".dat"
             open(newunit=fu, file=trim(fname), status="replace")
             do zoneID = 1, size(mesh % zones)
                if ( trim(mesh % zones(zoneID) % name) /= "noslipadiabaticwall" ) cycle
@@ -526,7 +535,7 @@ end module ProblemFileFunctions
                end do
             end do
             close(fu)
-            write(fname,'(A,I4.4,A)') "RESULTS/prof_", MPI_Process % rank, ".dat"
+            write(fname,'(A,I4.4,A)') "RESULTS/prof_", rank, ".dat"
             open(newunit=fu, file=trim(fname), status="replace")
             do eID2 = 1, size(mesh % elements)
                associate( e => mesh % elements(eID2) )
