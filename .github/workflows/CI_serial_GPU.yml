@@ -241,6 +241,64 @@ jobs:
         if: '!cancelled()'
 
 #
+# 1d) CYLINDER PROBE FILE (bulk "#define probe file" block, OpenACC
+#     Monitor_FileProbeKernel path. WITH_HDF5 is not configured on this
+#     GPU runner, so the "HDF5" case falls back to the ASCII writer, but
+#     it still exercises the GPU file-probe kernel on its own control file.)
+# ----------------------------------------------------------------------------
+
+      - name: Build NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII_Serial ./horses3d.ns CylinderProbeFileASCII.control
+        if: '!cancelled()'
+
+      - name: Validate NSCylinderProbeFileASCII output
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: |
+          pip3 install --quiet --user numpy
+          echo "=== RESULTS/probes contents ==="
+          ls -la RESULTS/probes/ || echo "(directory missing)"
+          python3 validate.py RESULTS
+        if: '!cancelled()'
+
+# Analytic linear field (0 time steps): every file-probe value and
+# gradient is compared with the exact field at the probe coordinates.
+
+      - name: Build NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileAnalytic_Serial ./horses3d.ns CylinderProbeFileAnalytic.control
+        if: '!cancelled()'
+
+      - name: Build NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileHDF5_Serial ./horses3d.ns CylinderProbeFileHDF5.control
+        if: '!cancelled()'
+
+#
 # 5) CYLINDER SMAGORINSKY
 # -----------------------
 
