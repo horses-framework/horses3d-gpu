@@ -262,6 +262,15 @@
                error stop 'Adaptation type not recognized'
          end select
          call self % pAdaptator % construct (controlVariables, initial_time)      ! If not requested, the constructor returns doing nothing
+!
+!        File probes ("#define probe file") store element IDs and Lagrange weights
+!        for the initial polynomial orders, and they are not rebuilt after an
+!        adaptation, so the two features cannot be combined yet.
+!        --------------------------------------------------------------------------
+         if ( self % pAdaptator % Constructed .and. sem % monitors % no_of_fileProbes > 0 ) then
+            error stop "'#define probe file' cannot be used together with p-adaptation"
+         end if
+         call sem % monitors % CheckFileProbeGradients()
          call surfacesMesh % autosaveConfig (controlVariables, initial_time)      ! If not requested, the procedure returns only setting not save values
 
          call self % TauEstimator % construct(controlVariables, sem)
@@ -337,6 +346,8 @@
          end if
 
          write(STD_OUT,'(30X,A,A28,L)') "->" , "Derivative after timestep: ", CTD_AFTER_STEPS
+
+         call sem % monitors % WritePostProcessingSummary()
 
       END SUBROUTINE constructTimeIntegrator
 !
