@@ -44,21 +44,10 @@ module SpatialDiscretization
             IMPLICIT NONE
             TYPE(Face)   , INTENT(inout) :: f
          end subroutine computeMPIFaceFluxF
-
-         SUBROUTINE computeBoundaryFluxF(f, time, mesh)
-            use SMConstants
-            use FaceClass,  only: Face
-            use HexMeshClass
-            IMPLICIT NONE
-            type(Face),    intent(inout) :: f
-            REAL(KIND=RP)                :: time
-            type(HexMesh), intent(in)    :: mesh
-         end subroutine computeBoundaryFluxF
       end interface
 
       procedure(computeElementInterfaceFluxF), pointer :: computeElementInterfaceFlux
       procedure(computeMPIFaceFluxF),          pointer :: computeMPIFaceFlux
-      procedure(computeBoundaryFluxF),         pointer :: computeBoundaryFlux
 
       procedure(GetGradientValues_f),           pointer :: GetGradients
       procedure(EllipticFlux_f),                pointer :: ViscousFlux
@@ -178,6 +167,19 @@ module SpatialDiscretization
 
                end if
 
+!
+!              The Spalart-Allmaras viscous fluxes (Physics_NSSA) only define the diffusion of the
+!              turbulence variable, F(IRHOTHETA,:), for the state gradient variables. Its gradient,
+!              grad(theta) = (grad(rho*theta) - theta*grad(rho))/rho, needs grad(rho), which is not
+!              available from the entropy or energy variables, so ViscousFlux_ENTROPY/_ENERGY leave
+!              that component undefined. Stop here instead of running with an undefined flux.
+!              -----------------------------------------------------------------------------------
+               if ( grad_vars /= GRADVARS_STATE ) then
+                  write(STD_OUT,'(A)') 'The Spalart-Allmaras solver only supports "gradient variables = state"'
+                  errorMessage(STD_OUT)
+                  error stop
+               end if
+
                if ( .not. controlVariables % ContainsKey(viscousDiscretizationKey) ) then
                   print*, "Input file is missing entry for keyword: viscous discretization"
                   errorMessage(STD_OUT)
@@ -239,7 +241,6 @@ module SpatialDiscretization
          if (.not. sem % mesh % child) then
                computeElementInterfaceFlux => computeElementInterfaceFlux_NSSA
                computeMPIFaceFlux          => computeMPIFaceFlux_NSSA
-               computeBoundaryFlux         => computeBoundaryFlux_NSSA
          end if
 
       end subroutine Initialize_SpaceAndTimeMethods
@@ -272,7 +273,7 @@ module SpatialDiscretization
 !        Local variables
 !        ---------------
 !
-         INTEGER :: k
+         INTEGER :: k, zoneID
 
          call SetBoundaryConditionsEqn(NS_BC)
 !
@@ -281,7 +282,7 @@ module SpatialDiscretization
 !        -----------------------------------------
 !
 !$omp parallel shared(mesh, time)
-         call mesh % ProlongSolutionToFaces(NCONS)
+         call HexMesh_ProlongSolToFaces(mesh, NCONS)
 
 !        ----------------
 !        Update MPI Faces
@@ -289,9 +290,22 @@ module SpatialDiscretization
 !
 #ifdef _HAS_MPI_
 !$omp single
-         call mesh % UpdateMPIFacesSolution(NCONS)
+         call HexMesh_UpdateMPIFacesSolution(mesh, NCONS)
 !$omp end single
 #endif
+!
+!        ------------------------------------------
+!        Apply the boundary conditions to the state
+!        ------------------------------------------
+!        The boundary conditions act on whole zones and store the external
+!        state in faces(:) % storage(2) % Q. This is done once, before the
+!        gradients, which use it at the boundaries (as in the NS solver).
+!
+!$omp single
+         do zoneID = 1, size(mesh % zones)
+            call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
+         end do
+!$omp end single
 !
 !        -----------------
 !        Compute gradients
@@ -304,7 +318,7 @@ module SpatialDiscretization
 #ifdef _HAS_MPI_
 !$omp single
          if ( flowIsNavierStokes ) then
-            call mesh % UpdateMPIFacesGradients(NGRAD)
+            call HexMesh_UpdateMPIFacesGradients(mesh, NGRAD)
          end if
 !$omp end single
 #endif
@@ -362,7 +376,8 @@ module SpatialDiscretization
 !
 !           The prolongation is usually done in the viscous methods, but not in the BaseClass
 !           ---------------------------------------------------------------------------------
-            call mesh % ProlongGradientsToFaces(NGRAD)
+            call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_sequential), mesh % elements_sequential, NGRAD)
+            call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_mpi), mesh % elements_mpi, NGRAD)
          end if
 
 !
@@ -469,12 +484,7 @@ module SpatialDiscretization
          end do
 !$omp end do nowait
 
-!$omp do schedule(runtime) private(fID)
-         do iFace = 1, size(mesh % faces_boundary)
-            fID = mesh % faces_boundary(iFace)
-            call computeBoundaryFlux(mesh % faces(fID), t, mesh)
-         end do
-!$omp end do
+         call computeBoundaryFlux_NSSA(mesh, t)
 !
 !        ***************************************************************
 !        Surface integrals and scaling of elements with non-shared faces
@@ -501,9 +511,9 @@ module SpatialDiscretization
          if ( MPI_Process % doMPIAction ) then
 !$omp single
             if ( flowIsNavierStokes ) then
-               call mesh % GatherMPIFacesGradients(NGRAD)
+               call HexMesh_GatherMPIFacesGradients(mesh, NGRAD)
             else
-               call mesh % GatherMPIFacesSolution(NCONS)
+               call HexMesh_GatherMPIFacesSolution(mesh, NCONS)
             end if
 !$omp end single
 !
@@ -886,7 +896,7 @@ module SpatialDiscretization
 !        ----------------------------------
          if (flowIsNavierStokes) then
 
-            call ViscousDiscretization  % ComputeInnerFluxes ( NCONS, NGRAD, ViscousFlux, GetNSViscosity, e, viscousContravariantFlux)
+            call ComputeViscousInnerFluxes_NSSA( e, viscousContravariantFlux )
 !
 !           Compute the artificial dissipation
 !           ----------------------------------
@@ -951,9 +961,6 @@ module SpatialDiscretization
 !        ---------------
 !
          real(kind=RP) :: inviscidContravariantFlux ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
-         real(kind=RP) :: fSharp(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
-         real(kind=RP) :: gSharp(1:NCONS, 0:e%Nxyz(2), 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
-         real(kind=RP) :: hSharp(1:NCONS, 0:e%Nxyz(3), 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
          real(kind=RP) :: viscousContravariantFlux  ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: AviscContravariantFlux    ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: contravariantFlux         ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
@@ -972,7 +979,7 @@ module SpatialDiscretization
 !        ----------------------------------
          if (flowIsNavierStokes) then
 
-            call ViscousDiscretization  % ComputeInnerFluxes ( NCONS, NGRAD, ViscousFlux, GetNSViscosity, e , viscousContravariantFlux)
+            call ComputeViscousInnerFluxes_NSSA( e, viscousContravariantFlux )
 !
 !           Compute the artificial dissipation
 !           ----------------------------------
@@ -1003,23 +1010,73 @@ module SpatialDiscretization
 !
 !           Perform the Weak Volume Green integral
 !           --------------------------------------
-            e % storage % QDot = ScalarWeakIntegrals % StdVolumeGreen ( e, NCONS, contravariantFlux )
+            e % storage % QDot = 0.0_RP
+            call ScalarWeakIntegrals_StdVolumeGreen( e % Nxyz, NCONS, contravariantFlux, e % storage % QDot )
 
          type is (SplitDG_t)
 !
-!           Compute sharp fluxes for skew-symmetric approximations
-!           ------------------------------------------------------
-            call HyperbolicDiscretization % ComputeSplitFormFluxes(e, inviscidContravariantFlux, fSharp, gSharp, hSharp)
-!
-!           Perform the Weak volume green integral
-!           --------------------------------------
-            viscousContravariantFlux = viscousContravariantFlux + AviscContravariantFlux
+!           Split-form volume integral: the two-point fluxes are computed on the fly
+!           (TwoPointFlux_Selector of RiemannSolvers_NSSA). It computes
+!              QDot = - sharpD * fSharp + hatD * Fv,
+!           so the viscous and artificial-viscosity fluxes enter with a minus sign.
+!           ------------------------------------------------------------------------
+            viscousContravariantFlux = -(viscousContravariantFlux + AviscContravariantFlux)
 
-            e % storage % QDot = -ScalarWeakIntegrals % SplitVolumeDivergence( e, fSharp, gSharp, hSharp, viscousContravariantFlux)
+            e % storage % QDot = 0.0_RP
+            call ScalarWeakIntegrals_SplitVolumeDivergence( e, viscousContravariantFlux, e % storage % QDot )
 
          end select
 
       end subroutine TimeDerivative_VolumetricContribution
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine ComputeViscousInnerFluxes_NSSA( e, contravariantFlux )
+!
+!        -----------------------------------------------------------------------------------
+!        Viscous contravariant fluxes at the inner points of an element.
+!
+!        The elliptic discretizations no longer provide ComputeInnerFluxes (the base class
+!        version returns zero): the NS solver computes the viscous volume flux inline in
+!        its volumetric contribution. This is the equivalent for Spalart-Allmaras, with the
+!        same formula as the former BR1/BR2/IP_ComputeInnerFluxes:
+!           mu    = mu_NS(1): laminar + turbulent viscosity
+!           kappa = mu_NS(2): laminar + turbulent thermal conductivity
+!           beta  = mu_NS(3): viscosity of the turbulence variable (SA eta)
+!        -----------------------------------------------------------------------------------
+!
+         use ElementClass
+         implicit none
+         type(Element),  intent(in)  :: e
+         real(kind=RP),  intent(out) :: contravariantFlux(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3), 1:NDIM)
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer       :: i, j, k
+         real(kind=RP) :: cartesianFlux(1:NCONS, 1:NDIM)
+
+         do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+            call ViscousFlux( NCONS, NGRAD, e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), &
+                              e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), &
+                              e % storage % mu_ns(1,i,j,k), e % storage % mu_ns(3,i,j,k), &
+                              e % storage % mu_ns(2,i,j,k), cartesianFlux )
+
+            contravariantFlux(:,i,j,k,IX) =    cartesianFlux(:,IX) * e % geom % jGradXi(IX,i,j,k)  &
+                                             + cartesianFlux(:,IY) * e % geom % jGradXi(IY,i,j,k)  &
+                                             + cartesianFlux(:,IZ) * e % geom % jGradXi(IZ,i,j,k)
+
+            contravariantFlux(:,i,j,k,IY) =    cartesianFlux(:,IX) * e % geom % jGradEta(IX,i,j,k)  &
+                                             + cartesianFlux(:,IY) * e % geom % jGradEta(IY,i,j,k)  &
+                                             + cartesianFlux(:,IZ) * e % geom % jGradEta(IZ,i,j,k)
+
+            contravariantFlux(:,i,j,k,IZ) =    cartesianFlux(:,IX) * e % geom % jGradZeta(IX,i,j,k)  &
+                                             + cartesianFlux(:,IY) * e % geom % jGradZeta(IY,i,j,k)  &
+                                             + cartesianFlux(:,IZ) * e % geom % jGradZeta(IZ,i,j,k)
+         end do ; end do ; end do
+
+      end subroutine ComputeViscousInnerFluxes_NSSA
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -1029,13 +1086,14 @@ module SpatialDiscretization
          type(Element)           :: e
          real(kind=RP)           :: t
          type(HexMesh)           :: mesh
-         e % storage % QDot = e % storage % QDot - ScalarWeakIntegrals % StdFace( e, NCONS, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &
                       mesh % faces(e % faceIDs(ERIGHT))  % storage(e % faceSide(ERIGHT))  % fStar, &
                       mesh % faces(e % faceIDs(ETOP))    % storage(e % faceSide(ETOP))    % fStar, &
-                      mesh % faces(e % faceIDs(ELEFT))   % storage(e % faceSide(ELEFT))   % fStar )
+                      mesh % faces(e % faceIDs(ELEFT))   % storage(e % faceSide(ELEFT))   % fStar, &
+                      -1, e % storage % QDot )
 
       end subroutine TimeDerivative_FacesContribution
 !
@@ -1057,7 +1115,6 @@ module SpatialDiscretization
          real(kind=RP) :: Avisc_flux(1:NCONS,0:f % Nf(1),0:f % Nf(2))
          real(kind=RP) :: flux(1:NCONS,0:f % Nf(1),0:f % Nf(2))
          real(kind=RP) :: mu_left(3), mu_right(3)
-        integer        :: Sidearray(2)
 !
 !        ---------------------------
 !        Artificial viscosity fluxes
@@ -1140,8 +1197,8 @@ module SpatialDiscretization
 !        Return the flux to elements
 !        ---------------------------
 !
-         Sidearray = (/1,2/)
-         call f % ProjectFluxToElements(NCONS, flux, Sidearray)
+         call Face_ProjectFluxToElements(f, NCONS, flux, 1)
+         call Face_ProjectFluxToElements(f, NCONS, flux, 2)
 
       END SUBROUTINE computeElementInterfaceFlux_NSSA
 
@@ -1157,7 +1214,6 @@ module SpatialDiscretization
          real(kind=RP) :: Avisc_flux(1:NCONS,0:f % Nf(1),0:f % Nf(2))
          real(kind=RP) :: flux(1:NCONS,0:f % Nf(1),0:f % Nf(2))
          real(kind=RP) :: mu_left(3), mu_right(3)
-         integer       :: Sidearray(2)
 !
 !        ---------------------------
 !        Artificial viscosity fluxes
@@ -1242,144 +1298,127 @@ module SpatialDiscretization
 !
          thisSide = maxloc(f % elementIDs, dim = 1)
 
-         Sidearray = (/thisSide, HMESH_NONE/)
-         call f % ProjectFluxToElements(NCONS, flux, Sidearray )
+         call Face_ProjectFluxToElements(f, NCONS, flux, thisSide)
 
       end subroutine ComputeMPIFaceFlux_NSSA
 
-      SUBROUTINE computeBoundaryFlux_NSSA(f, time, mesh)
+      SUBROUTINE computeBoundaryFlux_NSSA(mesh, time)
+!
+!     ---------------------------------------------------------------------------------
+!     Boundary fluxes, computed zone by zone as in the NS solver: the boundary
+!     conditions act on whole zones.
+!        * The external state, faces(:) % storage(2) % Q, was already set by
+!          FlowState in ComputeTimeDerivative.
+!        * The viscous normal flux (plus the artificial viscosity one) is stored in
+!          faces(:) % storage(2) % FStar, where FlowNeumann modifies it.
+!        * The numerical flux, (inviscid - viscous) * jacobian, is stored in
+!          faces(:) % storage(1) % FStar and projected to the element.
+!     The fluxes themselves are computed point by point on the host, with the
+!     Spalart-Allmaras physics (ViscousFlux pointer and RiemannSolver of
+!     RiemannSolvers_NSSA).
+!     ---------------------------------------------------------------------------------
+!
       USE ElementClass
       use FaceClass
       use RiemannSolvers_NSSA
-      use WallFunctionBC
-      use WallFunctionConnectivity
       IMPLICIT NONE
 !
 !     ---------
 !     Arguments
 !     ---------
 !
-      type(Face),    intent(inout) :: f
-      REAL(KIND=RP)                :: time
-      type(HexMesh), intent(in)    :: mesh
+      type(HexMesh), intent(inout)    :: mesh
+      REAL(KIND=RP)                   :: time
 !
 !     ---------------
 !     Local variables
 !     ---------------
 !
-      INTEGER                         :: i, j
-      INTEGER, DIMENSION(2)           :: N
+      INTEGER                         :: i, j, zoneID, zonefID, fID
       REAL(KIND=RP)                   :: inv_flux(NCONS)
-      real(kind=RP)                   :: visc_flux(NCONS, 0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: Avisc_flux(NCONS, 0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: fStar(NCONS, 0:f % Nf(1), 0: f % Nf(2))
-      real(kind=RP)                   :: mu, kappa, beta, delta
+      real(kind=RP)                   :: mu, kappa, beta
       real(kind=RP)                   :: fv_3d(NCONS,NDIM)
-      integer                         :: Sidearray(2)
-      logical                         :: useWallFuncFace
-      real(kind=RP)                   :: wallFunV(NDIM, 0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: wallFunVavg(NDIM, 0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: wallFunRho(0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: wallFunMu(0:f % Nf(1), 0:f % Nf(2))
-      real(kind=RP)                   :: wallFunY(0:f % Nf(1), 0:f % Nf(2))
 
-
-      if ( ShockCapturingDriver % isActive ) then
-         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
-            Avisc_flux(:,i,j) = f % storage(1) % Aviscflux(:,i,j) / f % geom % jacobian(i,j)
-         end do              ; end do
-      else
-         Avisc_flux = 0.0_RP
-      end if
+      do zoneID = 1, size(mesh % zones)
 !
-!     -------------------
-!     Get external states
-!     -------------------
+!        Wall functions are not supported in the Spalart-Allmaras solver yet
+!        -------------------------------------------------------------------
+         if ( mesh % zones(zoneID) % useWallFunction ) then
+            write(STD_OUT,'(A)') "Wall functions are not supported in the Spalart-Allmaras solver"
+            errorMessage(STD_OUT)
+            error stop
+         end if
 !
-      do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
-         f % storage(2) % Q(:,i,j) = f % storage(1) % Q(:,i,j)
-         CALL BCs(f % zone) % bc % FlowState(f % geom % x(:,i,j), &
-                                      time, &
-                                      f % geom % normal(:,i,j), &
-                                      f % storage(2) % Q(:,i,j))
-      end do               ; end do
+!        Viscous normal flux
+!        -------------------
+!$omp do schedule(runtime) private(fID, i, j, mu, beta, kappa, fv_3d)
+         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+            fID = mesh % zones(zoneID) % faces(zonefID)
+            associate( f => mesh % faces(fID) )
 
-      if ( flowIsNavierStokes ) then
+            if ( flowIsNavierStokes ) then
+               do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+                  mu    = f % storage(1) % mu_ns(1,i,j)
+                  beta  = f % storage(1) % mu_ns(3,i,j)
+                  kappa = f % storage(1) % mu_ns(2,i,j)
 
-          useWallFuncFace = .false.
-          if (useWallFunc) then
-              do i = 1, len(wallFunBCs)
-                  if (trim(wallFunBCs(i)) .eq. trim(f % boundaryName)) then
-                      useWallFuncFace = .true.
-                      exit
-                  end if
-              end do
-          end if
-          !if (useWallFuncFace) then
-           !   call WallFunctionGatherFlowVariables(mesh, f, wallFunV, wallFunRho, wallFunMu, wallFunY, wallFunVavg)
-          !end if
+                  call ViscousFlux(NCONS, NGRAD, f % storage(1) % Q(:,i,j), &
+                                                 f % storage(1) % U_x(:,i,j), &
+                                                 f % storage(1) % U_y(:,i,j), &
+                                                 f % storage(1) % U_z(:,i,j), &
+                                                 mu, beta, kappa, fv_3d)
 
-         DO j = 0, f % Nf(2)
-            DO i = 0, f % Nf(1)
+                  f % storage(2) % FStar(:,i,j) =   fv_3d(:,IX) * f % geom % normal(IX,i,j) &
+                                                  + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
+                                                  + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+               end do ; end do
+            else
+               f % storage(2) % FStar = 0.0_RP
+            end if
 
-               mu    = f % storage(1) % mu_ns(1,i,j)
-               beta  = f % storage(1) % mu_ns(3,i,j)
-               kappa = f % storage(1) % mu_ns(2,i,j)
+            if ( ShockCapturingDriver % isActive ) then
+               do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+                  f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) &
+                                                + f % storage(1) % Aviscflux(:,i,j) / f % geom % jacobian(i,j)
+               end do ; end do
+            end if
 
-               call ViscousFlux(NCONS,NGRAD,f % storage(1) % Q(:,i,j), &
-                                            f % storage(1) % U_x(:,i,j), &
-                                            f % storage(1) % U_y(:,i,j), &
-                                            f % storage(1) % U_z(:,i,j), &
-                                            mu, beta, kappa, fv_3d)
-
-               visc_flux(:,i,j) =   fv_3d(:,IX)*f % geom % normal(IX,i,j) &
-                                  + fv_3d(:,IY)*f % geom % normal(IY,i,j) &
-                                  + fv_3d(:,IZ)*f % geom % normal(IZ,i,j)
-
-               visc_flux(:,i,j) = visc_flux(:,i,j) + Avisc_flux(:,i,j)
-
-               if (useWallFuncFace) then
-                   call WallViscousFlux(wallFunV(:,i,j), wallFunY(i,j), f % geom % normal(:,i,j), &
-                                        wallFunRho(i,j), wallFunMu(i,j), wallFunVavg(:,i,j), &
-                                        visc_flux(:,i,j), f % storage(1) % u_tau_NS(i,j))
-               end if 
-
-               CALL BCs(f % zone) % bc % FlowNeumann(&
-                                              f % geom % x(:,i,j), &
-                                              time, &
-                                              f % geom % normal(:,i,j), &
-                                              f % storage(1) % Q(:,i,j), &
-                                              f % storage(1) % U_x(:,i,j), &
-                                              f % storage(1) % U_y(:,i,j), &
-                                              f % storage(1) % U_z(:,i,j), &
-                                              visc_flux(:,i,j))
-
-
-            end do
+            end associate
          end do
-      else
-         visc_flux = 0.0_RP
-
-      end if
-
-      DO j = 0, f % Nf(2)
-         DO i = 0, f % Nf(1)
+!$omp end do
 !
-!           Hyperbolic part
-!           -------------
-            CALL RiemannSolver(QLeft  = f % storage(1) % Q(:,i,j), &
-                               QRight = f % storage(2) % Q(:,i,j), &
-                               nHat   = f % geom % normal(:,i,j), &
-                               t1     = f % geom % t1(:,i,j), &
-                               t2     = f % geom % t2(:,i,j), &
-                               flux   = inv_flux)
+!        Neumann part of the boundary condition (loops over the whole zone)
+!        ------------------------------------------------------------------
+         if ( flowIsNavierStokes ) then
+!$omp single
+            call BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))
+!$omp end single
+         end if
+!
+!        Inviscid flux and projection to the elements
+!        --------------------------------------------
+!$omp do schedule(runtime) private(fID, i, j, inv_flux)
+         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+            fID = mesh % zones(zoneID) % faces(zonefID)
+            associate( f => mesh % faces(fID) )
 
-            fStar(:,i,j) = (inv_flux - visc_flux(:,i,j) ) * f % geom % jacobian(i,j)
-         END DO
-      END DO
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+               CALL RiemannSolver(QLeft  = f % storage(1) % Q(:,i,j), &
+                                  QRight = f % storage(2) % Q(:,i,j), &
+                                  nHat   = f % geom % normal(:,i,j), &
+                                  t1     = f % geom % t1(:,i,j), &
+                                  t2     = f % geom % t2(:,i,j), &
+                                  flux   = inv_flux)
 
-      Sidearray = (/1, HMESH_NONE/)
-      call f % ProjectFluxToElements(NCONS, fStar, Sidearray)
+               f % storage(1) % FStar(:,i,j) = (inv_flux - f % storage(2) % FStar(:,i,j)) * f % geom % jacobian(i,j)
+            end do ; end do
+
+            call Face_ProjectFluxToElements(f, NCONS, f % storage(1) % FStar, 1)
+
+            end associate
+         end do
+!$omp end do
+      end do
 
       END SUBROUTINE computeBoundaryFlux_NSSA
 

@@ -60,6 +60,7 @@ module RiemannSolvers_NSSA
    public whichAverage, whichRiemannSolver
    public SetRiemannSolver, DescribeRiemannSolver
    public RiemannSolver, AveragedStates, TwoPointFlux, RiemannSolver_dFdQ
+   public TwoPointFlux_Selector
 
    abstract interface
       subroutine RiemannSolverFCN(QLeft, QRight, nHat, t1, t2, flux)
@@ -273,6 +274,50 @@ module RiemannSolvers_NSSA
          end if
 
       end subroutine SetRiemannSolver
+!
+!///////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ------------------------------------------------------------------------------------
+!     Two-point flux selected with the averaging keyword (whichAverage). It has the same
+!     interface as TwoPointFlux_Selector of RiemannSolvers_NS, which is what the split-form
+!     routines (HyperbolicSplitForm, DGIntegrals) call; a select case is used instead of
+!     the TwoPointFlux procedure pointer, as procedure pointers cannot be called on the
+!     device. Note: the two-point fluxes of this module are host routines for now.
+!     ------------------------------------------------------------------------------------
+!
+      subroutine TwoPointFlux_Selector(QL,QR,JaL,JaR,fSharp)
+         use RiemannSolvers_NSSAKeywordsModule
+         implicit none
+         real(kind=RP), intent(in)       :: QL(1:NCONS)
+         real(kind=RP), intent(in)       :: QR(1:NCONS)
+         real(kind=RP), intent(in)       :: JaL(1:NDIM)
+         real(kind=RP), intent(in)       :: JaR(1:NDIM)
+         real(kind=RP), intent(out)      :: fSharp(NCONS)
+
+         select case (whichAverage)
+         case (STANDARD_AVG)
+            call StandardDG_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (MORINISHI_AVG)
+            call Morinishi_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (DUCROS_AVG)
+            call Ducros_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (KENNEDYGRUBER_AVG)
+            call KennedyGruber_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (PIROZZOLI_AVG)
+            call Pirozzoli_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (ENTROPYCONS_AVG)
+            call EntropyConserving_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (CHANDRASEKAR_AVG)
+            call Chandrasekar_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+         end select
+
+      end subroutine TwoPointFlux_Selector
 
       subroutine DescribeRiemannSolver
 !
