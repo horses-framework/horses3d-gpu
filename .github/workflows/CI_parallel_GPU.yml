@@ -279,6 +279,19 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+# 1d) CYLINDER PROBE FILE (bulk "#define probe file" block, OpenACC
+#     Monitor_FileProbeKernel path, 2 MPI ranks -> exercises cross-rank
+#     file-probe ownership resolution on GPU. WITH_HDF5 is not configured
+#     on this runner, so the "HDF5" case falls back to the ASCII writer,
+#     but still runs the GPU file-probe kernel on its own control file;
+#     validate.py/validate_resume.py of that case need h5dump and .h5
+#     output, so only the ASCII case is validated here.)
+# ----------------------------------------------------------------------------
+
+      - name: Build NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
           make clean || true
           make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
         if: '!cancelled()'
@@ -349,6 +362,27 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+      - name: Run NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileASCII.control
+        if: '!cancelled()'
+
+      - name: Validate NSCylinderProbeFileASCII output
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: |
+          pip3 install --quiet --user numpy
+          echo "=== RESULTS/probes contents ==="
+          ls -la RESULTS/probes/ || echo "(directory missing)"
+          python3 validate.py RESULTS
+        if: '!cancelled()'
+
+# Analytic linear field (0 time steps): every file-probe value and
+# gradient is compared with the exact field at the probe coordinates.
+
+      - name: Build NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
           make clean || true
           make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
         if: '!cancelled()'
@@ -419,6 +453,15 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+      - name: Run NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileAnalytic mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileAnalytic.control
+        if: '!cancelled()'
+
+      - name: Build NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
           make clean || true
           make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
         if: '!cancelled()'
@@ -474,6 +517,9 @@ jobs:
             echo "Test failed with exit code: $exit_code"
             exit 1
           fi
+      - name: Run NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileHDF5 mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileHDF5.control
         if: '!cancelled()'
 
 #

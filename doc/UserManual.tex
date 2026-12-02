@@ -1652,6 +1652,7 @@ variable 	&
 \item w
 \item mach
 \item k
+\item rho
 \end{itemize}
 \end{multicols}
 			 &
@@ -1661,6 +1662,115 @@ position 	&
 			\textit{REAL(3)}: Coordinates of the point to be monitored. &
 							\textbf{Mandatory Keyword} \\ \hline
 \end{longtable}
+
+Each probe writes its results to a dedicated \texttt{.probe} file, whose header reports
+the monitor name and its $x$, $y$, $z$ coordinates on a single line:
+
+\begin{lstlisting}
+ Monitor name:      probe_1
+      x, y, z coordinates:         5.0000000000E-01    0.0000000000E+00    0.0000000000E+00
+\end{lstlisting}
+
+\subsection{Probes from a file}
+
+Instead of (or in addition to) defining probes one-by-one with \texttt{\#define probe} blocks,
+a set of probes can be defined in bulk through a plain text \texttt{.dat} file, each line
+holding the coordinates of a point. The same list of variables is sampled at every
+probe in the file, and the probes-file block is defined like any other monitor block:
+
+\begin{lstlisting}
+#define probe file
+   file                = MyProbes.dat
+   variables           = pressure u v
+   probe save timestep = 1.4285714E-03
+   output format       = ASCII
+   resume              = .false.
+#end
+\end{lstlisting}
+
+\begin{longtable}{|p{4cm}|p{10cm}|p{2.2cm}|}
+\caption{Keywords for probes from a file.} \label{tab:ProbesFileKey} \\
+\hline
+\multicolumn{1}{|c|}{\textbf{Keyword}} & \multicolumn{1}{c|}{\textbf{Description}} & \multicolumn{1}{c|}{\textbf{Default value}} \\ \hline
+\endfirsthead
+
+\caption{Keywords for probes from a file - continued.} \\
+\hline
+\multicolumn{1}{|c|}{\textbf{Keyword}} & \multicolumn{1}{c|}{\textbf{Description}} & \multicolumn{1}{c|}{\textbf{Default value}} \\ \hline
+\endhead
+
+file 	&
+			\textit{CHARACTER}: Path to the \texttt{.dat} file defining the probes' coordinates. May optionally be wrapped in quotes (\texttt{"..."} or \texttt{'...'}); case is preserved. &
+							\textbf{Mandatory Keyword} \\ \hline
+
+variables 	&
+			\textit{CHARACTER}: Whitespace-separated list of variables to sample at every probe in the file. &
+							\textbf{Mandatory Keyword} \\ \hline
+
+probe save timestep 	&
+			\textit{REAL}: Minimum physical-time interval between consecutive writes to the \texttt{.probe} files. If omitted or set to zero, data is written every iteration. &
+							0 (every iteration) \\ \hline
+
+output format 	&
+			\textit{CHARACTER}: Output format for the probe data. \texttt{ASCII} writes one \texttt{.probe} text file per probe. \texttt{HDF5} writes a single \texttt{<solution>.probes.h5} file containing all the probes (requires compilation with \texttt{HAS\_HDF5}). &
+							\texttt{ASCII} \\ \hline
+
+resume 	&
+			\textit{LOGICAL}: Only for \texttt{output format = HDF5}. If \texttt{.true.} and the \texttt{<solution>.probes.h5} file already exists, it is opened and extended instead of overwritten (see below). &
+							\texttt{.false.} \\ \hline
+\end{longtable}
+
+For Navier-Stokes, the variables that can be sampled are \texttt{pressure}, \texttt{velocity}, \texttt{u}, \texttt{v},
+\texttt{w}, \texttt{rho}, \texttt{mach}, \texttt{k} and the Cartesian gradients
+\texttt{u\_x u\_y u\_z v\_x v\_y v\_z w\_x w\_y w\_z p\_x p\_y p\_z rho\_x rho\_y rho\_z}.
+
+\begin{lstlisting}
+# x       y      z
+0.5d0     0.d0   0.d0
+1.0d0     0.d0   0.d0
+2.0d0     1.d0   0.d0
+\end{lstlisting}
+
+Lines that are empty or start with \texttt{\#} are ignored; every remaining line holds the
+\texttt{x y z} coordinates of one probe. For each of these probes a dedicated output file
+\texttt{<solution\_file>.probe\_N.probe} is created (\texttt{N} being the probe's position in the
+file), with one column per variable (as listed in \texttt{variables}) and one row per saved
+time step (in addition to the \texttt{Iteration} and \texttt{Time} columns).
+
+To keep the per-iteration screen log readable when many probes are defined this way,
+file-based probes are excluded from it; their individual \texttt{.probe} files are still
+written normally. Instead, a summary of the probes-file monitor (file path, number of
+probes and sampled variables) is printed once in the startup log, right after the
+"Time integrator" section.
+
+\subsubsection*{HDF5 output}
+
+When \texttt{output format = HDF5} is set (requires \texttt{HAS\_HDF5} at compile time), all the probes are
+written to a single \texttt{<solution\_file>.probes.h5} file with the following datasets:
+\texttt{coordinates} (x, y, z of each probe, fixed at initialization), \texttt{time} and \texttt{iteration}
+(one value per saved step) and one \texttt{<varname>} dataset of shape \texttt{(nProbes, nTimesteps)} per
+sampled variable. The time-dependent datasets are extendible and data is appended every time the
+monitor buffer is flushed. This format is recommended for large probe sets (thousands or more).
+
+\subsubsection*{Resuming a simulation}
+
+A restarted simulation normally goes back to a time earlier than the last step stored in the probe
+file. With \texttt{resume = .true.} (HDF5 output only) the existing \texttt{<solution\_file>.probes.h5}
+is kept and extended as follows:
+\begin{enumerate}
+\item The file is opened in read/write mode; \texttt{coordinates} and the existing datasets are not recreated.
+\item Once the restart file has been read, every stored step with $t > t_{restart}$ is removed from
+\texttt{time}, \texttt{iteration} and all the variable datasets; these steps are recomputed by the new run.
+The steps up to $t_{restart}$ are kept. A line in the startup log reports how many steps were kept.
+\item No sample is saved at $t_{restart}$ itself, and the \texttt{probe save timestep} filter continues from the
+last kept step. The sampling grid is therefore the same as in an uninterrupted run, and the file never
+contains duplicated or out-of-order steps.
+\item New steps are appended after the last kept one.
+\end{enumerate}
+If the file does not exist, or cannot be opened, it is created from scratch. The probes file and the
+sampled variables must be the same as in the previous run. Without a restart (\texttt{restart = .false.}) the
+initial time is zero, so \texttt{resume = .true.} empties the datasets: use it only together with
+\texttt{restart = .true.}. With \texttt{output format = ASCII} the keyword has no effect.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -2113,13 +2223,13 @@ output variables = Cp, Cf, yplus, wall_distance, u_tau
 Because $u_\tau$ is defined using the \textbf{local} density, $u_\tau=\sqrt{|\tau_w|/\rho_{local}}$, reconstructing a skin friction coefficient by hand as \textit{2*(u\_tau/U\_ref)\textasciicircum2} (e.g. in ParaView, from \textit{u\_tau} or \textit{sqrt(u\_tau\_x\textasciicircum2+u\_tau\_y\textasciicircum2+u\_tau\_z\textasciicircum2)}) computes $2\,\tau_w/\rho_{local}$, \textbf{not} the standard $C_f = 2\,\tau_w/\rho_\infty$ that the \textit{Cf} output variable already provides directly. The two only coincide where $\rho_{local}\approx\rho_\infty$, and can differ substantially in regions with strong local compressibility effects (e.g. across a shock, or a stagnation point). Prefer the \textit{Cf} output variable over a manual reconstruction unless you specifically need it normalized by the local density (e.g. to compare against another code that itself uses that convention).
 
 \subsection{Statistics Files (*.stats.hsol)}
-Statistics files can generate the standard variables as well as the following variables (being $S_{ij}$ the components of the Reynolds Stress tensor):
+Statistics files are exported with the following variables, which are always written (the \textit{output variables} selection does not apply). $S_{ij}$ are the components of the Reynolds Stress tensor:
 
 \begin{multicols}{3}
 \begin{itemize}
-\item $umean$
-\item $vmean$
-\item $wmean$
+\item $Umean$
+\item $Vmean$
+\item $Wmean$
 \item $S_{xx}$
 \item $S_{yy}$
 \item $S_{zz}$
@@ -2128,6 +2238,7 @@ Statistics files can generate the standard variables as well as the following va
 \item $S_{yz}$
 \end{itemize}
 \end{multicols}
+
 
 \section{Extract geometry}
 Under construction.
