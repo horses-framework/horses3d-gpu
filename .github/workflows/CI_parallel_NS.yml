@@ -493,6 +493,10 @@ jobs:
 
       - name: Build NSCylinderGradVarsState
         working-directory: ./Solver/test/NavierStokes/CylinderGradVarsState/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
 # 1b) CYLINDER PROBE FILE (bulk "#define probe file" block: ASCII and HDF5
 #     output formats, cross-rank ownership resolution, ground-truth capture)
 # ----------------------------------------------------------------------------
@@ -511,6 +515,10 @@ jobs:
 
       - name: Build NSCylinderGradVarsEntropy
         working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEntropy/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileASCII
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
         run: |
@@ -543,6 +551,10 @@ jobs:
 
       - name: Build NSCylinderGradVarsEnergy
         working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEnergy/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileAnalytic
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic
         run: |
@@ -560,6 +572,8 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEnergy
         run: |
           mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderGradVarsEnergy.control
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileHDF5
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5
         run: |
