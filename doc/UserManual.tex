@@ -1165,6 +1165,12 @@ The initial condition has the specified residual.	& --	\\ \hline
 fasfmg save solutions & \textit{LOGICAL}: Save the solutions that are obtained at the different FMG levels.
 Only usable when \textit{fasfmg residual} is used. 	& .FALSE.	\\ \hline
 
+fasfmg max iterations & \textit{INTEGER} or \textit{INTEGER(:)}: Maximum number of iterations on each level of the FMG cycle.
+A single value (\textit{fasfmg max iterations = N}) applies to all levels; an array (\textit{fasfmg max iterations = [N1, N2, ..., Nm]}) gives one value per level, from the coarsest to the finest ($m$ = \textit{multigrid levels}).
+On the coarsest level an iteration is a smoothing step; on the other levels, a V-cycle.
+A level is left when the residual reaches \textit{fasfmg residual} or after this number of iterations.
+Only usable when \textit{fasfmg residual} is used. & No limit \\ \hline
+
 %% Smoothing tuning keywords
 
 postsmooth option    & \textit{CHARACTER}: When this keyword is used, the code performs extra post-smoothing sweeps, so that the final residual after completing the post-smoothing is lower than the residual achieved by the pre-smoothing. The options are:\
