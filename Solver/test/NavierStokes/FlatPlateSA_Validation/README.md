@@ -18,9 +18,17 @@ boundary (slip for the inviscid flux and the gradients, wall shear stress from t
 model, `wall function = standard`); a `NoSlipWall` would impose no-slip on the unresolved
 near-wall layer and underpredict the wall shear stress.
 
-Each case runs in two stages: the boundary layer is developed with N = 1 (`<case>_N1.control`), and
-the solution is then restarted with N = 4 in x and y (N = 1 in the span, `<case>_N4.control`,
-`restart polorder = 1`).
+Each case runs N = 4 in x and y (N = 1 in the span) with full multigrid (FMG): the boundary layer is
+first developed on the coarsest level (N = 1), and the solution is then interpolated to N = 2, 3 and 4,
+with a few V-cycles on each level, before the FAS iterations at N = 4. The wall model is active on
+every level. Each FMG level stops at `fasfmg residual` or after `fasfmg max iterations` (one value
+for all levels, or a list from the coarsest to the finest level):
+
+```
+multigrid levels      = 4
+fasfmg residual       = 1.d-8
+fasfmg max iterations = [20000, 2000, 2000, 1]
+```
 
 ## Running
 
@@ -35,20 +43,19 @@ export MAKE_OPTS="MODE=RELEASE COMPILER=gfortran COMM=PARALLEL WITH_METIS=YES"  
 ```
 
 Other options (environment variables): `MPIRUN` (launcher, default `mpiexec -n NP`), `CASES`
-(default `"resolved modeled"`), `STAGES` (default `"1 4"`; `STAGES=4` restarts from an existing
-`RESULTS/<case>_N1.hsol`), `PYTHON`.
+(default `"resolved modeled"`), `PYTHON`.
 
-Each stage runs 20000 iterations (`Number of time steps` in the control files); check the residuals
-and the drag in `RESULTS/<case>_N<N>.log` and adjust if needed. The solution of each stage is
-`RESULTS/<case>_N<N>.hsol`.
+After FMG, each case runs 15000 FAS iterations (`Number of time steps` in `<case>.control`); check
+the residuals and the drag in `RESULTS/<case>.log` and adjust if needed. The solution is
+`RESULTS/<case>.hsol`.
 
 ## Output
 
-- `RESULTS/<case>_N<N>/cf_*.dat`: x, cf from the velocity gradient, cf of the wall model
+- `RESULTS/<case>/cf_*.dat`: x, cf from the velocity gradient, cf of the wall model
   (2 rho u_tau^2) on the plate.
-- `RESULTS/<case>_N<N>/prof_*.dat`: x, y, u, rho, nu_tilde/nu_inf, mu_t/mu_inf at the nodes with
+- `RESULTS/<case>/prof_*.dat`: x, y, u, rho, nu_tilde/nu_inf, mu_t/mu_inf at the nodes with
   0.9 < x < 1.05.
-- `postprocess.py [N]` writes `RESULTS/flatplate_validation.png` (cf along the plate, law of the wall
+- `postprocess.py` writes `RESULTS/flatplate_validation.png` (cf along the plate, law of the wall
   and mu_t at x = 0.97008) and prints cf and the y+ of the first LGL node above the wall.
 
 For the wall-modeled case, the cf to compare is the one of the wall model; the cf from the velocity

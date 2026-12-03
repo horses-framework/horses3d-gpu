@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Plots of the Spalart-Allmaras flat plate validation (wall-resolved vs. wall-modeled).
 
-Reads RESULTS/<case>_N<N>/cf_*.dat and prof_*.dat (written by SETUP/ProblemFile.f90) and
+Reads RESULTS/<case>/cf_*.dat and prof_*.dat (written by SETUP/ProblemFile.f90) and
 writes RESULTS/flatplate_validation.png with
   - cf along the plate,
   - the law of the wall at x = 0.97008,
   - mu_t/mu_inf at x = 0.97008,
 and prints cf and the y+ of the first LGL node above the wall at a few stations.
 
-usage: postprocess.py [N]   (polynomial order of the results to plot, default 4)
+usage: postprocess.py
 Requires numpy and matplotlib.
 """
 import glob
 import os
-import sys
 
 import matplotlib
 matplotlib.use('Agg')
@@ -49,13 +48,13 @@ def station(p, xs):
 
 
 def main():
-    N = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    N = 4
     fig, ax = plt.subplots(1, 3, figsize=(16, 4.8))
     for case, (label, color, col) in CASES.items():
-        cfd = load(f'RESULTS/{case}_N{N}/cf_*.dat')
-        prof = load(f'RESULTS/{case}_N{N}/prof_*.dat')
+        cfd = load(f'RESULTS/{case}/cf_*.dat')
+        prof = load(f'RESULTS/{case}/prof_*.dat')
         if cfd is None or prof is None:
-            print(f'{case}: no results for N = {N}')
+            print(f'{case}: no results')
             continue
         x, cf = along_plate(cfd, col)
         ax[0].plot(x, cf, '-', color=color, label=f'{label}, N = {N}')

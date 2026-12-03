@@ -1,10 +1,10 @@
-/* Spalart-Allmaras flat plate validation: wall-resolved mesh, stage 2 (N = 4) */
+/* Spalart-Allmaras flat plate validation: wall-resolved mesh, N = 4 with full multigrid (FMG) from N = 1 */
 Flow equations        = "NSSA"
 mesh file name        = "MESH/FlatPlateResolved.mesh"
 polynomial order i    = 4
 polynomial order j    = 4
 polynomial order k    = 1
-Number of time steps  = 20000
+Number of time steps  = 15000
 Output Interval       = 500 for explicit
 autosave mode         = "iteration"
 autosave interval     = 5000
@@ -17,11 +17,10 @@ Reynolds number        = 5000000.0d0
 reference temperature (k) = 300.0d0
 
 discretization nodes  = Gauss-Lobatto
-solution file name    = "RESULTS/resolved_N4.hsol"
+solution file name    = "RESULTS/resolved.hsol"
 save gradients with solution = .true.
-restart               = .true.
-restart polorder      = 1
-restart file name     = "RESULTS/resolved_N1.hsol"
+restart               = .false.
+restart file name     = "RESULTS/resolved.hsol"
 
 Inviscid Discretization   = split-form
 averaging                 = pirozzoli
@@ -29,7 +28,12 @@ riemann solver            = "lax-friedrichs"
 viscous discretization    = "BR1"
 simulation type           = steady-state
 time integration          = fas
-multigrid levels          = 2
+multigrid levels          = 4
+!  Full multigrid: (N = 1) -> 2 -> 3 -> 4 in x and y (N = 1 in z) before the FAS iterations.
+!  Each level stops at "fasfmg residual" or after "fasfmg max iterations" (from the
+!  coarsest to the finest level: smoothing steps on the coarsest, V-cycles on the others).
+fasfmg residual           = 1.d-8
+fasfmg max iterations     = [20000, 2000, 2000, 1]
 delta n = 1
 mg sweeps exact = [2,1]
 mg smoother = RKOpt

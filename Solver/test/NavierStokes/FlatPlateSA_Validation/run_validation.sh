@@ -2,9 +2,8 @@
 #
 # Spalart-Allmaras flat plate: wall-resolved vs. wall-modeled validation.
 #
-# For each case (resolved, modeled) the boundary layer is first developed with N = 1
-# (<case>_N1.control) and the solution is then restarted with N = 4 (<case>_N4.control).
-# See README.md.
+# Each case (resolved, modeled) runs <case>.control: full multigrid (FMG) from N = 1 to
+# N = 4, followed by FAS iterations at N = 4. See README.md.
 #
 # usage:  ./run_validation.sh [NP]
 #
@@ -14,8 +13,6 @@
 #                        "MODE=RELEASE COMPILER=gfortran COMM=PARALLEL WITH_METIS=YES"
 #   MPIRUN               MPI launcher (default: "mpiexec -n NP")
 #   CASES                cases to run (default: "resolved modeled")
-#   STAGES               polynomial orders to run (default: "1 4"; "4" restarts from an
-#                        existing RESULTS/<case>_N1.hsol)
 #   PYTHON               Python interpreter for the mesh and plot scripts (default: python3)
 #
 set -euo pipefail
@@ -26,7 +23,6 @@ cd "$(dirname "$0")"
 PYTHON=${PYTHON:-python3}
 MPIRUN=${MPIRUN:-"mpiexec -n $NP"}
 CASES=${CASES:-"resolved modeled"}
-STAGES=${STAGES:-"1 4"}
 GEN="$HORSES3D_MESHES_DIR/flat-plate/generate_flat_plate_mesh.py"
 
 mkdir -p MESH RESULTS
@@ -40,12 +36,10 @@ mkdir -p MESH RESULTS
 (cd SETUP && make nssa ${MAKE_OPTS:-})
 
 for case in $CASES; do
-   for N in $STAGES; do
-      echo "=== ${case}, N = ${N}"
-      $MPIRUN ./horses3d.nssa "${case}_N${N}.control" 2>&1 | tee "RESULTS/${case}_N${N}.log"
-      mkdir -p "RESULTS/${case}_N${N}"
-      mv RESULTS/cf_*.dat RESULTS/prof_*.dat "RESULTS/${case}_N${N}/"
-   done
+   echo "=== ${case}"
+   $MPIRUN ./horses3d.nssa "${case}.control" 2>&1 | tee "RESULTS/${case}.log"
+   mkdir -p "RESULTS/${case}"
+   mv RESULTS/cf_*.dat RESULTS/prof_*.dat "RESULTS/${case}/"
 done
 
 "$PYTHON" postprocess.py

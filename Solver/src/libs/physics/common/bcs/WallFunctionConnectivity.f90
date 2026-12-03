@@ -34,6 +34,7 @@ Module WallFunctionConnectivity  !
     public Initialize_WallConnection, WallUpdateMeanV, WallStartMeanV, WallGetFaceConnectedQ, meanVelocity
 !
     logical                                                          :: useWallFunc
+    logical                                                          :: wallConnectionInitialized = .false.
     character(len=BC_STRING_LENGTH), dimension(:), allocatable       :: wallFunBCs
     integer, dimension(:), allocatable                               :: wallFaceOppositeID, wallSideID, wallFaceID
     real(kind=RP), dimension(:,:,:,:), allocatable                   :: meanVelocity
@@ -79,6 +80,13 @@ Module WallFunctionConnectivity  !
         integer                                :: linkedfID, linkedFaceSide, side, currentElementID, linkedElementglobID, normalIndex, oppositeIndex
         integer                                :: allFaces, ierr, element_index
         integer                                :: ghostCountLocal, ghostCountGlobal
+
+!
+!       Initialize only once: it is called before the full multigrid (FMG) initialization
+!       and at the start of every time integration (e.g. after each static p-adaptation)
+!       ---------------------------------------------------------------------------------
+        if (wallConnectionInitialized) return
+        wallConnectionInitialized = .true.
 
         call Initialize_Wall_Function(controlVariables, useWallFunc)
         if (.not. useWallFunc) then

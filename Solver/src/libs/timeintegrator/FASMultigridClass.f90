@@ -108,6 +108,7 @@ module FASMultigridClass
    integer        :: MaxSweeps      ! Maximum number of sweeps in a smoothing process
    logical        :: MGOutput       ! Display output?
    logical        :: FMG = .FALSE.  ! Use Full Multigrid algorithm?
+   integer, allocatable :: FMGMaxIter(:) ! Maximum FMG iterations on each level (1: coarsest)
    logical        :: PostFCycle,PostSmooth ! Post smoothing options
    logical        :: SmoothFine     !
    logical        :: ManSol         ! Does this case have manufactured solutions?
@@ -172,6 +173,8 @@ module FASMultigridClass
       character(len=LINE_LENGTH)                     :: tmpc
       character(len=LINE_LENGTH)                     :: simulationType
       integer                                        :: i
+      character(len=LINE_LENGTH)                     :: FMGMaxIterString
+      integer, allocatable                           :: FMGMaxIterArray(:)
       !-----------------------------------------------------------
 
       call Stopwatch % Pause("Solver")
@@ -496,6 +499,32 @@ module FASMultigridClass
          write(STD_OUT,*) 'Constructing FAS Multigrid'
          write(STD_OUT,*) 'Number of levels:', MGlevels
       end if
+!
+!     Maximum number of iterations on each level of the full multigrid (FMG) cycle:
+!        fasfmg max iterations = N                  (same on all levels)
+!        fasfmg max iterations = [N1, N2, ..., Nm]  (one per level, from the coarsest to
+!                                                    the finest, m = multigrid levels)
+!     On the coarsest level an iteration is a smoothing step; on the other levels, a
+!     V-cycle. A level is left when the residual reaches "fasfmg residual" or after this
+!     number of iterations. Default: no limit.
+!     -------------------------------------------------------------------------------------
+      if (allocated(FMGMaxIter)) deallocate(FMGMaxIter)
+      allocate(FMGMaxIter(MGlevels))
+      FMGMaxIter = huge(1)
+      if (controlVariables % containsKey("fasfmg max iterations")) then
+         FMGMaxIterString = controlVariables % stringValueForKey("fasfmg max iterations", LINE_LENGTH)
+         if (index(FMGMaxIterString, "[") > 0) then
+            FMGMaxIterArray = getIntArrayFromString(FMGMaxIterString)
+            if (size(FMGMaxIterArray) /= MGlevels) then
+               write(STD_OUT,'(A,I0,A,I0,A)') 'FASMultigridClass :: "fasfmg max iterations" has ', size(FMGMaxIterArray), &
+                                              ' values, but there are ', MGlevels, ' multigrid levels'
+               error stop
+            end if
+            FMGMaxIter = FMGMaxIterArray
+         else
+            FMGMaxIter = controlVariables % integerValueForKey("fasfmg max iterations")
+         end if
+      end if
 
       this % p_sem => sem
 
@@ -537,7 +566,7 @@ module FASMultigridClass
       integer                             :: Q1,Q2,Q3,Q4            ! Sizes of vector Q (conserved solution) used for allocation. In this version the argument MOLD of ALLOCATE is not used since several versions of gfortran don't support it yet...
       !----------------------------------------------
       !
-      integer :: Nxyz(3), fd, l
+      integer :: Nxyz(3), fd, l, zID
       integer :: N1(3), N2(3)
       integer, dimension(:), allocatable :: nnz_perblock
 
@@ -730,6 +759,14 @@ module FASMultigridClass
                                            ChildSem = .TRUE.  )
  
          if (.NOT. success) error stop "Multigrid: Problem creating coarse solver."
+!
+!        Wall model on every level: the coarse meshes have the same zones and faces (same
+!        face IDs) as the fine one, so the wall-model connectivity applies to them as well.
+!        Without it, a WallModel boundary would be frictionless on the coarse levels.
+!        ---------------------------------------------------------------------------------
+         do zID = 1, size(Solver % p_sem % mesh % zones)
+            Child_p % p_sem % mesh % zones(zID) % useWallFunction = Solver % p_sem % mesh % zones(zID) % useWallFunction
+         end do
 
          if (DualTimeStepping) then
 !$omp do private(N1,N2) schedule(runtime)
@@ -1167,6 +1204,7 @@ module FASMultigridClass
             call FASVCycle(this,t,lvl,lvl, ComputeTimeDerivative, ComputeTimeDerivativeIsolated) ! FMG is still for STEADY_STATE. TODO: Change that
             maxResidual = ComputeMaxResiduals(this % p_sem % mesh)
             if (maxval(maxResidual) <= tol) exit
+            if (counter >= FMGMaxIter(lvl)) exit
          end DO
       else
          DO
@@ -1177,6 +1215,7 @@ module FASMultigridClass
 
             if (MOD(counter,100)==0) call PlotResiduals( lvl ,counter, this % p_sem % mesh)
             if (maxval(maxResidual) <= tol) exit
+            if (counter >= FMGMaxIter(lvl)) exit
          end DO
       end if
       call PlotResiduals( lvl ,counter, this % p_sem % mesh,.TRUE.)
