@@ -1311,8 +1311,9 @@ module SpatialDiscretization
 !          FlowState in ComputeTimeDerivative.
 !        * The viscous normal flux (plus the artificial viscosity one) is stored in
 !          faces(:) % storage(2) % FStar, where FlowNeumann modifies it.
-!        * On zones with a wall model ("wall function boundaries"), the momentum
-!          components of that flux are replaced by the modelled wall shear stress.
+!        * On zones with a wall model ("wall function boundaries"; WallModel boundary
+!          condition), the momentum components of that flux are replaced by the
+!          modelled wall shear stress. The surface monitors use it (SurfaceIntegrals).
 !        * The numerical flux, (inviscid - viscous) * jacobian, is stored in
 !          faces(:) % storage(1) % FStar and projected to the element.
 !     The fluxes themselves are computed point by point on the host, with the
@@ -1400,7 +1401,10 @@ module SpatialDiscretization
 !        a distance dWall from the wall. The rest of the flux is kept: in particular
 !        the diffusion of the SA variable, which is zero at the wall (Dirichlet, as in
 !        the wall-resolved case) and grows linearly in the log layer, nu_t = kappa*u_tau*y.
-!        This is what the CPU (horses3d) SA solver did.
+!        The wall should be a WallModel boundary (WallModelBC): slip for the inviscid
+!        flux and the gradients, so that no-slip is not imposed on the unresolved near-wall
+!        layer. With a NoSlipWall boundary (as in horses3d), the no-slip ghost state and
+!        gradients add an unmodelled friction and the wall shear stress is underpredicted.
 !        ------------------------------------------------------------------------------
          if ( mesh % zones(zoneID) % useWallFunction .and. flowIsNavierStokes ) then
 !$omp do schedule(runtime) private(fID, i, j, faceID_wm, Qwm, xwm, V, Vavg, rho, muLam, kappaLam, dWall, utau)

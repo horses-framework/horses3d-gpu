@@ -82,6 +82,7 @@ Module WallFunctionConnectivity  !
 
         call Initialize_Wall_Function(controlVariables, useWallFunc)
         if (.not. useWallFunc) then
+            call CheckWallModelZones(mesh)
             return
         end if
 
@@ -107,6 +108,7 @@ Module WallFunctionConnectivity  !
                 end if
             end do
         end do
+        call CheckWallModelZones(mesh)
 
         if (MPI_Process % doMPIAction) then
 #ifdef _HAS_MPI_
@@ -241,6 +243,29 @@ Module WallFunctionConnectivity  !
 
 
     End Subroutine Initialize_WallConnection
+
+    Subroutine CheckWallModelZones(mesh)
+!     *******************************************************************
+!        A WallModel boundary is a slip wall whose shear stress comes from
+!        the wall model: without it, it would be a frictionless wall.
+!        Stop if a WallModel boundary is not in "wall function boundaries"
+!        (or the wall function is not active).
+!     *******************************************************************
+        implicit none
+        class(HexMesh), intent(in) :: mesh
+        integer                    :: nz
+
+        do nz = 1, size(mesh % zones)
+            if ( trim(mesh % zones(nz) % zoneBCName) .eq. "wallmodel" .and. &
+                 .not. mesh % zones(nz) % useWallFunction ) then
+                write(STD_OUT,'(A,A,A)') 'Boundary "', trim(mesh % zones(nz) % Name), &
+                    '" is a WallModel boundary: set "wall function" and list it in "wall function boundaries"'
+                errorMessage(STD_OUT)
+                error stop
+            end if
+        end do
+
+    End Subroutine CheckWallModelZones
 
     Subroutine WallGetFaceConnectedQ(mesh,f,Q,x,faceIndex,i,j)
         !$acc routine seq
