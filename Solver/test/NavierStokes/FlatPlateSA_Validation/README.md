@@ -13,8 +13,10 @@ The same flow is computed twice:
 
 Flow conditions as in the paper: M = 0.2, Re = 5e6 per unit length, T_ref = 300 K (540 R),
 nu_tilde = 3 nu at the inflow, Pirozzoli split form with the Lax-Friedrichs flux, BR1, steady state
-with FAS multigrid and local time stepping. The `modeled` case uses the Reichardt wall model
-(`wall function = standard`) on `NoSlipAdiabaticWall`.
+with FAS multigrid and local time stepping. In the `modeled` case the plate is a `WallModel`
+boundary (slip for the inviscid flux and the gradients, wall shear stress from the Reichardt wall
+model, `wall function = standard`); a `NoSlipWall` would impose no-slip on the unresolved
+near-wall layer and underpredict the wall shear stress.
 
 Each case runs in two stages: the boundary layer is developed with N = 1 (`<case>_N1.control`), and
 the solution is then restarted with N = 4 in x and y (N = 1 in the span, `<case>_N4.control`,
@@ -50,4 +52,5 @@ and the drag in `RESULTS/<case>_N<N>.log` and adjust if needed. The solution of 
   and mu_t at x = 0.97008) and prints cf and the y+ of the first LGL node above the wall.
 
 For the wall-modeled case, the cf to compare is the one of the wall model; the cf from the velocity
-gradient on the coarse mesh is also plotted, to show that it is not resolved.
+gradient on the coarse mesh is also plotted, to show that it is not resolved. The surface monitors
+(e.g. `drag`) use the wall shear stress of the wall model on wall-model boundaries.

@@ -63,7 +63,7 @@ partitioning = SFC
 #end
 
 #define boundary NoSlipAdiabaticWall
-  type = NoSlipWall
+  type = WallModel
 #end
 
 #define boundary Top

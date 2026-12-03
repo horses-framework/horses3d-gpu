@@ -511,12 +511,12 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             INTEGER                            :: iterations(3:7) = [20, 0, 0, 0, 0]
   
-            real(kind=RP), parameter :: residuals(6) = [ 1.2363897654444231E+03_RP, &
-                                                         7.0006823830718849E+03_RP, &
-                                                         4.5005030646557152E+03_RP, &
-                                                         9.9747187450579720E+00_RP, &
-                                                         7.3693534054273230E+04_RP, &
-                                                         4.8665262849748549E+04_RP  ]
+            real(kind=RP), parameter :: residuals(6) = [ 6.7225763783339573E+01_RP, &
+                                                         5.0650345580100575E+03_RP, &
+                                                         2.8092794612692575E+02_RP, &
+                                                         2.6531665596360920E-01_RP, &
+                                                         4.5877596688309295E+03_RP, &
+                                                         4.6892447505513861E+04_RP  ]
 
 
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
