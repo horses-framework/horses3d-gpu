@@ -2239,6 +2239,8 @@ Statistics files are exported with the following variables, which are always wri
 \end{itemize}
 \end{multicols}
 
+If the simulation was run with \textit{save gradients with solution = .true.}, the statistics file also stores the mean gradients. \textit{horses2plt} detects them from the file (the \textit{has gradients} keyword is not needed), so the velocity-gradient variables (\textit{gradV}, \textit{u\_x} ... \textit{w\_z}, \textit{omega}, ...) can be exported as well. They are computed from the mean conservative variables and the mean gradients of the gradient variables, so \textit{-{}-gradient-variables} must match the \textit{gradient variables} of the simulation. With \textit{state} (the default) the result is exact: the gradient of the density-weighted mean velocity $\overline{\rho u_i}/\overline{\rho}$. With \textit{entropy} or \textit{energy} it is an approximation, since those variables depend non-linearly on the solution.
+
 
 \section{Extract geometry}
 Under construction.

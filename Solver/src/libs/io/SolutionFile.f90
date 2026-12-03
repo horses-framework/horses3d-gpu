@@ -51,6 +51,7 @@ module SolutionFile
    public      :: getSolutionFileDataInitFlag
    public      :: getSolutionFileArrayDimensions, getSolutionFileReferenceValues
    public      :: getSolutionFileNodeType, getSolutionFileTimeAndIteration
+   public      :: getStatsFileHasGradients
    public      :: putSolutionFileInReadDataMode, putSolutionFileInWriteDataMode
    
    public      :: POS_FILETYPE
@@ -622,5 +623,69 @@ module SolutionFile
          read(fid) N
 
       end subroutine getSolutionFileArrayDimensions
+
+      logical function getStatsFileHasGradients(fileName, nStats, nCons, nGrad) result(hasGradients)
+!
+!        **********************************************************************
+!        Detect whether a statistics file stores the mean gradients. Each
+!        element holds [statistics (nStats)] [Q (nCons)] [3 x gradients (nGrad)],
+!        and only the first array carries the array header. The gradients are
+!        found from the position of the second element header, or from the
+!        file size for a one-element file.
+!        **********************************************************************
+!
+         implicit none
+         character(len=*), intent(in)  :: fileName
+         integer,          intent(in)  :: nStats, nCons, nGrad
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer                :: fid, no_of_elements, i, ndim
+         integer                :: N(4), Nnext(4)
+         logical                :: found
+         integer(kind=AddrInt)  :: Npts, posAfterQ, posNext, fsize, nExtra(2)
+
+         no_of_elements = getSolutionFileNoOfElements(fileName)
+         fid = putSolutionFileInReadDataMode(fileName)
+         read(fid, pos=POS_INIT_DATA) ndim
+         read(fid) N
+
+         Npts      = int(N(2),AddrInt) * int(N(3),AddrInt) * int(N(4),AddrInt)
+         posAfterQ = POS_INIT_DATA + 5_AddrInt*SIZEOF_INT + (nStats + nCons) * Npts * SIZEOF_RP
+         nExtra    = [0_AddrInt, 3_AddrInt * nGrad * Npts * SIZEOF_RP]
+
+         inquire(unit=fid, size=fsize)
+
+         found        = .false.
+         hasGradients = .false.
+         do i = 1, 2
+            posNext = posAfterQ + nExtra(i)
+            if ( no_of_elements .eq. 1 ) then
+!              Only the end-of-file terminator written by SealSolutionFile follows
+               found = ( fsize .eq. posNext - 1_AddrInt + SIZEOF_INT )
+            else
+!              The next element header must be [4, nStats, Nx+1, Ny+1, Nz+1]
+               if ( posNext + 5_AddrInt*SIZEOF_INT - 1_AddrInt .gt. fsize ) cycle
+               read(fid, pos=posNext) ndim
+               if ( ndim .ne. 4 ) cycle
+               read(fid) Nnext
+               found = ( Nnext(1) .eq. N(1) ) .and. all( Nnext(2:4) .ge. 1 )
+            end if
+            if ( found ) then
+               hasGradients = ( i .eq. 2 )
+               exit
+            end if
+         end do
+         close(fid)
+
+         if ( .not. found ) then
+            write(STD_OUT,'(A,A,A)') 'Could not determine whether the statistics file "', trim(fileName), '" stores gradients.'
+            errorMessage(STD_OUT)
+            error stop
+         end if
+
+      end function getStatsFileHasGradients
 
 end module SolutionFile

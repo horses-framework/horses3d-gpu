@@ -204,6 +204,7 @@ Statistics files can generate the standard variables as well as the following va
   </ul>
 </div>
 
+If the simulation was run with `save gradients with solution = .true.`, the statistics file also stores the mean gradients. *horses2plt* detects them from the file (the `has gradients` keyword is not needed), so the velocity-gradient variables (`gradV`, `u_x` ... `w_z`, `omega`, ...) can be exported as well. They are computed from the mean conservative variables and the mean gradients of the gradient variables, so `--gradient-variables` must match the `gradient variables` of the simulation. With `state` (the default) the result is exact: the gradient of the density-weighted mean velocity \(\overline{\rho u_i}/\overline{\rho}\). With `entropy` or `energy` it is an approximation, since those variables depend non-linearly on the solution.
 
 
 ## Extract geometry
