@@ -11,6 +11,7 @@ module Storage
    public NVARS, NGRADVARS, hasMPIranks, hasBoundaries, isOldStats
    public partitionFileName, boundaryFileName, flowEq
    public gradVarsOfSolution, SetGradientVariablesOfSolution
+   public NFAVRE_VARS, statsHasFavre, statsHasGrads, NSTATS_GRAD_VARS
    public hasExtraGradients, hasMu_NS, hasUt_NS, hasUTauVec_NS, hasWallY, NSTAT, hasMu_sgs
 
    integer                          :: NVARS, NGRADVARS
@@ -23,7 +24,11 @@ module Storage
    logical                          :: hasMu_sgs = .false.
    character(len=LINE_LENGTH)       :: boundaryFileName, partitionFileName, flowEq
    integer                          :: gradVarsOfSolution = GRADVARS_STATE   ! Gradient variables of the saved gradients
-   integer, parameter               :: NSTAT = 9
+   integer                          :: NSTAT = 9
+   integer, parameter               :: NFAVRE_VARS = 6
+   logical                          :: statsHasFavre = .false.
+   logical                          :: statsHasGrads = .false.   ! Statistics file stores the mean gradients
+   integer, parameter               :: NSTATS_GRAD_VARS = 9      ! Mean velocity gradient components exported
 
    type Element_t
 !                                /* Mesh quantities */
@@ -47,6 +52,7 @@ module Storage
       real(kind=RP), pointer     :: wallY(:,:,:,:) => null()
       real(kind=RP), pointer     :: mu_sgs(:,:,:,:) => null()
       real(kind=RP), pointer     :: stats(:,:,:,:) => null()
+      real(kind=RP), pointer     :: favre(:,:,:,:) => null()
       real(kind=RP)              :: sensor
 !                                /* Output quantities */
       integer                    :: Nout(NDIM)
@@ -62,6 +68,7 @@ module Storage
       real(kind=RP), pointer     :: wallYout(:,:,:,:) => null()
       real(kind=RP), pointer     :: mu_sgsout(:,:,:,:) => null()
       real(kind=RP), pointer     :: statsout(:,:,:,:) => null()
+      real(kind=RP), pointer     :: favreout(:,:,:,:) => null()
 
       real(kind=RP), allocatable :: outputVars(:,:,:,:)
    end type Element_t
@@ -232,6 +239,7 @@ module Storage
          real(kind=RP)                  :: time
          real(kind=RP), allocatable     :: Qdot(:,:,:,:)
          character(len=1024)  :: msg
+         logical              :: statsHasReynolds
 
          self % solutionName = trim(solutionName)
 		 write(STD_OUT,'(10X,A,A)') "Loading Solution File:"
@@ -289,7 +297,10 @@ module Storage
 
          self % isSurface = (dimensionsSize .eq. 3)
 
-         self % hasGradients = self % hasGradients .or. hasExtraGradients
+         if ( self % isStatistics .and. hasExtraGradients ) then
+            write(STD_OUT,'(30X,A)') "-> WARNING: 'has gradients = .true.' ignored for statistics files (detected from the file)."
+         end if
+         self % hasGradients = self % hasGradients .or. (hasExtraGradients .and. .not. self % isStatistics)
 !
 !        Get node type
 !        -------------
@@ -322,6 +333,20 @@ module Storage
 !        ----------------
          fid = putSolutionFileInReadDataMode(solutionName)
 
+      
+         statsHasGrads    = .false.
+         statsHasFavre    = .false.
+         statsHasReynolds = .true.
+         if ( self % isStatistics ) then
+            NSTAT = 9
+            if ( .not. isOldStats ) then
+!              Which blocks the file stores: [Reynolds] Q [Favre] [gradients]
+               call getNVARS(0, .true.)
+               call getStatsFileLayout(solutionName, NSTAT, NVARS, NFAVRE_VARS, NVARS, &
+                                       statsHasReynolds, statsHasFavre, statsHasGrads)
+               if ( .not. statsHasReynolds ) NSTAT = 0
+            end if
+         end if
 
          if ( .not. isOldStats ) then
          ! if ( .not. self % isStatistics ) then
@@ -336,12 +361,11 @@ module Storage
                if (dimensionsSize .eq. 3) e % Nsol(3) = 0
 !   
 !
-!              Allocate memory for the statistics
-!              ----------------------------------
-               if (self % isStatistics) then
-                   allocate( e % stats(1:NSTAT,0:e % Nsol(1), 0:e % Nsol(2), 0:e % Nsol(3)) )
-                   read(fid) e % stats
-!
+!              Allocate memory for the statistics (Reynolds averages)
+!              -------------------------------------------------------
+               if (self % isStatistics .and. NSTAT .gt. 0) then
+                  allocate( e % stats(1:NSTAT,0:e % Nsol(1), 0:e % Nsol(2), 0:e % Nsol(3)) )
+                  read(fid) e % stats
                end if
 !
 !              Allocate memory for the coordinates
@@ -352,6 +376,41 @@ module Storage
 !              ---------
                read(fid) e % Q
 
+!              For stats files: Favre and gradient records after Q
+               if ( self % isStatistics ) then
+                  if ( statsHasFavre ) then
+                     allocate( e % favre(1:NFAVRE_VARS, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                     read(fid) e % favre
+                  end if
+                  if ( statsHasGrads ) then
+!
+!                    Mean gradients of the gradient variables, <dU/dx>, <dU/dy>, <dU/dz>
+!                    --------------------------------------------------------------------
+                     allocate( e % Q_x(1:NVARS, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                     allocate( e % Q_y(1:NVARS, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                     allocate( e % Q_z(1:NVARS, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                     read(fid) e % Q_x
+                     read(fid) e % Q_y
+                     read(fid) e % Q_z
+!
+!                    Mean velocity gradients, from the mean conservative variables and the mean
+!                    gradients. Exact with the state (conservative) gradient variables, as the
+!                    gradient is linear: it gives the gradient of <rho*u_i>/<rho>.
+!                    ---------------------------------------------------------------------------
+                     if ( NVARS .ge. 5 ) then
+                        call set_getVelocityGradients(gradVarsOfSolution)
+                        allocate( e % U_x(1:NDIM, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                        allocate( e % U_y(1:NDIM, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                        allocate( e % U_z(1:NDIM, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                        do k = 0, e % Nsol(3) ; do j = 0, e % Nsol(2) ; do i = 0, e % Nsol(1)
+                           call getVelocityGradients(e % Q(:,i,j,k), e % Q_x(1:5,i,j,k), e % Q_y(1:5,i,j,k), e % Q_z(1:5,i,j,k), &
+                                                     e % U_x(:,i,j,k), e % U_y(:,i,j,k), e % U_z(:,i,j,k) )
+                        end do               ; end do                ; end do
+                     end if
+                     deallocate( e % Q_x, e % Q_y, e % Q_z )
+                  end if
+               end if
+
               ! Qdot goes before gradients when present
               ! for now is not saved anywhere, just to be able to read gradients
                if (self % hasTimeDeriv) then
@@ -360,7 +419,7 @@ module Storage
                    deallocate(Qdot)
                end if
 
-               if ( self % hasGradients ) then
+               if ( self % hasGradients .and. .not. self % isStatistics ) then
 !
 !                 Allocate memory for the gradients
 !                 ---------------------------------
