@@ -312,7 +312,7 @@
 !           Local variables
 !           ---------------
 !
-#if defined(NAVIERSTOKES)
+#if defined(NAVIERSTOKES) && !defined(SPALARTALMARAS)
             CHARACTER(LEN=29)                  :: testName           = "Isentropic Vortex SRF"
             REAL(KIND=RP)                      :: maxError
             REAL(KIND=RP), ALLOCATABLE         :: QExpected(:,:,:,:)
