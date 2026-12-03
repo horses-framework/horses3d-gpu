@@ -31,7 +31,8 @@
 !
 !     Only adiabatic walls at rest are supported.
 !
-!     For the other physics (no NAVIERSTOKES), it behaves as a no-slip wall.
+!     Only compressible Navier-Stokes and Spalart-Allmaras Reynolds-Averaged Navier-Stokes (RANS)
+!     are supported.
 !
 !//////////////////////////////////////////////////////////////////////////////////////////
 !
