@@ -313,10 +313,7 @@ module EllipticBR2
 !$omp end do
          end if
 #endif
-!
-!        Rotary periodic faces: rotate the gradients of side 2 into the frame of side 1. As in BR1, this
-!        is done last: the face integrals above add side 2's lifting (unStar, in side 2's frame) to them
-!        --------------------------------------------------------------------------------------------------
+
          if (.not. HOElements) call RotateRotaryFacesGradients(mesh)
 
       end subroutine BR2_ComputeGradient
