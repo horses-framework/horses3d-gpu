@@ -26,6 +26,9 @@ The options comprise following flags:
 | --partition-file=  | *CHARACTER*: Specifies the path to the partition file (*.pmesh) to export the MPI ranks of the simulation.     | Not Present   |
 | --boundary-file=   | *CHARACTER*: Specifies the path to the boundary mesh file (*.bmesh) to export the surfaces as additional zones of the Tecplot file. | Not Present   |
 | --output-type=     | *CHARACTER*: Specifies the type of output file: *tecplot* or *vtkhdf*.                                          | *tecplot*     |
+| --gradient-variables= | *CHARACTER*: Gradient variables of the gradients saved in the solution file (see the solver keyword *gradient variables*): *state*, *entropy* or *energy*. Used to compute the velocity gradients. | *state*       |
+
+> **Warning:** `--gradient-variables` (or the `gradient variables` key of the *.h2t* control file) is a setting of *horses2plt* itself, independent of the solver, and it silently defaults to *state* when left unspecified. It must be set to exactly the same value used for the *gradient variables* keyword when the simulation was run; otherwise every quantity derived from a velocity gradient in the postprocessed output (skin friction, vorticity, Q-criterion, wall shear stress, ...) will be computed from the wrong set of variables and will be silently wrong, with no error or warning raised.
 
 * *Homogeneous* when *--output-order* is specified
 
@@ -185,22 +188,52 @@ output variables = Cp, Cf, yplus, wall_distance, u_tau
 Because \(u_\tau\) is defined using the **local** density, \(u_\tau=\sqrt{|\tau_w|/\rho_{local}}\), reconstructing a skin friction coefficient by hand as `2*(u_tau/U_ref)^2` (e.g. in ParaView, from `u_tau` or `sqrt(u_tau_x^2+u_tau_y^2+u_tau_z^2)`) computes \(2\,\tau_w/\rho_{local}\), **not** the standard \(C_f = 2\,\tau_w/\rho_\infty\) that the `Cf` output variable already provides directly. The two only coincide where \(\rho_{local}\approx\rho_\infty\), and can differ substantially in regions with strong local compressibility effects (e.g. across a shock, or a stagnation point). Prefer the `Cf` output variable over a manual reconstruction unless you specifically need it normalized by the local density (e.g. to compare against another code that itself uses that convention).
 
 ## Statistics Files (*.stats.hsol)
-Statistics files can generate the standard variables as well as the following variables (being \(S_{ij}\) the components of the Reynolds Stress tensor):
+Statistics files can generate the following variables (being \(R_{ij}\) the components of the Reynolds Stress tensor):
 
 <div class="multicols" style="column-count: 3;">
   <ul>
-    <li>\(umean\)</li>
-    <li>\(vmean\)</li>
-    <li>\(wmean\)</li>
-    <li>\(S_{xx}\)</li>
-    <li>\(S_{yy}\)</li>
-    <li>\(S_{zz}\)</li>
-    <li>\(S_{xy}\)</li>
-    <li>\(S_{xz}\)</li>
-    <li>\(S_{yz}\)</li>
+    <li>\(Umean\)</li>
+    <li>\(Vmean\)</li>
+    <li>\(Wmean\)</li>
+    <li>\(R_{xx}\)</li>
+    <li>\(R_{yy}\)</li>
+    <li>\(R_{zz}\)</li>
+    <li>\(R_{xy}\)</li>
+    <li>\(R_{xz}\)</li>
+    <li>\(R_{yz}\)</li>
   </ul>
 </div>
 
+If the simulation was run with Favre (density-weighted) averaging, the following variables are also available, being \(F_{ij}\) the components of the Favre stress tensor:
+
+<div class="multicols" style="column-count: 3;">
+  <ul>
+    <li>\(F_{xx}\)</li>
+    <li>\(F_{yy}\)</li>
+    <li>\(F_{zz}\)</li>
+    <li>\(F_{xy}\)</li>
+    <li>\(F_{xz}\)</li>
+    <li>\(F_{yz}\)</li>
+  </ul>
+</div>
+
+If the simulation was run with `save gradients with solution = .true.`, the statistics file also stores the mean gradients, and the mean velocity gradients are exported as well: `u_x`, `v_x`, `w_x`, `u_y`, `v_y`, `w_y`, `u_z`, `v_z`, `w_z`. They are computed from the mean conservative variables and the mean gradients of the gradient variables, so `--gradient-variables` must match the `gradient variables` of the simulation. With `state` (the default) the result is exact, and it is the gradient of the density-weighted mean velocity \(\overline{\rho u_i}/\overline{\rho}\); with `entropy` or `energy` it is an approximation, since those variables depend non-linearly on the solution.
+
+As with standard solution files, the variables to export can be restricted with **-{}-output-variables=** (or the `output variables` keyword). The following shorthands are also accepted:
+
+| Token           | Expands to                                    |
+|-----------------|------------------------------------------------|
+| `Vmean` or `V`  | `Umean, Vmean, Wmean`                           |
+| `Rij`           | `Rxx, Ryy, Rzz, Rxy, Rxz, Ryz`                  |
+| `Fij`           | `Fxx, Fyy, Fzz, Fxy, Fxz, Fyz`                  |
+| `gradV`         | `u_x, v_x, w_x, u_y, v_y, w_y, u_z, v_z, w_z`   |
+| `all`           | Every Reynolds and (if available) Favre variable and mean velocity gradient, plus `rho` and `rhoe` |
+
+The mean density `rho` and mean total energy `rhoe` (from the averaged conservative variables) are exported by default and can also be selected by name.
+
+```
+output variables = Vmean, Rij, rho, rhoe
+```
 
 
 ## Extract geometry
