@@ -246,10 +246,16 @@ Module WallFunctionConnectivity  !
 
     Subroutine CheckWallModelZones(mesh)
 !     *******************************************************************
-!        A WallModel boundary is a slip wall whose shear stress comes from
-!        the wall model: without it, it would be a frictionless wall.
-!        Stop if a WallModel boundary is not in "wall function boundaries"
-!        (or the wall function is not active).
+!        The wall model and the WallModel boundary condition go together:
+!
+!        * A WallModel boundary is a slip wall whose shear stress comes
+!          from the wall model: without it, it would be a frictionless
+!          wall. Stop if a WallModel boundary is not in "wall function
+!          boundaries" (or the wall function is not active).
+!        * A boundary with a wall model must be a WallModel boundary. On a
+!          NoSlipWall, the no-slip ghost state and gradients act on the
+!          unresolved near-wall layer on top of the modelled shear stress,
+!          and the wall shear stress is underpredicted.
 !     *******************************************************************
         implicit none
         class(HexMesh), intent(in) :: mesh
@@ -260,6 +266,14 @@ Module WallFunctionConnectivity  !
                  .not. mesh % zones(nz) % useWallFunction ) then
                 write(STD_OUT,'(A,A,A)') 'Boundary "', trim(mesh % zones(nz) % Name), &
                     '" is a WallModel boundary: set "wall function" and list it in "wall function boundaries"'
+                errorMessage(STD_OUT)
+                error stop
+            end if
+
+            if ( mesh % zones(nz) % useWallFunction .and. &
+                 trim(mesh % zones(nz) % zoneBCName) .ne. "wallmodel" ) then
+                write(STD_OUT,'(A,A,A)') 'Boundary "', trim(mesh % zones(nz) % Name), &
+                    '" is in "wall function boundaries": its boundary condition must be "type = WallModel"'
                 errorMessage(STD_OUT)
                 error stop
             end if
