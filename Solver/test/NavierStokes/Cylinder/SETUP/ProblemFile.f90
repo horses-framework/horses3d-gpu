@@ -1,52 +1,15 @@
 #include "Includes.h"
-#define USER_DEFINED_GRADVARS1
-#define USER_DEFINED_PERIODIC_OPERATION
 #define USER_DEFINED_FINALIZE
 #include "ProblemFileDefaults.h"
 
-#ifdef FLOW
-
-         subroutine UserDefinedGradVars1(x, t, nHat, Q, U, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)          :: x(NDIM)
-            real(kind=RP), intent(in)          :: t
-            real(kind=RP), intent(in)          :: nHat(NDIM)
-            real(kind=RP), intent(in)          :: Q(NCONS)
-            real(kind=RP), intent(inout)       :: U(NGRAD)
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedGradVars1
-
-#endif
 !
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           ----------------------------------------------------------
-!           Called before every time-step to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use MonitorsClass
-            IMPLICIT NONE
-            CLASS(HexMesh)               :: mesh
-            REAL(KIND=RP)                :: time
-            REAL(KIND=RP)                :: dt
-            type(Monitor_t), intent(in) :: monitors
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
 !
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #ifdef CAHNHILLIARD
                                                     , multiphase_ &
 #endif
@@ -95,14 +58,14 @@
             LOGICAL                            :: success
 !
 !           -----------------------------------------------------------------------------------------
-!           Expected solutions. 
+!           Expected solutions.
 !           InnerCylinder 0.0 NoSlipAdiabaticWall
 !           Front 0.0 Inflow
 !           bottom 0.0 FreeSlipWall
 !           top 0.0 FreeSlipWall
 !           Back 0.0 Inflow
 !           Left 0.0 Inflow
-!           Right 0.0 OutflowSpecifyP 
+!           Right 0.0 OutflowSpecifyP
 !           -----------------------------------------------------------------------------------------
 !
 !           ------------------------------------------------
@@ -113,7 +76,7 @@
 !
 #if defined(NAVIERSTOKES)
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
-  
+
             real(kind=RP), parameter :: residuals(5) = [ 8.8131248889811715E+00_RP, &
                                                          1.7608838068776613E+01_RP, &
                                                          1.9037533106262516E-01_RP, &
@@ -156,7 +119,6 @@
                                tol           = 1.d-11, &
                                msg           = "Energy residual")
 
-            
             CALL FTAssertEqual(expectedValue = iterations(N), &
                                actualValue   = iter, &
                                msg           = "Number of time steps to tolerance")
@@ -182,7 +144,7 @@
                                msg           = "Gauge pressure average over the cylinder")
 
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -191,9 +153,9 @@
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 #endif

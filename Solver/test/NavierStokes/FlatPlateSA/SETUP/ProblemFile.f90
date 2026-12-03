@@ -1,8 +1,5 @@
 #include "Includes.h"
 #define USER_DEFINED_INITIAL_CONDITION
-#define USER_DEFINED_STATE1
-#define USER_DEFINED_GRADVARS1
-#define USER_DEFINED_PERIODIC_OPERATION
 #define USER_DEFINED_FINALIZE
 #include "ProblemFileDefaults.h"
 
@@ -10,7 +7,7 @@
 #ifdef FLOW
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #ifdef CAHNHILLIARD
                                         , multiphase_ &
@@ -43,24 +40,24 @@
 !           ---------------
 !
             integer        :: eid, i, j, k
-            real(kind=RP)  :: qq, u, v, w, p, rho 
+            real(kind=RP)  :: qq, u, v, w, p, rho
 #if defined(NAVIERSTOKES)
-            real(kind=RP)  :: Q(NCONS), phi, thetaeddy 
+            real(kind=RP)  :: Q(NCONS), phi, thetaeddy
 !           ---------------------------------------
 !           Navier-Stokes default initial condition
 !           ---------------------------------------
  do eID = 1, mesh % no_of_elements
                associate( Nx => mesh % elements(eID) % Nxyz(1), &
                           ny => mesh % elemeNts(eID) % nxyz(2), &
-                          Nz => mesh % elements(eID) % Nxyz(3), & 
+                          Nz => mesh % elements(eID) % Nxyz(3), &
                           gammaM2 => dimensionless_ % gammaM2, &
                           gamma => thermodynamics_ % gamma )
-                 
-                 do k = 0, Nz;  do j = 0, Ny;  do i = 0, Nx 
+
+                 do k = 0, Nz;  do j = 0, Ny;  do i = 0, Nx
                    associate( x => mesh % elements(eID) % geom % x(1,i,j,k), &
                               y => mesh % elements(eID) % geom % x(2,i,j,k), &
                               z => mesh % elements(eID) % geom % x(3,i,j,k) )
-                   
+
                    rho =  1.0_RP
                    u = 1.0_RP
                    v = 0.0_RP
@@ -76,73 +73,24 @@
                    Q(5) = p/(gamma - 1._RP) + 0.5_RP*Q(1)*(u**2 + v**2 + w**2)
 #if defined(SPALARTALMARAS)
                    Q(6) = rho * thetaeddy
-#endif                   
-                   mesh % elements(eID) % storage % q(:,i,j,k) = q 
+#endif
+                   mesh % elements(eID) % storage % q(:,i,j,k) = q
                    end associate
                 end do;        end do;        end do
                end associate
             end do
 
 #endif
+!
 
          end subroutine UserDefinedInitialCondition
-#ifdef FLOW
-         subroutine UserDefinedState1(x, t, nHat, Q, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)     :: x(NDIM)
-            real(kind=RP), intent(in)     :: t
-            real(kind=RP), intent(in)     :: nHat(NDIM)
-            real(kind=RP), intent(inout)  :: Q(NCONS)
-            type(Thermodynamics_t),    intent(in)  :: thermodynamics_
-            type(Dimensionless_t),     intent(in)  :: dimensionless_
-            type(RefValues_t),         intent(in)  :: refValues_
-            real(kind=RP)      :: p,u,v,w
-         end subroutine UserDefinedState1
-
-         subroutine UserDefinedGradVars1(x, t, nHat, Q, U, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)          :: x(NDIM)
-            real(kind=RP), intent(in)          :: t
-            real(kind=RP), intent(in)          :: nHat(NDIM)
-            real(kind=RP), intent(in)          :: Q(NCONS)
-            real(kind=RP), intent(inout)       :: U(NGRAD)
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedGradVars1
-
-#endif
-!
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           ----------------------------------------------------------
-!           Called before every time-step to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use MonitorsClass
-            IMPLICIT NONE
-            CLASS(HexMesh)               :: mesh
-            REAL(KIND=RP)                :: time
-            REAL(KIND=RP)                :: dt
-            type(Monitor_t), intent(in) :: monitors
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
 !
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #ifdef CAHNHILLIARD
                                                     , multiphase_ &
 #endif
@@ -191,8 +139,8 @@
             LOGICAL                            :: success
 !
 !           -----------------------------------------------------------------------------------------
-!           Expected solutions. 
- 
+!           Expected solutions.
+
 !           -----------------------------------------------------------------------------------------
 !
 !           ------------------------------------------------
@@ -200,7 +148,7 @@
 !
 #if defined(NAVIERSTOKES)
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
-  
+
             real(kind=RP), parameter :: residuals(6) = [ 6.3984097615369926E+00_RP, &
                                                          3.9795460697378121E+02_RP, &
                                                          2.2532918144101032E+01_RP, &
@@ -237,14 +185,14 @@
                                actualValue   = monitors % residuals % values(5,1)+1.0_RP, &
                                tol           = 1.d-8, &
                                msg           = "Energy residual")
-            
+
             CALL FTAssertEqual(expectedValue = residuals(6)+1.0_RP, &
                                actualValue   = monitors % residuals % values(6,1)+1.0_RP, &
                                tol           = 1.d-8, &
                                msg           = "Turbulence model residual")
 
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -253,9 +201,9 @@
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 #endif

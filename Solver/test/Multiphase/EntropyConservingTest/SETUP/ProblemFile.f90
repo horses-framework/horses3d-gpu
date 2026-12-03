@@ -3,7 +3,6 @@
 #define USER_DEFINED_STATE1
 #define USER_DEFINED_GRADVARS1
 #define USER_DEFINED_NEUMANN1
-#define USER_DEFINED_PERIODIC_OPERATION
 #define USER_DEFINED_FINALIZE
 #include "ProblemFileDefaults.h"
 
@@ -11,7 +10,7 @@
 #ifdef FLOW
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #ifdef CAHNHILLIARD
                                         , multiphase_ &
@@ -42,8 +41,9 @@
 !           ---------------
 !           local variables
 !           ---------------
+!
 
-            real(kind=RP), parameter :: x0 = -0.262053844469162_RP 
+            real(kind=RP), parameter :: x0 = -0.262053844469162_RP
             real(kind=RP), parameter :: Vmax1 = 11.0561751684845_RP
             real(kind=RP), parameter :: Vmax2 = 1.05617516848446_RP
             real(kind=RP), parameter :: interface_width = 0.0424_RP
@@ -61,8 +61,8 @@
                associate( Nx => mesh % elements(eID) % Nxyz(1), &
                           ny => mesh % elemeNts(eID) % nxyz(2), &
                           Nz => mesh % elements(eID) % Nxyz(3) )
-               do k = 0, Nz;  do j = 0, Ny;  do i = 0, Nx 
-                  
+               do k = 0, Nz;  do j = 0, Ny;  do i = 0, Nx
+
                   x =  mesh%elements(eID)%geom%x(:,i,j,k)
                   c = 0.5_RP + 0.5_RP * tanh( ( x(1) - x0 + &
                            (interface_width/10 * sin ( 10 * x(3) ) + &
@@ -70,15 +70,15 @@
 
                   rho = dimensionless_ % rho(1) * c + dimensionless_ % rho(2) * (1.0_RP-c)
                   sqrtRho = sqrt(rho)
-                  
+
                   u = 0._RP
                   v = 0._RP
-           
+
                   w = Vmax1 * c + Vmax2 * ( 1.0_RP - c )
-                  w = w * ( 1._RP - 4.0_RP*( x(1)*x(1) + x(2)*x(2) ))  
+                  w = w * ( 1._RP - 4.0_RP*( x(1)*x(1) + x(2)*x(2) ))
 
                   p = 0.0_RP
-                  
+
                   mesh % elements(eID) % storage % q(:,i,j,k) = [c,sqrtRho*u,sqrtRho*v,sqrtRho*w, p]
 
                end do;        end do;        end do
@@ -103,10 +103,10 @@
             type(RefValues_t),         intent(in)  :: refValues_
 !
 !           ---------------
-!           Local variables         
+!           Local variables
 !           ---------------
 !
-            real(kind=RP), parameter :: x0 = -0.262053844469162_RP 
+            real(kind=RP), parameter :: x0 = -0.262053844469162_RP
             real(kind=RP), parameter :: Vmax1 = 11.0561751684845_RP
             real(kind=RP), parameter :: Vmax2 = 1.05617516848446_RP
 
@@ -157,7 +157,7 @@
             real(kind=RP)  :: Q_aux(NCONS), rho, U_aux(NCONS)
 
 #ifdef MULTIPHASE
-         
+
             Q_aux = Q
 !
 !           Compute the state
@@ -171,9 +171,9 @@
             rho = max(min(rho,dimensionless_ % rho_max), dimensionless_ % rho_min)
 
             U_aux(IGMU)     = U(IGMU)
-            U_aux(IMSQRHOU) = Q_aux(IMSQRHOU) / sqrt(rho)             
-            U_aux(IMSQRHOV) = Q_aux(IMSQRHOV) / sqrt(rho)             
-            U_aux(IMSQRHOW) = Q_aux(IMSQRHOW) / sqrt(rho)             
+            U_aux(IMSQRHOU) = Q_aux(IMSQRHOU) / sqrt(rho)
+            U_aux(IMSQRHOV) = Q_aux(IMSQRHOV) / sqrt(rho)
+            U_aux(IMSQRHOW) = Q_aux(IMSQRHOW) / sqrt(rho)
             U_aux(IMP)      = Q_aux(IMP)
 
             U = 0.5_RP * (U_aux + U)
@@ -204,30 +204,12 @@
          end subroutine UserDefinedNeumann1
 #endif
 !
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           ----------------------------------------------------------
-!           Called before every time-step to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use MonitorsClass
-            IMPLICIT NONE
-            CLASS(HexMesh)               :: mesh
-            REAL(KIND=RP)                :: time
-            REAL(KIND=RP)                :: dt
-            type(Monitor_t), intent(in) :: monitors
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #ifdef CAHNHILLIARD
                                                     , multiphase_ &
 #endif
@@ -276,7 +258,6 @@
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
-            
 
             CALL FTAssertEqual(expectedValue = residuals_saved(1)+100.0_RP, &
                                actualValue   = monitors % residuals % values(1,1)+100.0_RP, &
@@ -304,7 +285,7 @@
                                msg           = "Energy Residual")
 
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -313,9 +294,9 @@
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 
