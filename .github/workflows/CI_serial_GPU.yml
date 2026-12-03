@@ -241,6 +241,23 @@ jobs:
         if: '!cancelled()'
 
 #
+# 1a) CYLINDER IP (interior penalty viscous discretization)
+# ---------------------------------------------------------
+
+      - name: Build NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_Serial ./horses3d.ns CylinderIP.control
+        if: '!cancelled()'
+
+#
 # 1b) CYLINDER GRADIENT VARIABLES (state/entropy/energy ground-truth capture)
 # ----------------------------------------------------------------------------
 
