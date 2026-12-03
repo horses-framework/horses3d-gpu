@@ -22,15 +22,10 @@ module Stats2PltModule
       ["Fxx ","Fyy ","Fzz ","Fxy ","Fxz ","Fyz "]
    ! Mean density and mean total energy (conservative variables, always stored)
    character(len=4), parameter :: MEAN_OUT_NAMES(NMEAN_OUTVARS) = ["rho ","rhoe"]
-   ! Mean velocity gradients (only when the statistics file stores the gradients)
-   integer, parameter :: NGRAD_OUTVARS  = 9
-   character(len=3), parameter :: GRAD_OUT_NAMES(NGRAD_OUTVARS) = &
-      ["u_x","v_x","w_x","u_y","v_y","w_y","u_z","v_z","w_z"]
    ! Per-run output filter; set by buildStatsFilter() before each file write
    logical :: statsVarInclude(NSTATS_OUTVARS) = .true.
    logical :: favreVarInclude(NFAVRE_OUTVARS) = .true.
    logical :: meanVarInclude(NMEAN_OUTVARS)   = .true.
-   logical :: gradVarInclude(NGRAD_OUTVARS)   = .true.
 
    contains
       subroutine Stats2Plt(meshName, solutionName, fixedOrder, basis, Nout, mode)
@@ -211,11 +206,6 @@ module Stats2PltModule
          if (NSTAT .gt. 0) e % statsout(1:,0:,0:,0:) => e % stats
          if (statsHasFavre) e % favreout(1:,0:,0:,0:) => e % favre
          if (.not. isOldStats) e % Qout(1:,0:,0:,0:) => e % Q      ! mean conservative variables (rho, rhoe, Favre)
-         if (statsHasGrads) then                                    ! mean velocity gradients
-            e % U_xout(1:,0:,0:,0:) => e % U_x
-            e % U_yout(1:,0:,0:,0:) => e % U_y
-            e % U_zout(1:,0:,0:,0:) => e % U_z
-         end if
 
       end subroutine ProjectStorageGaussPoints
 !
@@ -375,11 +365,6 @@ module Stats2PltModule
             if (NSTAT .gt. 0) e % statsout(1:,0:,0:,0:) => e % stats
             if (statsHasFavre) e % favreout(1:,0:,0:,0:) => e % favre
             if (.not. isOldStats) e % Qout(1:,0:,0:,0:) => e % Q   ! mean conservative variables (rho, rhoe, Favre)
-            if (statsHasGrads) then                                 ! mean velocity gradients
-               e % U_xout(1:,0:,0:,0:) => e % U_x
-               e % U_yout(1:,0:,0:,0:) => e % U_y
-               e % U_zout(1:,0:,0:,0:) => e % U_z
-            end if
 
          else
             if (NSTAT .gt. 0) then
@@ -393,14 +378,6 @@ module Stats2PltModule
             if (.not. isOldStats) then
                allocate( e % Qout(1:NVARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
                call prolongSolutionToGaussPoints(NVARS, e % Nsol, e % Q, e % Nout, e % Qout, Tx, Ty, Tz)
-            end if
-            if (statsHasGrads) then
-               allocate( e % U_xout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-               allocate( e % U_yout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-               allocate( e % U_zout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-               call prolongSolutionToGaussPoints(NDIM, e % Nsol, e % U_x, e % Nout, e % U_xout, Tx, Ty, Tz)
-               call prolongSolutionToGaussPoints(NDIM, e % Nsol, e % U_y, e % Nout, e % U_yout, Tx, Ty, Tz)
-               call prolongSolutionToGaussPoints(NDIM, e % Nsol, e % U_z, e % Nout, e % U_zout, Tx, Ty, Tz)
             end if
 
          end if
@@ -600,22 +577,6 @@ module Stats2PltModule
             end do            ; end do            ; end do
          end if
 
-         if (statsHasGrads) then
-            allocate( e % U_xout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-            allocate( e % U_yout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-            allocate( e % U_zout(1:NDIM,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
-            e % U_xout = 0.0_RP
-            e % U_yout = 0.0_RP
-            e % U_zout = 0.0_RP
-            do n = 0, e % Nsol(3) ; do m = 0, e % Nsol(2) ; do l = 0, e % Nsol(1)
-               do k = 0, e % Nout(3) ; do j = 0, e % Nout(2) ; do i = 0, e % Nout(1)
-                  e % U_xout(:,i,j,k) = e % U_xout(:,i,j,k) + e % U_x(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
-                  e % U_yout(:,i,j,k) = e % U_yout(:,i,j,k) + e % U_y(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
-                  e % U_zout(:,i,j,k) = e % U_zout(:,i,j,k) + e % U_z(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
-               end do            ; end do            ; end do
-            end do            ; end do            ; end do
-         end if
-
       end subroutine ProjectStorageHomogeneousPoints
 !
 !/////////////////////////////////////////////////////////////////////////////
@@ -626,7 +587,7 @@ module Stats2PltModule
 !/////////////////////////////////////////////////////////////////////////////
 !
       integer function countStatsOutputVars() result(nout_vars)
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre
          implicit none
          integer :: var, vi
 
@@ -639,9 +600,6 @@ module Stats2PltModule
          end do
          do var = 1, NMEAN_OUTVARS
             if (meanVarInclude(var)) vi = vi + 1
-         end do
-         do var = 1, NGRAD_OUTVARS
-            if (statsHasGrads .and. gradVarInclude(var)) vi = vi + 1
          end do
          nout_vars = vi
 
@@ -661,8 +619,6 @@ module Stats2PltModule
 !
          integer                    :: i, j, k, var, vi
          integer                    :: statsIdx(NSTATS_OUTVARS), favreIdx(NFAVRE_OUTVARS), meanIdx(NMEAN_OUTVARS)
-         integer                    :: gradIdx(NGRAD_OUTVARS)
-         real(kind=RP)              :: grad9(NGRAD_OUTVARS)
          real(kind=RP)              :: stats9(NSTATS_OUTVARS)
          real(kind=RP)              :: favre6(NFAVRE_OUTVARS)
          real(kind=RP)              :: rhoMean, rhouMean, rhovMean, rhowMean
@@ -689,13 +645,6 @@ module Stats2PltModule
                vi = vi + 1 ; meanIdx(var) = vi
             else
                meanIdx(var) = 0
-            end if
-         end do
-         do var = 1, NGRAD_OUTVARS
-            if (statsHasGrads .and. gradVarInclude(var)) then
-               vi = vi + 1 ; gradIdx(var) = vi
-            else
-               gradIdx(var) = 0
             end if
          end do
          nout_vars = vi
@@ -747,18 +696,6 @@ module Stats2PltModule
 !           ----------------------------------
             if (meanIdx(1) .gt. 0) e % outputVars(meanIdx(1), i,j,k) = e % Qout(IRHO ,i,j,k)
             if (meanIdx(2) .gt. 0) e % outputVars(meanIdx(2), i,j,k) = e % Qout(IRHOE,i,j,k)
-!
-!           Mean velocity gradients: u_x, v_x, w_x, u_y, v_y, w_y, u_z, v_z, w_z
-!           --------------------------------------------------------------------
-            if (statsHasGrads) then
-               grad9(1:3) = e % U_xout(1:3,i,j,k)
-               grad9(4:6) = e % U_yout(1:3,i,j,k)
-               grad9(7:9) = e % U_zout(1:3,i,j,k)
-               do var = 1, NGRAD_OUTVARS
-                  if (gradIdx(var) .gt. 0) &
-                     e % outputVars(gradIdx(var), i,j,k) = grad9(var)
-               end do
-            end if
 
          end do ; end do ; end do
 
@@ -1125,7 +1062,7 @@ module Stats2PltModule
 !
       subroutine buildStatsFilter()
          use OutputVariables, only: hasVariablesFlag, askedVariables, getNoOfCommas
-         use Storage,         only: NSTAT, statsHasFavre, statsHasGrads, isOldStats
+         use Storage,         only: NSTAT, statsHasFavre, isOldStats
          implicit none
          integer            :: n, pos, pos2, i
          character(len=16)  :: tok
@@ -1135,7 +1072,6 @@ module Stats2PltModule
          favreVarInclude = statsHasFavre
          ! Legacy files only hold the 9 statistics, so there are no mean conservative variables
          meanVarInclude  = .not. isOldStats
-         gradVarInclude  = statsHasGrads
 
          if (.not. hasVariablesFlag) return
 
@@ -1143,7 +1079,6 @@ module Stats2PltModule
          statsVarInclude = .false.
          favreVarInclude = .false.
          meanVarInclude  = .false.
-         gradVarInclude  = .false.
 
          n = getNoOfCommas(trim(askedVariables)) + 1
          pos = 0
@@ -1162,7 +1097,6 @@ module Stats2PltModule
          end do
 
          if (isOldStats) meanVarInclude = .false.
-         if (.not. statsHasGrads) gradVarInclude = .false.
 
       end subroutine buildStatsFilter
 
@@ -1201,14 +1135,6 @@ module Stats2PltModule
             end if
          end do
 
-         ! Check against the mean velocity gradients (u_x, v_x, ..., w_z)
-         do i = 1, NGRAD_OUTVARS
-            if (trim(tok) .eq. trim(GRAD_OUT_NAMES(i))) then
-               gradVarInclude(i) = .true.
-               return
-            end if
-         end do
-
          ! Shorthands
          select case (trim(tok))
          case ("Vmean", "V")         ! mean velocity vector
@@ -1217,20 +1143,17 @@ module Stats2PltModule
             statsVarInclude(4:9) = .true.
          case ("Fij")                ! all Favre stresses
             favreVarInclude = .true.
-         case ("gradV")              ! all mean velocity gradients
-            gradVarInclude = .true.
          case ("all")                ! everything
             statsVarInclude = .true.
             favreVarInclude = .true.
             meanVarInclude  = .true.
-            gradVarInclude  = .true.
          end select
          ! Variables not meaningful for stats files (p, Mach, etc.) are silently ignored
 
       end subroutine applyStatsToken
 
       subroutine printStatsOutputVariables()
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre
          implicit none
          integer :: i
 
@@ -1255,16 +1178,10 @@ module Stats2PltModule
             if (meanVarInclude(i)) write(STD_OUT,'(30X,A,A)') "* ", trim(MEAN_OUT_NAMES(i))
          end do
 
-         if (statsHasGrads) then
-            do i = 1, NGRAD_OUTVARS
-               if (gradVarInclude(i)) write(STD_OUT,'(30X,A,A)') "* ", trim(GRAD_OUT_NAMES(i))
-            end do
-         end if
-
       end subroutine printStatsOutputVariables
 
       character(len=512) function buildVarsHeader()
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre
          implicit none
          integer :: i
 
@@ -1288,13 +1205,6 @@ module Stats2PltModule
                buildVarsHeader = trim(buildVarsHeader) // ',"' // trim(MEAN_OUT_NAMES(i)) // '"'
             end if
          end do
-         if (statsHasGrads) then
-            do i = 1, NGRAD_OUTVARS
-               if (gradVarInclude(i)) then
-                  buildVarsHeader = trim(buildVarsHeader) // ',"' // trim(GRAD_OUT_NAMES(i)) // '"'
-               end if
-            end do
-         end if
 
       end function buildVarsHeader
 

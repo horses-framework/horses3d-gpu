@@ -2270,26 +2270,13 @@ If the simulation was run with Favre (density-weighted) averaging, the following
 \end{itemize}
 \end{multicols}
 
-If the simulation was run with \textit{save gradients with solution = .true.}, the statistics file also stores the mean gradients, and the mean velocity gradients are exported as well:
-
-\begin{multicols}{3}
-\begin{itemize}
-\item $u_x$, $v_x$, $w_x$
-\item $u_y$, $v_y$, $w_y$
-\item $u_z$, $v_z$, $w_z$
-\end{itemize}
-\end{multicols}
-
-They are computed from the mean conservative variables and the mean gradients of the gradient variables, so \textit{-{}-gradient-variables} must match the \textit{gradient variables} of the simulation. With \textit{state} (the default) the result is exact, and it is the gradient of the density-weighted mean velocity $\overline{\rho u_i}/\overline{\rho}$; with \textit{entropy} or \textit{energy} it is an approximation, since those variables depend non-linearly on the solution.
-
 As with standard solution files, the variables to export can be restricted with \textit{output variables}. The following shorthands are also accepted:
 
 \begin{itemize}
 \item \textbf{Vmean} or \textbf{V}: expands to \textit{Umean, Vmean, Wmean}.
 \item \textbf{Rij}: expands to \textit{Rxx, Ryy, Rzz, Rxy, Rxz, Ryz}.
 \item \textbf{Fij}: expands to \textit{Fxx, Fyy, Fzz, Fxy, Fxz, Fyz}.
-\item \textbf{gradV}: expands to \textit{u\_x, v\_x, w\_x, u\_y, v\_y, w\_y, u\_z, v\_z, w\_z}.
-\item \textbf{all}: every Reynolds and (if available) Favre variable and mean velocity gradient, plus \textit{rho} and \textit{rhoe}.
+\item \textbf{all}: every Reynolds and (if available) Favre variable, plus \textit{rho} and \textit{rhoe}.
 \end{itemize}
 
 The mean density \textit{rho} and mean total energy \textit{rhoe} (from the averaged conservative variables) are exported by default and can also be selected by name.

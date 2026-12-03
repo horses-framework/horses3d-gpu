@@ -217,8 +217,6 @@ If the simulation was run with Favre (density-weighted) averaging, the following
   </ul>
 </div>
 
-If the simulation was run with `save gradients with solution = .true.`, the statistics file also stores the mean gradients, and the mean velocity gradients are exported as well: `u_x`, `v_x`, `w_x`, `u_y`, `v_y`, `w_y`, `u_z`, `v_z`, `w_z`. They are computed from the mean conservative variables and the mean gradients of the gradient variables, so `--gradient-variables` must match the `gradient variables` of the simulation. With `state` (the default) the result is exact, and it is the gradient of the density-weighted mean velocity \(\overline{\rho u_i}/\overline{\rho}\); with `entropy` or `energy` it is an approximation, since those variables depend non-linearly on the solution.
-
 As with standard solution files, the variables to export can be restricted with **-{}-output-variables=** (or the `output variables` keyword). The following shorthands are also accepted:
 
 | Token           | Expands to                                    |
@@ -226,8 +224,7 @@ As with standard solution files, the variables to export can be restricted with 
 | `Vmean` or `V`  | `Umean, Vmean, Wmean`                           |
 | `Rij`           | `Rxx, Ryy, Rzz, Rxy, Rxz, Ryz`                  |
 | `Fij`           | `Fxx, Fyy, Fzz, Fxy, Fxz, Fyz`                  |
-| `gradV`         | `u_x, v_x, w_x, u_y, v_y, w_y, u_z, v_z, w_z`   |
-| `all`           | Every Reynolds and (if available) Favre variable and mean velocity gradient, plus `rho` and `rhoe` |
+| `all`           | Every Reynolds and (if available) Favre variable, plus `rho` and `rhoe` |
 
 The mean density `rho` and mean total energy `rhoe` (from the averaged conservative variables) are exported by default and can also be selected by name.
 
