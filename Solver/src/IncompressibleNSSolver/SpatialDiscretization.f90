@@ -142,6 +142,7 @@ module SpatialDiscretization
 
                call ViscousDiscretization % Construct(controlVariables, ELLIPTIC_iNS)
                call ViscousDiscretization % Describe
+               call SetViscousIPDeviceData()
 
                select case (thermodynamics % number_of_fluids)
                case(1)
@@ -895,6 +896,38 @@ module SpatialDiscretization
 ! 
 !///////////////////////////////////////////////////////////////////////////////////////////// 
 ! 
+      SUBROUTINE AddIPPenalty_iNS(f)
+!
+!        ---------------------------------------------------------------------
+!        Interior penalty term of the IP numerical viscous flux (see
+!        IP_RiemannSolver): F* = F*_BR1 - sigma_IP * 1/2(muL+muR) * (QL - QR)
+!        ---------------------------------------------------------------------
+!
+         !$acc routine vector
+         use FaceClass
+         use EllipticIP, only: IP_PenaltyParameter_acc
+         IMPLICIT NONE
+         TYPE(Face)   , INTENT(inout) :: f
+         integer       :: i, j, eq
+         real(kind=RP) :: muL, muR, penalty
+
+         penalty = IP_PenaltyParameter_acc(f, ViscousIPsigma)
+
+         !$acc loop vector collapse(2) private(muL, muR)
+         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+            call GetViscosity_selector(f % storage(1) % Q(INSRHO,i,j), muL)
+            call GetViscosity_selector(f % storage(2) % Q(INSRHO,i,j), muR)
+            muL = muL + f % storage(1) % mu_NS(1,i,j)   ! Add subgrid viscosity
+            muR = muR + f % storage(2) % mu_NS(1,i,j)   ! Add subgrid viscosity
+            !$acc loop seq
+            do eq = 1, NCONS
+               f % storage(2) % FStar(eq,i,j) = f % storage(2) % FStar(eq,i,j) &
+                    - penalty * 0.5_RP * (muL + muR) * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+            end do
+         end do ; end do
+
+      END SUBROUTINE AddIPPenalty_iNS
+
       SUBROUTINE computeElementInterfaceFlux_iNS(f)
          !$acc routine vector
          use FaceClass
@@ -928,6 +961,7 @@ module SpatialDiscretization
             end do ; end do
 
             call BR1_RiemannSolver_acc(f, NCONS, NGRAD, f % storage(2) % FStar)
+            if ( ViscousIsIP ) call AddIPPenalty_iNS(f)
 
             call RiemannSolver_Selector(f % Nf(1), &
                                         f % Nf(2), &
@@ -998,6 +1032,7 @@ module SpatialDiscretization
 
 !
             call BR1_RiemannSolver_acc(f, NCONS, NGRAD, f % storage(2) % FStar)
+            if ( ViscousIsIP ) call AddIPPenalty_iNS(f)
 
             call RiemannSolver_Selector(f % Nf(1), &
                                         f % Nf(2), &
