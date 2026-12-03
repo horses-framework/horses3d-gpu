@@ -16,6 +16,8 @@ module SpatialDiscretization
       use DGSEMClass
       use ParticlesClass
       use FluidData
+      use RotationData
+      use RotaryFaceRotations
       use VariableConversion, only: NSGradientVariables_STATE, GetNSViscosity, NSGradientVariables_ENTROPY, &
                                     GetGradientValues_f, NSGradientVariables_ENERGY, get_laminar_mu_kappa, &
                                     set_getVelocityGradients
@@ -76,6 +78,8 @@ module SpatialDiscretization
                write(STD_OUT,'(30X,A,A30,1pG10.3)') "->", "Maximum h/N: ", hnmax
                write(STD_OUT,'(/)')
             end if
+
+            call DescribeRotation(CountRotaryFaces(sem % mesh))
    !
    !        Initialize inviscid discretization
    !        ----------------------------------
@@ -244,7 +248,7 @@ module SpatialDiscretization
 !        ---------------
 !
          INTEGER :: k, nZones, zoneID, eID, i, j
-         logical :: HOElements, set_mu
+         logical :: HOElements
 
          if (present(HO_Elements)) then
             HOElements = HO_Elements
@@ -260,6 +264,7 @@ module SpatialDiscretization
 !
 !$omp parallel shared(mesh, time)
          call HexMesh_ProlongSolToFaces(mesh, NCONS)
+         call RotateRotaryFacesSolution(mesh)
 !        ----------------
 !        Update MPI Faces
 !        ----------------
@@ -287,9 +292,6 @@ module SpatialDiscretization
 !        Compute gradients
 !        -----------------
 !
-         set_mu = .false.
-         call HexMesh_ComputeLocalGradientNS(mesh, set_mu)
-
          if ( computeGradients ) then
             call ViscousDiscretization % ComputeGradient( NCONS, NGRAD, mesh, time, GetGradients, HO_Elements)
          end if
@@ -490,6 +492,8 @@ module SpatialDiscretization
 !$acc end parallel loop
 !$omp end do nowait
 
+         call RotateBackRotaryFacesFlux(mesh, size(mesh % faces_interior), mesh % faces_interior)
+
          call computeBoundaryFlux(mesh, t)
 !
 !        ***************************************************************
@@ -518,6 +522,11 @@ module SpatialDiscretization
                call HexMesh_GatherMPIFacesSolution(mesh, NCONS)
             end if
 !$omp end single
+            if ( flowIsNavierStokes ) then
+               call RotateRotaryMPIFacesGradients(mesh)
+            else
+               call RotateRotaryMPIFacesSolution(mesh)
+            end if
 !
 !           Compute viscosity at MPI faces
 !           ------------------------------
@@ -811,6 +820,8 @@ module SpatialDiscretization
       end do
 !$omp end do nowait
 
+      call RotateBackRotaryFacesFlux(mesh, size(mesh % HO_FacesInterior), mesh % HO_FacesInterior)
+
          call computeBoundaryFlux(mesh, t)
 !
 !        ***************************************************************
@@ -843,6 +854,11 @@ module SpatialDiscretization
                call HexMesh_GatherMPIFacesSolution(mesh, NCONS)
             end if
 !$omp end single
+            if ( flowIsNavierStokes ) then
+               call RotateRotaryMPIFacesGradients(mesh)
+            else
+               call RotateRotaryMPIFacesSolution(mesh)
+            end if
 !
 !           Compute viscosity at MPI faces
 !           ------------------------------
@@ -1272,7 +1288,7 @@ module SpatialDiscretization
 !
 !           Compute sharp fluxes for skew-symmetric approximations
 !           ------------------------------------------------------
-            !call HyperbolicDiscretization % ComputeSplitFormFluxes(e, inviscidContravariantFlux, fSharp, gSharp, hSharp)
+            call SplitDG_ComputeSplitFormFluxes(e, inviscidContravariantFlux, fSharp, gSharp, hSharp)
 !
 !           Perform the Weak volume green integral
 !           --------------------------------------
@@ -1322,7 +1338,7 @@ module SpatialDiscretization
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-               call ViscousFlux_STATE( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
+               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
                                        mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
                
                do eq =1, NCONS
@@ -1378,6 +1394,8 @@ module SpatialDiscretization
          integer       :: i, j, k,l,eq, eID
          real(kind=RP) :: Flux(1:NCONS, 1:NDIM)
 
+!        Orphaned omp do: this runs inside the !$omp parallel region of ComputeTimeDerivative
+!$omp do schedule(runtime)
          !$acc parallel present(mesh) vector_length(128) num_gangs(9750) async(1)
          !$acc loop gang
          do eID = 1 , size(mesh % elements)
@@ -1387,7 +1405,7 @@ module SpatialDiscretization
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-                  call ViscousFlux_STATE( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
                                           mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
                                           mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
                                           mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
@@ -1420,6 +1438,7 @@ module SpatialDiscretization
 
          enddo
          !$acc end parallel loop
+!$omp end do
 
       end subroutine TimeDerivative_VolumetricContribution_Split
 !
@@ -1637,6 +1656,7 @@ module SpatialDiscretization
          
          if (mesh %zones(zoneID) % useWallFunction) then
             
+!$omp do schedule(runtime)
             !$acc parallel loop gang present(mesh) async(1)
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
@@ -1665,10 +1685,12 @@ module SpatialDiscretization
                end do ; end do
             end do
             !$acc end parallel loop
+!$omp end do
 
             fID_zoneStart = fID_zoneStart + mesh % zones(zoneID) % no_of_faces
 
          else
+!$omp do schedule(runtime)
             !$acc parallel loop gang present(mesh) async(1)
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
@@ -1694,10 +1716,15 @@ module SpatialDiscretization
                end do ; end do
             end do
             !$acc end parallel loop 
+!$omp end do
          end if
 
+!        FlowNeumann loops over the whole zone itself: run it on one thread
+!$omp single
          CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))                             
+!$omp end single
          
+!$omp do schedule(runtime)
          !$acc parallel loop gang present(mesh) async(1)
          do zonefID = 1, mesh % zones(zoneID) % no_of_faces
             fID =  mesh % zones(zoneID) % faces(zonefID)
@@ -1730,6 +1757,7 @@ module SpatialDiscretization
             call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
          enddo
          !$acc end parallel loop 
+!$omp end do
       enddo
       
       !$acc wait
@@ -1760,20 +1788,47 @@ module SpatialDiscretization
 !
          integer :: i,j,k
          
-         !select case(which_viscousflux)
-         !case(VSCFlux_STATE)
             !$acc loop vector collapse(3)
             do k = 0, Nz
                do j = 0, Ny
                   do i = 0, Nx
-                     call ViscousFlux_STATE(nEqn, nGradEqn, Q(:,i,j,k),  U_x(:,i,j,k), U_y(:,i,j,k), U_z(:,i,j,k), &
-                                            mu(1,i,j,k), 0.0_RP, mu(2,i,j,k), flux_cart(:,:,i,j,k))
+                     call ViscousFlux_GradVars(nEqn, nGradEqn, Q(:,i,j,k),  U_x(:,i,j,k), U_y(:,i,j,k), U_z(:,i,j,k), &
+                                               mu(1,i,j,k), 0.0_RP, mu(2,i,j,k), flux_cart(:,:,i,j,k))
                   enddo
                enddo
             enddo
-         !end select
       
       end subroutine ViscousFlux_selector
+
+      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+!
+!        ------------------------------------------------------------------
+!        Viscous flux computed from the gradients of the gradient variables
+!        selected by the user (grad_vars)
+!        ------------------------------------------------------------------
+!
+         !$acc routine seq
+         implicit none
+         integer,       intent(in)  :: nEqn, nGradEqn
+         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
+         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
+         real(kind=RP), intent(in)  :: mu
+         real(kind=RP), intent(in)  :: beta
+         real(kind=RP), intent(in)  :: kappa
+         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
+
+         select case (grad_vars)
+         case (GRADVARS_ENTROPY)
+            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case (GRADVARS_ENERGY)
+            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case default
+            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         end select
+
+      end subroutine ViscousFlux_GradVars
 
       subroutine IBM_MaskVelocity( this, Q, nEqn, STLNum, x, t, Q_target ) 
          !$acc routine seq

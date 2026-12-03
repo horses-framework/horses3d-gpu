@@ -103,6 +103,7 @@
         enumerator :: GRADVARS_STATE, GRADVARS_ENTROPY, GRADVARS_ENERGY
      end enum
      integer, protected :: grad_vars = GRADVARS_STATE
+     !$acc declare copyin(grad_vars)
 !
 !    ------------------------------
 !    Thermodynamic specs of the Air
@@ -141,6 +142,7 @@
       SUBROUTINE ConstructPhysicsStorage_NSSA( controlVariables, Lref, timeref, success )
       USE FTValueDictionaryClass
       USE Physics_NSSAKeywordsModule
+      use mainKeywordsModule, only: saveLambVectorKey, saveLambVectorDivergenceKey
       use Utilities, only: toLower, almostEqual
 !
 !     ---------
@@ -375,6 +377,15 @@
 
          end if
       end if
+
+      ! If Lamb vector is requested, computeGradient should be enabled
+      if (controlVariables % logicalValueForKey(saveLambVectorKey) .or. &
+          controlVariables % logicalValueForKey(saveLambVectorDivergenceKey)) then
+         if (.not. computeGradients) then
+            print *, trim(COMPUTE_GRADIENTS_KEY), " should be enabled to compute the Lamb vector."
+            error stop
+         end if
+      end if
 !
 !     ***************
 !     Angle of attack
@@ -538,6 +549,7 @@
          select case(grad_vars_)
          case(GRADVARS_STATE, GRADVARS_ENTROPY, GRADVARS_ENERGY)
             grad_vars = grad_vars_
+            !$acc update device(grad_vars)
          case default
             print*, "Unrecognized option"
             errorMessage(STD_OUT)

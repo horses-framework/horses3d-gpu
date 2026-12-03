@@ -40,17 +40,35 @@ MODULE HexMeshClass
       public      GetOriginalNumberOfFaces
       public      ConstructFaces, ConstructPeriodicFaces
       public      DeletePeriodicMinusFaces, GetElementsFaceIDs
-      public      no_of_stats_variables, HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
+      public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables
+      public      HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
       public      HexMesh_UpdateMPIFacesSolution, HexMesh_UpdateMPIFacesGradients
       public      HexMesh_GatherMPIFacesSolution, HexMesh_GatherMPIFacesGradients
-      public      HexMesh_ComputeLocalGradientNS
-#ifdef INCNS
-      public      HexMesh_ComputeLocalGradientiNS
-#endif
-#if defined(CAHNHILLIARD)
-      public      HexMesh_ComputeLocalGradientCH, HexMesh_ComputeLocalGradientMU
-#endif
+      public      HexMesh_ComputeLocalGradient
 !
+!
+!     -----------------------------------------------------------------------
+!     Uniform-grid spatial index for fast point-in-element queries.
+!     Built once (lazy) the first time FindPointWithCoords is called without
+!     a hint that succeeds.  Each cell stores a list of element IDs whose
+!     linearised bounding box overlaps it; a probe query only visits the
+!     ~3×3×3 = 27 cells surrounding the probe instead of all N_elem.
+!     -----------------------------------------------------------------------
+!
+      type :: MeshSGCell_t
+         integer              :: n   = 0
+         integer, allocatable :: eID(:)
+      end type MeshSGCell_t
+
+      type :: MeshSpatialGrid_t
+         logical :: built = .false.
+         integer :: ncx, ncy, ncz
+         real(kind=RP) :: xmin(3), dx(3)
+         type(MeshSGCell_t), allocatable :: cells(:,:,:)
+!        Per-element rejection box used before Newton solves (see HexMesh_BuildSpatialGrid)
+         real(kind=RP), allocatable :: boxLo(:,:), boxHi(:,:)
+      end type MeshSpatialGrid_t
+
 !     ---------------
 !     Mesh definition
 !     ---------------
@@ -78,6 +96,7 @@ MODULE HexMeshClass
          type(MPI_FacesSet_t)                      :: MPIfaces
          type(IBM_type)                            :: IBM
          type(Zone_t), dimension(:), allocatable   :: zones
+         type(MeshSpatialGrid_t)                   :: sgrid
          logical                                   :: child       = .FALSE.         ! Is this a (multigrid) child mesh? default .FALSE.
          logical                                   :: meshIs2D    = .FALSE.         ! Is this a 2D mesh? default .FALSE.
          integer                                   :: dir2D       = 0               ! If it is in fact a 2D mesh, dir 2D stores the global direction IX, IY or IZ
@@ -98,6 +117,7 @@ MODULE HexMeshClass
             procedure :: CreateDeviceData              => HexMesh_CreateDeviceData
             procedure :: ExitDeviceData                => HexMesh_ExitDeviceData
             procedure :: UpdateHostData                => HexMesh_UpdateHostData
+            procedure :: UpdateDeviceSolution          => HexMesh_UpdateDeviceSolution
             procedure :: UpdateFacesHostData           => HexMesh_UpdateFacesHostData
             procedure :: UpdateHostStatistics          => HexMesh_UpdateHostStatistics
             procedure :: ConstructZones                => HexMesh_ConstructZones
@@ -114,6 +134,8 @@ MODULE HexMeshClass
             procedure :: ExportOrders                  => HexMesh_ExportOrders
             procedure :: ExportBoundaryMesh            => HexMesh_ExportBoundaryMesh
             procedure :: SaveSolution                  => HexMesh_SaveSolution
+            procedure :: SaveLambVector                => HexMesh_SaveLambVector
+            procedure :: findElementsInsideCube        => HexMesh_findElementsInsideCube
             procedure :: pAdapt                        => HexMesh_pAdapt
             procedure :: pAdapt_MPI                    => HexMesh_pAdapt_MPI
             procedure :: UpdateHOArrays                => HexMesh_UpdateHOArrays
@@ -140,6 +162,7 @@ MODULE HexMeshClass
             procedure :: GatherMPIFacesAviscFlux       => HexMesh_GatherMPIFacesAviscFlux
             procedure :: FindPointWithCoords           => HexMesh_FindPointWithCoords
             procedure :: FindPointWithCoordsInNeighbors=> HexMesh_FindPointWithCoordsInNeighbors
+            procedure :: BuildSpatialGrid              => HexMesh_BuildSpatialGrid
             procedure :: ComputeWallDistances          => HexMesh_ComputeWallDistances
             procedure :: ConformingOnZone              => HexMesh_ConformingOnZone
             procedure :: SetStorageToEqn               => HexMesh_SetStorageToEqn
@@ -154,6 +177,8 @@ MODULE HexMeshClass
 
       integer, parameter :: NUM_OF_NEIGHBORS = 6 ! Hardcoded: Hexahedral conforming meshes
       integer            :: no_of_stats_variables
+      integer            :: no_of_reynolds_variables = 0
+      integer            :: no_of_favre_variables    = 0
 
       TYPE Neighbor_t         ! added to introduce colored computation of numerical Jacobian (is this the best place to define this type??) - only usable for conforming meshes
          INTEGER :: elmnt(NUM_OF_NEIGHBORS+1) ! "7" hardcoded for 3D hexahedrals in conforming meshes (the last one is itself)... This definition must change if the code is expected to be more general
@@ -237,7 +262,12 @@ MODULE HexMeshClass
          safedeallocate(self % HO_FacesBoundary)
          safedeallocate(self % HO_ElementsMPI)
          safedeallocate(self % HO_ElementsSequential)
-
+!
+!        ---------
+!        MPI faces
+!        ---------
+!
+         call DestructMPIFaces(self % MPIfaces)
 !
 !        ----------------
 !        IBM storage
@@ -519,6 +549,10 @@ MODULE HexMeshClass
       INTEGER                    :: i,j,k,l
       integer                    :: zIDplus, zIDMinus, iFace, jFace
       character(len=LINE_LENGTH) :: associatedBname
+      real(kind=RP)              :: printAngle       ! Magnitude of the rotary angle, for the summary
+      integer                    :: ierr
+!
+      printAngle = 0.0_RP
 !
 !     --------------------------------------------
 !     Loop to find faces with the label "periodic"
@@ -543,6 +577,7 @@ MODULE HexMeshClass
 !        Reset the coordinate (changes when changing zones)
 !        --------------------------------------------------
          coord = 0
+         if (rotationParams % periodicEnabled) coord = RotationAxisIndex()
 !
 !        Get the marker of the associated zone
 !        -------------------------------------
@@ -645,10 +680,18 @@ slavecoord:             DO l = 1, 4
                      DO l = 1, 4
                         IF (.NOT.slave_matched(l)) THEN
                            x2 = self%nodes(self%faces(j)%nodeIDs(l))%x
-                           IF (useRelaxTol) THEN
-                               CALL CompareTwoNodesRelax(x1, x2, master_matched(k), coord, min_edge_length)
+                           IF (rotationParams % periodicEnabled) THEN
+                               IF (useRelaxTol) THEN
+                                  CALL CompareTwoNodesRevolRelax(x1, x2, master_matched(k), coord, rotationParams % center, min_edge_length)
+                               ELSE
+                                  CALL CompareTwoNodesRevol(x1, x2, master_matched(k), coord, rotationParams % center)
+                               END IF
                            ELSE
-                               CALL CompareTwoNodes(x1, x2, master_matched(k), coord)
+                               IF (useRelaxTol) THEN
+                                  CALL CompareTwoNodesRelax(x1, x2, master_matched(k), coord, min_edge_length)
+                               ELSE
+                                  CALL CompareTwoNodes(x1, x2, master_matched(k), coord)
+                               END IF
                            END IF
                            IF (master_matched(k)) THEN
                               slave_matched(l) = .TRUE.
@@ -667,6 +710,18 @@ slavecoord:             DO l = 1, 4
                   self % faces(i) % elementIDs(2)  = self % faces(j) % elementIDs(1)
                   self % faces(i) % elementSide(2) = self % faces(j) % elementSide(1)
                   self % faces(i) % FaceType       = HMESH_INTERIOR
+                  if (rotationParams % periodicEnabled) then
+!                    Angle that rotates face i (kept, side 1) onto face j (side 2), from the face centroids:
+!                    each pair keeps its own sign, and a centroid is never on the rotation axis
+                     x1 = 0.0_RP
+                     x2 = 0.0_RP
+                     do k = 1, 4
+                        x1 = x1 + 0.25_RP * self % nodes(self % faces(i) % nodeIDs(k)) % x
+                        x2 = x2 + 0.25_RP * self % nodes(self % faces(j) % nodeIDs(k)) % x
+                     end do
+                     self % faces(i) % rotaryAngle = SectorAngle(x1, x2)
+                     printAngle = abs(self % faces(i) % rotaryAngle)
+                  end if
                   self % elements(self % faces(i) % elementIDs(1)) % boundaryName(self % faces(i) % elementSide(1)) = emptyBCName
                   self % elements(self % faces(i) % elementIDs(2)) % boundaryName(self % faces(i) % elementSide(2)) = emptyBCName
 !
@@ -676,10 +731,18 @@ slavecoord:             DO l = 1, 4
                      x1 = self % nodes ( self % faces(i) % nodeIDs(k)) % x
                      do l = 1, 4
                         x2 = self % nodes ( self % faces(j) % nodeIDs(l) ) % x
-                        IF (useRelaxTol) THEN
-                            CALL CompareTwoNodesRelax(x1, x2, success, coord, min_edge_length)
+                        IF (rotationParams % periodicEnabled) THEN
+                            IF (useRelaxTol) THEN
+                               CALL CompareTwoNodesRevolRelax(x1, x2, success, coord, rotationParams % center, min_edge_length)
+                            ELSE
+                               CALL CompareTwoNodesRevol(x1, x2, success, coord, rotationParams % center)
+                            END IF
                         ELSE
-                            CALL CompareTwoNodes(x1, x2, success, coord)
+                            IF (useRelaxTol) THEN
+                               CALL CompareTwoNodesRelax(x1, x2, success, coord, min_edge_length)
+                            ELSE
+                               CALL CompareTwoNodes(x1, x2, success, coord)
+                            END IF
                         END IF
                         if ( success ) then
                            slaveNodeIDs(l) = self % faces(i) % nodeIDs(k)
@@ -705,6 +768,16 @@ slavecoord:             DO l = 1, 4
          end do               ! periodic+ zones
 
          if ( MPI_Process % isRoot .and. useRelaxTol) print *, "Success: when matching all periodic boundary conditions with relaxed comparison"
+         if ( MPI_Process % isRoot .and. rotationParams % periodicEnabled) then
+            write(STD_OUT,'(A,3(ES10.3,A),I0)') "Success: revolution periodic matching with center [", &
+                                                 rotationParams % center(1), ", ", &
+                                                 rotationParams % center(2), ", ", &
+                                                 rotationParams % center(3), "] and axis ", coord
+            if (printAngle > 0.0_RP) then
+               write(STD_OUT,'(A,F8.3,A)') "         Periodic sector angle: ", &
+                                            printAngle * 180.0_RP / PI, " degrees"
+            end if
+         end if
 
       END SUBROUTINE ConstructPeriodicFaces
 !
@@ -1195,6 +1268,8 @@ slavecoord:             DO l = 1, 4
 !           ---------------
 !
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
+!           Wait until the neighbour has received the previous Qsend before refilling it
+            call mpi_wait(self % MPIfaces % faces(domain) % Qsend_req, MPI_STATUS_IGNORE, ierr)
             !$acc parallel loop gang present(self) copyin(nEqn) private(fID,thisSide,faceSize) wait(1)
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
@@ -1250,7 +1325,8 @@ slavecoord:             DO l = 1, 4
 !
          do domain = 1, MPI_Process % nProcs
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
-
+!           Wait until the neighbour has received the previous U_xyzsend before refilling it
+            call mpi_wait(self % MPIfaces % faces(domain) % gradQsend_req, MPI_STATUS_IGNORE, ierr)
             !$acc parallel loop gang present(self) copyin(nEqn) wait(1)
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
@@ -1299,6 +1375,7 @@ slavecoord:             DO l = 1, 4
 !
          integer            :: mpifID, fID, thisSide, domain
          integer            :: i, j, counter
+         integer            :: ierr
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1323,6 +1400,8 @@ slavecoord:             DO l = 1, 4
 !
             counter = 1
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
+!           Wait until the neighbour has received the previous AviscFluxSend before refilling it
+            call mpi_wait(self % MPIfaces % faces(domain) % AviscFluxSend_req, MPI_STATUS_IGNORE, ierr)
 
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
@@ -1361,6 +1440,7 @@ slavecoord:             DO l = 1, 4
 !
          integer            :: mpifID, fID, thisSide, domain
          integer            :: i, j, counter
+         integer            :: ierr
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1385,6 +1465,8 @@ slavecoord:             DO l = 1, 4
 !
             counter = 1
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
+!           Qsend is shared with the solution exchange: wait before refilling it
+            call mpi_wait(self % MPIfaces % faces(domain) % Qsend_req, MPI_STATUS_IGNORE, ierr)
 
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
@@ -2463,6 +2545,11 @@ slavecoord:             DO l = 1, 4
             f % elementIDs(otherSide(eSide)) = HMESH_NONE   ! This makes sense since elementIDs are in local numbering...
             f % elementSide(eSide) = side
             f % elementSide(otherSide(eSide)) = partition % element_mpifaceSideOther(bFace)
+!
+!           Restore the rotary angle that was packed in
+!           GetPartitionBoundaryFaces and communicated via MPI.
+!           -----------------------------------------------------------------
+            f % rotaryAngle = partition % mpiface_rotaryAngle(bFace)
 
             if (eSide == RIGHT) f % nodeIDs = f % nodeIDs (invRot (:,f % rotation) )
             end associate
@@ -2872,6 +2959,8 @@ slavecoord:             DO l = 1, 4
          DEALLOCATE(hex8Map)
          CALL genHexMap % destruct()
          DEALLOCATE(genHexMap)
+
+         call self % BuildSpatialGrid
 
       end subroutine HexMesh_ConstructGeometry
 
@@ -3361,6 +3450,378 @@ slavecoord:             DO l = 1, 4
 
       end subroutine HexMesh_SaveSolution
 
+      subroutine HexMesh_SaveLambVector(self, iter, time, name, controlVariables)
+         use mainKeywordsModule, only: saveLambVectorKey, saveLambVectorDivergenceKey, LambVectorCubeKey
+         use FileReadingUtilities, only: GetRealArrayFromString
+         implicit none
+         class(HexMesh)                         :: self
+         integer,             intent(in)        :: iter
+         real(kind=RP),       intent(in)        :: time
+         character(len=*),    intent(in)        :: name
+         TYPE(FTValueDictionary), optional, intent(in)    :: controlVariables
+
+         ! Local variables
+         real(rp) :: cubeCoords(6) ! [x0, x1, y0, y1, z0, z1]
+         logical  :: saveLamb, saveDivergence
+
+         saveLamb       = .true.
+         saveDivergence = .false.
+         if ( present(controlVariables) ) then
+            saveLamb       = controlVariables % logicalValueForKey(saveLambVectorKey)
+            saveDivergence = controlVariables % logicalValueForKey(saveLambVectorDivergenceKey)
+         end if
+         if ( .not. (saveLamb .or. saveDivergence) ) return
+
+#if !(defined(NAVIERSTOKES) || defined(INCNS) || defined(MULTIPHASE))
+         print *, "The Lamb vector and its divergence can only be saved with the NS, NSSA, iNS and MU solvers."
+         errorMessage(STD_OUT)
+         error stop
+#else
+         call self % UpdateHostData()
+
+         if ( present(controlVariables) .and. controlVariables % containsKey(LambVectorCubeKey)) then
+            ! Read cube coordinates
+            cubeCoords = GetRealArrayFromString( controlVariables % StringValueForKey(LambVectorCubeKey,requestedLength = LINE_LENGTH))
+            if (size(cubeCoords) .ne. 6) then
+               print *, "ERROR: size(cubeCoords) != 6"
+               print *, "Cube coordinates read: ", cubeCoords
+               print *, "[x0, x1, y0, y1, z0, z1] is expected."
+               error stop
+            end if
+            call HexMesh_SaveLambVector_subregion(self, iter, time, name, cubeCoords, saveLamb, saveDivergence)
+         else
+            call HexMesh_SaveLambVector_all(self, iter, time, name, saveLamb, saveDivergence)
+         end if
+#endif
+
+      end subroutine HexMesh_SaveLambVector
+
+#if defined(NAVIERSTOKES) || defined(INCNS) || defined(MULTIPHASE)
+
+      subroutine HexMesh_SaveLambVector_all(self, iter, time, name, saveLamb, saveDivergence)
+         use SolutionFile
+         use MPI_Process_Info
+         use MappedGeometryClass, only: vCross, ComputeVorticity
+#if (defined(NAVIERSTOKES) && !(defined(SPALARTALMARAS)) )
+         use VariableConversion_NS, only: getVelocityGradients_STATE, Pressure
+#elif (defined(NAVIERSTOKES) && (defined(SPALARTALMARAS)) )
+         use VariableConversion_NSSA, only: getVelocityGradients_STATE, Pressure
+#elif defined(INCNS)
+         use VariableConversion_iNS, only: getVelocityGradients
+#elif defined(MULTIPHASE)
+         use VariableConversion_MU, only: getVelocityGradients
+         use FluidData_MU, only: dimensionless
+#endif
+         implicit none
+         class(HexMesh)                         :: self
+         integer,             intent(in)        :: iter
+         real(kind=RP),       intent(in)        :: time
+         character(len=*),    intent(in)        :: name
+         logical,             intent(in)        :: saveLamb, saveDivergence
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer                          :: fid, fidDiv, eID
+         integer(kind=AddrInt)            :: pos, posDiv
+         character(len=LINE_LENGTH)       :: fileName, fileNameDiv
+         real(kind=RP)                    :: refs(NO_OF_SAVED_REFS)
+         real(kind=RP), allocatable       :: Q(:,:,:,:), divLamb(:,:,:,:)
+         integer                          :: i, j, k
+         real(kind=RP), dimension(NDIM)   :: vorticity, velocity, LambVector
+         real(kind=RP), dimension(NDIM)   :: gradvel_x, gradvel_y, gradvel_z
+!
+!        Gather reference quantities
+!        ---------------------------
+#if defined(NAVIERSTOKES)
+         refs(GAMMA_REF) = thermodynamics % gamma
+         refs(RGAS_REF)  = thermodynamics % R
+         refs(RHO_REF)   = refValues      % rho
+         refs(V_REF)     = refValues      % V
+         refs(T_REF)     = refValues      % T
+         refs(MACH_REF)  = dimensionless  % Mach
+#elif defined(INCNS)
+         refs(GAMMA_REF) = 0.0_RP
+         refs(RGAS_REF)  = 0.0_RP
+         refs(RHO_REF)   = refValues      % rho
+         refs(V_REF)     = refValues      % V
+         refs(T_REF)     = 0.0_RP
+         refs(MACH_REF)  = 0.0_RP
+#else
+         refs = 0.0_RP
+#endif
+!
+!        Create new file
+!        ---------------
+         if (saveLamb) then
+            WRITE(filename,'(2A,I10.10,A)')  TRIM(getFileName(name)),'_',iter,'.Lamb.hsol'
+            call CreateNewSolutionFile(trim(filename), SOLUTION_FILE, self % nodeType, &
+                                       self % no_of_allElements, iter, time, refs)
+            fID = putSolutionFileInWriteDataMode(trim(filename))
+         end if
+         if (saveDivergence) then
+            WRITE(fileNameDiv,'(2A,I10.10,A)')  TRIM(getFileName(name)),'_',iter,'.divLamb.hsol'
+            call CreateNewSolutionFile(trim(fileNameDiv), SOLUTION_FILE, self % nodeType, &
+                                       self % no_of_allElements, iter, time, refs)
+            fidDiv = putSolutionFileInWriteDataMode(trim(fileNameDiv))
+         end if
+!
+!        Write arrays
+!        ------------
+         do eID = 1, self % no_of_elements
+            associate( e => self % elements(eID) )
+               pos = POS_INIT_DATA + (e % globID-1)*5_AddrInt*SIZEOF_INT + 1_AddrInt*NDIM*e % offsetIO*SIZEOF_RP
+               posDiv = POS_INIT_DATA + (e % globID-1)*5_AddrInt*SIZEOF_INT + 1_AddrInt*e % offsetIO*SIZEOF_RP
+               allocate(Q(NDIM, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+
+               do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2)    ; do i = 0, e % Nxyz(1)
+#if defined(NAVIERSTOKES)
+                  call getVelocityGradients_State(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), gradvel_x, gradvel_y, gradvel_z)
+                  velocity = e % storage % Q(IRHOU:IRHOW,i,j,k) / e % storage % Q(IRHO,i,j,k)
+#elif defined(INCNS)
+                  call getVelocityGradients(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), gradvel_x, gradvel_y, gradvel_z)                  
+                  velocity = e % storage % Q(INSRHOU:INSRHOW,i,j,k) / e % storage % Q(INSRHO,i,j,k)
+#elif defined(MULTIPHASE)
+                  call getVelocityGradients(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), dimensionless, gradvel_x, gradvel_y, gradvel_z)
+                  e % storage % rho(i,j,k) = dimensionless % rho(2) + (dimensionless % rho(1)-dimensionless % rho(2)) * e % storage % Q(IMC,i,j,k)
+                  e % storage % rho(i,j,k) = min(max(e % storage % rho(i,j,k), dimensionless % rho_min),dimensionless % rho_max)
+                  velocity = e % storage % Q(IMSQRHOU:IMSQRHOW,i,j,k) / sqrt( e % storage % rho(i,j,k) )
+#endif
+                  call ComputeVorticity(gradvel_x, gradvel_y, gradvel_z, vorticity)                  
+                  call vCross(velocity, vorticity, LambVector)
+                  Q(:,i,j,k) = LambVector
+               end do                  ; end do                   ; end do
+
+               if (saveLamb) call writeArray(fid, Q, position=pos)
+
+               if (saveDivergence) then
+                  allocate(divLamb(1, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+                  call ComputeLambVectorDivergence(e, Q, divLamb)
+                  call writeArray(fidDiv, divLamb, position=posDiv)
+                  deallocate(divLamb)
+               end if
+
+               deallocate(Q)
+            end associate
+         end do
+!
+!        Close the files
+!        ---------------
+         if (saveLamb) then
+            close(fid)
+            call SealSolutionFile(trim(filename))
+         end if
+
+         if (saveDivergence) then
+            close(fidDiv)
+            call SealSolutionFile(trim(fileNameDiv))
+         end if
+
+      end subroutine HexMesh_SaveLambVector_all
+
+      subroutine HexMesh_SaveLambVector_subregion(self, iter, time, name, cubeCoords, saveLamb, saveDivergence)
+         use SolutionFile
+         use MPI_Process_Info
+         use MappedGeometryClass, only: vCross, ComputeVorticity
+#if (defined(NAVIERSTOKES) && !(defined(SPALARTALMARAS)) )
+         use VariableConversion_NS, only: getVelocityGradients_STATE, Pressure
+#elif (defined(NAVIERSTOKES) && (defined(SPALARTALMARAS)) )
+         use VariableConversion_NSSA, only: getVelocityGradients_STATE, Pressure
+#elif defined(INCNS)
+         use VariableConversion_iNS, only: getVelocityGradients
+#elif defined(MULTIPHASE)
+         use VariableConversion_MU, only: getVelocityGradients
+         use FluidData_MU, only: dimensionless
+#endif
+         implicit none
+         class(HexMesh)                         :: self
+         integer,             intent(in)        :: iter
+         real(kind=RP),       intent(in)        :: time
+         character(len=*),    intent(in)        :: name
+         real(rp),            intent(in)        :: cubeCoords(6) ! [x0, x1, y0, y1, z0, z1]
+         logical,             intent(in)        :: saveLamb, saveDivergence
+
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer                          :: fid, fidDiv, eID, ierr
+         integer(kind=AddrInt)            :: pos, posDiv
+         character(len=LINE_LENGTH)       :: fileName, fileNameDiv
+         real(kind=RP)                    :: refs(NO_OF_SAVED_REFS)
+         real(kind=RP), allocatable       :: Q(:,:,:,:), divLamb(:,:,:,:)
+         integer                          :: i, j, k
+         real(kind=RP), dimension(NDIM)   :: vorticity, velocity, LambVector
+         real(kind=RP), dimension(NDIM)   :: gradvel_x, gradvel_y, gradvel_z
+
+         integer :: local_dofs, global_dofs_offset, all_elements_inside, n_elements_before
+         integer, allocatable :: elementsInside(:)
+
+         !
+         ! Compute the elements inside the region (cube)
+         !
+         call self % findElementsInsideCube(cubeCoords, elementsInside)
+         !
+         ! Compute offset
+         !
+         local_dofs = 0
+         do eID = 1, size(elementsInside)
+            associate(e => self % elements(elementsInside(eID)))
+            local_dofs = local_dofs + product( e % Nxyz + 1)
+            end associate
+         end do
+         global_dofs_offset = 0
+         all_elements_inside = size(elementsInside)
+         n_elements_before = 0
+         if ( MPI_Process % doMPIAction ) then
+#ifdef _HAS_MPI_
+            call mpi_exscan(local_dofs, global_dofs_offset, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call mpi_exscan(size(elementsInside), n_elements_before, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call mpi_allreduce(size(elementsInside), all_elements_inside, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+         end if
+         if ( MPI_Process % isRoot ) then
+            global_dofs_offset = 0
+            n_elements_before = 0
+         end if
+         !
+         ! Write the file
+         !
+         ! Gather reference quantities
+#if defined(NAVIERSTOKES)
+         refs(GAMMA_REF) = thermodynamics % gamma
+         refs(RGAS_REF)  = thermodynamics % R
+         refs(RHO_REF)   = refValues      % rho
+         refs(V_REF)     = refValues      % V
+         refs(T_REF)     = refValues      % T
+         refs(MACH_REF)  = dimensionless  % Mach
+#elif defined(INCNS)
+         refs(GAMMA_REF) = 0.0_RP
+         refs(RGAS_REF)  = 0.0_RP
+         refs(RHO_REF)   = refValues      % rho
+         refs(V_REF)     = refValues      % V
+         refs(T_REF)     = 0.0_RP
+         refs(MACH_REF)  = 0.0_RP
+#else
+         refs = 0.0_RP
+#endif
+         ! Create new file
+         if (saveLamb) then
+            WRITE(filename,'(2A,I10.10,A)')  TRIM(getFileName(name)),'_',iter,'.Lamb.hsol'
+            call CreateNewSolutionFile(trim(filename), SOLUTION_FILE, self % nodeType, &
+                                       all_elements_inside, iter, time, refs)
+            fID = putSolutionFileInWriteDataMode(trim(filename))
+         end if
+         if (saveDivergence) then
+            WRITE(fileNameDiv,'(2A,I10.10,A)')  TRIM(getFileName(name)),'_',iter,'.divLamb.hsol'
+            call CreateNewSolutionFile(trim(fileNameDiv), SOLUTION_FILE, self % nodeType, &
+                                       all_elements_inside, iter, time, refs)
+            fidDiv = putSolutionFileInWriteDataMode(trim(fileNameDiv))
+         end if
+
+         ! Write array to file
+         do eID = 1, size(elementsInside)
+            associate( e => self % elements(elementsInside(eID)) )
+               pos = POS_INIT_DATA + n_elements_before*5_AddrInt*SIZEOF_INT + 1_AddrInt*global_dofs_offset*NDIM*SIZEOF_RP
+               posDiv = POS_INIT_DATA + n_elements_before*5_AddrInt*SIZEOF_INT + 1_AddrInt*global_dofs_offset*SIZEOF_RP
+               n_elements_before  = n_elements_before + 1
+               global_dofs_offset = global_dofs_offset + product(e % Nxyz + 1)
+
+               ! Write the Lamb vector
+               allocate(Q(NDIM, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+               do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2)    ; do i = 0, e % Nxyz(1)
+#if defined(NAVIERSTOKES)
+                  call getVelocityGradients_State(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), gradvel_x, gradvel_y, gradvel_z)
+                  velocity = e % storage % Q(IRHOU:IRHOW,i,j,k) / e % storage % Q(IRHO,i,j,k)
+#elif defined(INCNS)
+                  call getVelocityGradients(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), gradvel_x, gradvel_y, gradvel_z)                  
+                  velocity = e % storage % Q(INSRHOU:INSRHOW,i,j,k) / e % storage % Q(INSRHO,i,j,k)
+#elif defined(MULTIPHASE)
+                  call getVelocityGradients(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), dimensionless, gradvel_x, gradvel_y, gradvel_z)
+                  e % storage % rho(i,j,k) = dimensionless % rho(2) + (dimensionless % rho(1)-dimensionless % rho(2)) * e % storage % Q(IMC,i,j,k)
+                  e % storage % rho(i,j,k) = min(max(e % storage % rho(i,j,k), dimensionless % rho_min),dimensionless % rho_max)
+                  velocity = e % storage % Q(IMSQRHOU:IMSQRHOW,i,j,k) / sqrt( e % storage % rho(i,j,k) )
+#endif
+                  call ComputeVorticity(gradvel_x, gradvel_y, gradvel_z, vorticity)                  
+                  call vCross(velocity, vorticity, LambVector)
+                  Q(:,i,j,k) = LambVector
+               end do                  ; end do                   ; end do
+
+               if (saveLamb) call writeArray(fid, Q, position=pos)
+               if (saveDivergence) then
+                  allocate(divLamb(1, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+                  call ComputeLambVectorDivergence(e, Q, divLamb)
+                  call writeArray(fidDiv, divLamb, position=posDiv)
+                  deallocate(divLamb)
+               end if
+               deallocate(Q)
+            end associate
+         end do
+         ! Close the files
+         if (saveLamb) then
+            close(fid)
+            call SealSolutionFile(trim(filename))
+         end if
+
+         if (saveDivergence) then
+            close(fidDiv)
+            call SealSolutionFile(trim(fileNameDiv))
+         end if
+
+      end subroutine HexMesh_SaveLambVector_subregion
+#endif
+
+      subroutine ComputeLambVectorDivergence(e, L, divL)
+!
+!        Element-local divergence, same chain rule as HexElement_ComputeLocalGradient:
+!           div(L) = (1/J) \sum_i Ja^i \cdot \partial L / \partial \xi^i
+!        It is discontinuous across element interfaces.
+!
+         implicit none
+         type(Element), intent(in)  :: e
+         real(kind=RP), intent(in)  :: L(1:, 0:, 0:, 0:)
+         real(kind=RP), intent(out) :: divL(1:, 0:, 0:, 0:)
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer        :: i, j, k, m
+         real(kind=RP)  :: L_xi(NDIM), L_eta(NDIM), L_zeta(NDIM)
+
+         associate( N => e % Nxyz, &
+                    D_xi   => NodalStorage(e % Nxyz(1)) % D, &
+                    D_eta  => NodalStorage(e % Nxyz(2)) % D, &
+                    D_zeta => NodalStorage(e % Nxyz(3)) % D )
+
+         do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
+            L_xi = 0.0_RP
+            do m = 0, N(1)
+               L_xi = L_xi + L(:,m,j,k) * D_xi(i,m)
+            end do
+
+            L_eta = 0.0_RP
+            do m = 0, N(2)
+               L_eta = L_eta + L(:,i,m,k) * D_eta(j,m)
+            end do
+
+            L_zeta = 0.0_RP
+            do m = 0, N(3)
+               L_zeta = L_zeta + L(:,i,j,m) * D_zeta(k,m)
+            end do
+
+            divL(1,i,j,k) = (  dot_product(e % geom % jGradXi(:,i,j,k),   L_xi)   &
+                             + dot_product(e % geom % jGradEta(:,i,j,k),  L_eta)  &
+                             + dot_product(e % geom % jGradZeta(:,i,j,k), L_zeta) ) &
+                            * e % geom % InvJacobian(i,j,k)
+         end do         ; end do         ; end do
+
+         end associate
+
+      end subroutine ComputeLambVectorDivergence
+
 #if defined(NAVIERSTOKES)
       subroutine HexMesh_SaveStatistics(self, iter, time, name, saveGradients)
          use SolutionFile
@@ -3389,7 +3850,6 @@ slavecoord:             DO l = 1, 4
          refs(V_REF)     = refValues      % V
          refs(T_REF)     = refValues      % T
          refs(MACH_REF)  = dimensionless  % Mach
-         refs(RE_REF)    = dimensionless  % Re
 
 !
 !        Update the host data from the GPU
@@ -3407,23 +3867,34 @@ slavecoord:             DO l = 1, 4
          do eID = 1, self % no_of_elements
             associate( e => self % elements(eID) )
             pos = POS_INIT_DATA + (e % globID-1)*5_AddrInt*SIZEOF_INT + 1_AddrInt*no_of_stats_variables*e % offsetIO*SIZEOF_RP
-            no_stat_s = 9
-            call writeArray(fid, e % storage % stats % data(1:no_stat_s,:,:,:), position=pos)
+            no_stat_s = no_of_reynolds_variables
+            if (no_stat_s > 0) then
+               call writeArray(fid, e % storage % stats % data(1:no_stat_s,:,:,:), position=pos)
+            end if
             allocate(Q(NCONS, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
-            ! write(fid) e%storage%stats%data(7:,:,:,:)
             Q(1:NCONS,:,:,:) = e % storage % stats % data(no_stat_s+1:no_stat_s+NCONS,:,:,:)
-            write(fid) Q
+            if (no_stat_s == 0) then
+               call writeArray(fid, Q, position=pos)
+            else
+               write(fid) Q
+            end if
             deallocate(Q)
+            if (no_of_favre_variables > 0) then
+               allocate(Q(no_of_favre_variables, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+               Q(1:no_of_favre_variables,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1:no_stat_s+NCONS+no_of_favre_variables,:,:,:)
+               write(fid) Q
+               deallocate(Q)
+            end if
             if ( saveGradients .and. computeGradients ) then
                allocate(Q(NGRAD,0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                ! UX
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1:no_stat_s+NCONS+NGRAD,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1:no_stat_s+NCONS+no_of_favre_variables+NGRAD,:,:,:)
                write(fid) Q
                ! UY
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1+NGRAD:no_stat_s+NCONS+2*NGRAD,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
                write(fid) Q
                deallocate(Q)
             end if
@@ -3439,7 +3910,7 @@ slavecoord:             DO l = 1, 4
 
 #endif
 
-#if defined(INCNS) 
+#if defined(INCNS)
       subroutine HexMesh_SaveStatistics(self, iter, time, name, saveGradients)
          use SolutionFile
          implicit none
@@ -3485,23 +3956,34 @@ slavecoord:             DO l = 1, 4
          do eID = 1, self % no_of_elements
             associate( e => self % elements(eID) )
             pos = POS_INIT_DATA + (e % globID-1)*5_AddrInt*SIZEOF_INT + no_of_stats_variables*e % offsetIO*SIZEOF_RP
-            no_stat_s = 9
-            call writeArray(fid, e % storage % stats % data(1:no_stat_s,:,:,:), position=pos)
+            no_stat_s = no_of_reynolds_variables
+            if (no_stat_s > 0) then
+               call writeArray(fid, e % storage % stats % data(1:no_stat_s,:,:,:), position=pos)
+            end if
             allocate(Q(NCONS, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
-         !    ! write(fid) e%storage%stats%data(7:,:,:,:)
-             Q(1:NCONS,:,:,:) = e % storage % stats % data(no_stat_s+1:no_stat_s+NCONS,:,:,:)
-             write(fid) Q
-             deallocate(Q)
+            Q(1:NCONS,:,:,:) = e % storage % stats % data(no_stat_s+1:no_stat_s+NCONS,:,:,:)
+            if (no_stat_s == 0) then
+               call writeArray(fid, Q, position=pos)
+            else
+               write(fid) Q
+            end if
+            deallocate(Q)
+            if (no_of_favre_variables > 0) then
+               allocate(Q(no_of_favre_variables, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
+               Q(1:no_of_favre_variables,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1:no_stat_s+NCONS+no_of_favre_variables,:,:,:)
+               write(fid) Q
+               deallocate(Q)
+            end if
             if ( saveGradients .and. computeGradients ) then
                allocate(Q(NGRAD,0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                ! UX
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1:no_stat_s+NCONS+NGRAD,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1:no_stat_s+NCONS+no_of_favre_variables+NGRAD,:,:,:)
                write(fid) Q
                ! UY
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1+NGRAD:no_stat_s+NCONS+2*NGRAD,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
                write(fid) Q
                deallocate(Q)
             end if
@@ -3997,23 +4479,37 @@ slavecoord:             DO l = 1, 4
 !
 !////////////////////////////////////////////////////////////////////////
 !
-      logical function HexMesh_FindPointWithCoords(self, x, eID, xi, optionalElements)
+      logical function HexMesh_FindPointWithCoords(self, x, eID, xi, optionalElements, eID_hint)
          implicit none
          class(HexMesh), intent(in)         :: self
          real(kind=RP),    intent(in)       :: x(NDIM)
          integer,          intent(out)      :: eID
          real(kind=RP),    intent(out)      :: xi(NDIM)
          integer, optional,intent(in)       :: optionalElements(:)
+         integer, optional,intent(in)       :: eID_hint
 !
 !        ---------------
 !        Local variables
 !        ---------------
 !
-         integer     :: op_eID
+         integer     :: op_eID, hint
          integer     :: zoneID, fID
          logical     :: success
 
          HexMesh_FindPointWithCoords = .false.
+!
+!        Try local search from hint element first (for spatially ordered probe sets)
+!        ---------------------------------------------------------------------------
+         if ( present(eID_hint) ) then
+            hint = eID_hint
+            if ( hint >= 1 .and. hint <= self % no_of_elements ) then
+               if ( self % FindPointWithCoordsInNeighbors(x, xi, hint, 2) ) then
+                  eID = hint
+                  HexMesh_FindPointWithCoords = .true.
+                  return
+               end if
+            end if
+         end if
 !
 !        Search in optionalElements (if present)
 !        ---------------------------------------
@@ -4031,16 +4527,41 @@ slavecoord:             DO l = 1, 4
             end do
          end if
 !
-!        Search in linear (not curved) mesh (faster and safer)
-!        -----------------------------------------------------
-         do eID = 1, self % no_of_elements
-            success = self % elements(eID) % FindPointInLinElement(x, self % nodes)
-            if ( success ) exit
-         end do
+!        Search using spatial grid
+!        -------------------------
+         eID = 0
+         block
+            integer :: cx0, cy0, cz0, cx1, cy1, cz1, cx, cy, cz, k, cand
+            integer :: ncx_loc, ncy_loc, ncz_loc
+            ncx_loc = self % sgrid % ncx
+            ncy_loc = self % sgrid % ncy
+            ncz_loc = self % sgrid % ncz
+            cx0 = max(1, int((x(1)-self%sgrid%xmin(1))/self%sgrid%dx(1)))
+            cy0 = max(1, int((x(2)-self%sgrid%xmin(2))/self%sgrid%dx(2)))
+            cz0 = max(1, int((x(3)-self%sgrid%xmin(3))/self%sgrid%dx(3)))
+            cx1 = min(ncx_loc, cx0+1)
+            cy1 = min(ncy_loc, cy0+1)
+            cz1 = min(ncz_loc, cz0+1)
+            cx0 = max(1, cx0-1)
+            cy0 = max(1, cy0-1)
+            cz0 = max(1, cz0-1)
+            outer: do cz = cz0, cz1 ; do cy = cy0, cy1 ; do cx = cx0, cx1
+               associate(cell => self % sgrid % cells(cx,cy,cz))
+               do k = 1, cell % n
+                  cand = cell % eID(k)
+                  success = self % elements(cand) % FindPointInLinElement(x, self % nodes)
+                  if ( success ) then
+                     eID = cand
+                     exit outer
+                  end if
+               end do
+               end associate
+            end do ; end do ; end do outer
+         end block
 !
 !        If found in linear mesh, use FindPointWithCoords in that element and, if necessary, in neighbors...
 !        ---------------------------------------------------------------------------------------------------
-         if (eID <= self % no_of_elements) then
+         if (eID >= 1 .and. eID <= self % no_of_elements) then
             success = self % FindPointWithCoordsInNeighbors(x, xi, eID, 2)
             if ( success ) then
                HexMesh_FindPointWithCoords = .true.
@@ -4048,14 +4569,30 @@ slavecoord:             DO l = 1, 4
             end if
          end if
 !
-!        As a last resource, search using FindPointWithCoords only in boundary elements
+!        As a last resource, search using FindPointWithCoords only in boundary elements.
+!        This catches points inside curved boundary elements but outside their
+!        linear (straight-sided) shape, which the linear search above misses.
+!        In 3D, the per-element rejection box (built in BuildSpatialGrid from the
+!        geometry nodes, curved interiors included) skips the Newton solve for
+!        elements that cannot contain the point, so ranks that do not own the
+!        point pay one cheap box test per boundary element instead of one Newton
+!        solve. 2D meshes (dir2D_ctrl > 0) ignore one coordinate in the Newton
+!        solve, so the box test is not applied there.
 !        ------------------------------------------------------------------------------
          do zoneID=1, size(self % zones)
             do fID=1, self % zones(zoneID) % no_of_faces
 
                op_eID = self % faces ( self % zones(zoneID) % faces(fID) ) % elementIDs(1)
+               if ( op_eID < 1 .or. op_eID > self % no_of_elements ) cycle
+
+               if ( allocated(self % sgrid % boxLo) .and. self % dir2D_ctrl == 0 ) then
+                  if ( any( x < self % sgrid % boxLo(:,op_eID) ) .or. &
+                       any( x > self % sgrid % boxHi(:,op_eID) ) ) cycle
+               end if
+
                success = self % elements (op_eID) % FindPointWithCoords(x, self % dir2D_ctrl, xi)
                if ( success ) then
+                  eID = op_eID
                   HexMesh_FindPointWithCoords = .true.
                   return
                end if
@@ -4063,6 +4600,109 @@ slavecoord:             DO l = 1, 4
          end do
 
       end function HexMesh_FindPointWithCoords
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Build a uniform spatial grid index over the linearised element bounding
+!     boxes.  Resolution: cbrt(N_elem) cells per side (capped at 200).
+!     Called once lazily from FindPointWithCoords.
+!
+      subroutine HexMesh_BuildSpatialGrid(self)
+         implicit none
+         class(HexMesh), intent(inout) :: self
+         integer  :: eID, i, ncx, ncy, ncz
+         integer  :: ix0, iy0, iz0, ix1, iy1, iz1, ix, iy, iz
+         real(kind=RP) :: xlo(3), xhi(3), glo(3), ghi(3), dx(3)
+         real(kind=RP) :: cbrt_n
+
+         if ( self % sgrid % built ) return
+
+         cbrt_n = self % no_of_elements ** (1.0_RP/3.0_RP)
+         ncx = min(200, max(1, nint(cbrt_n)))
+         ncy = ncx
+         ncz = ncx
+
+!        Compute global bounding box from node coordinates
+         glo = huge(1.0_RP)
+         ghi = -huge(1.0_RP)
+         do i = 1, size(self % nodes)
+            glo = min(glo, self % nodes(i) % x)
+            ghi = max(ghi, self % nodes(i) % x)
+         end do
+         dx = (ghi - glo) / real([ncx,ncy,ncz], RP)
+         where (dx < tiny(1.0_RP)) dx = 1.0_RP
+
+         self % sgrid % ncx   = ncx
+         self % sgrid % ncy   = ncy
+         self % sgrid % ncz   = ncz
+         self % sgrid % xmin  = glo
+         self % sgrid % dx    = dx
+         allocate( self % sgrid % cells(ncx, ncy, ncz) )
+
+!        Insert each element into every cell its bbox overlaps
+         do eID = 1, self % no_of_elements
+            xlo = huge(1.0_RP)
+            xhi = -huge(1.0_RP)
+            do i = 1, 8
+               xlo = min(xlo, self % nodes(self % elements(eID) % nodeIDs(i)) % x)
+               xhi = max(xhi, self % nodes(self % elements(eID) % nodeIDs(i)) % x)
+            end do
+
+            ix0 = max(1,   int((xlo(1)-glo(1))/dx(1)) + 1)
+            iy0 = max(1,   int((xlo(2)-glo(2))/dx(2)) + 1)
+            iz0 = max(1,   int((xlo(3)-glo(3))/dx(3)) + 1)
+            ix1 = min(ncx, int((xhi(1)-glo(1))/dx(1)) + 1)
+            iy1 = min(ncy, int((xhi(2)-glo(2))/dx(2)) + 1)
+            iz1 = min(ncz, int((xhi(3)-glo(3))/dx(3)) + 1)
+
+            do iz = iz0, iz1 ; do iy = iy0, iy1 ; do ix = ix0, ix1
+               associate(cell => self % sgrid % cells(ix,iy,iz))
+               cell % n = cell % n + 1
+               if ( .not. allocated(cell % eID) ) then
+                  allocate( cell % eID(4) )
+               else if ( cell % n > size(cell % eID) ) then
+                  block
+                     integer, allocatable :: tmp(:)
+                     allocate( tmp(size(cell%eID)*2) )
+                     tmp(1:size(cell%eID)) = cell % eID
+                     call move_alloc(tmp, cell % eID)
+                  end block
+               end if
+               cell % eID(cell % n) = eID
+               end associate
+            end do ; end do ; end do
+         end do
+
+!
+!        Per-element rejection box for the neighbour search. It spans the corner
+!        nodes and every geometry node geom%x (the points that define the mapping
+!        the Newton solve inverts, curved interiors included), enlarged by one
+!        element size in each direction to cover the overshoot of the interpolating
+!        polynomial between nodes. A point outside the box cannot be inside the
+!        element, so the Newton solve is skipped.
+!        -------------------------------------------------------------------------
+         allocate( self % sgrid % boxLo(3, self % no_of_elements), &
+                   self % sgrid % boxHi(3, self % no_of_elements) )
+         do eID = 1, self % no_of_elements
+            xlo =  huge(1.0_RP)
+            xhi = -huge(1.0_RP)
+            do i = 1, 8
+               xlo = min(xlo, self % nodes(self % elements(eID) % nodeIDs(i)) % x)
+               xhi = max(xhi, self % nodes(self % elements(eID) % nodeIDs(i)) % x)
+            end do
+            if ( allocated(self % elements(eID) % geom % x) ) then
+               do i = 1, 3
+                  xlo(i) = min(xlo(i), minval(self % elements(eID) % geom % x(i,:,:,:)))
+                  xhi(i) = max(xhi(i), maxval(self % elements(eID) % geom % x(i,:,:,:)))
+               end do
+            end if
+            self % sgrid % boxLo(:,eID) = xlo - (xhi - xlo)
+            self % sgrid % boxHi(:,eID) = xhi + (xhi - xlo)
+         end do
+
+         self % sgrid % built = .true.
+
+      end subroutine HexMesh_BuildSpatialGrid
 !
 !////////////////////////////////////////////////////////////////////////
 !
@@ -4080,23 +4720,47 @@ slavecoord:             DO l = 1, 4
          integer       , intent(inout)  :: eID
          integer       , intent(in)     :: depth
          !-local-variables--------------------------------------------
-         logical :: success
+         logical :: success, mayContain
          integer :: fID, nID, new_eID
          !------------------------------------------------------------
 
-         success = self % elements(eID) % FindPointWithCoords(x, self % dir2D_ctrl, xi)
-         if ( success ) then
-            HexMesh_FindPointWithCoordsInNeighbors = .TRUE.
-            return
+         HexMesh_FindPointWithCoordsInNeighbors = .FALSE.
+!
+!        Cheap rejection before the Newton solve (box built in BuildSpatialGrid):
+!        without it every failed lookup costs a Newton solve per visited neighbour,
+!        which dominates the file-probe preprocessing time.
+!        -----------------------------------------------------------------------
+!        Not applied to 2D meshes: their Newton solve ignores the dir2D coordinate.
+         if ( allocated(self % sgrid % boxLo) .and. self % dir2D_ctrl == 0 ) then
+            mayContain = all( x .ge. self % sgrid % boxLo(:,eID) ) .and. &
+                         all( x .le. self % sgrid % boxHi(:,eID) )
+         else
+            mayContain = .true.
+         end if
+
+         if ( mayContain ) then
+            success = self % elements(eID) % FindPointWithCoords(x, self % dir2D_ctrl, xi)
+            if ( success ) then
+               HexMesh_FindPointWithCoordsInNeighbors = .TRUE.
+               return
+            end if
          end if
 
          if (depth > 1) then
             do fID=1, FACES_PER_ELEMENT
+!
+!              globID == 0 means this face has no neighbor at all (boundary
+!              face, never passed through ConstructConnectivity, left at its
+!              default). Must be skipped before indexing global2localeID,
+!              which is only valid for globID >= 1.
+!              -----------------------------------------------------------
+               if (self % elements(eID) % Connection(fID) % globID <= 0) cycle
 
                new_eID = mpi_partition % global2localeID (self % elements(eID) % Connection(fID) % globID)
                if (new_eID == 0) cycle
                success = self % FindPointWithCoordsInNeighbors(x, xi, new_eID, depth-1)
                if ( success ) then
+                  eID = new_eID
                   HexMesh_FindPointWithCoordsInNeighbors = .TRUE.
                   return
                end if
@@ -4473,7 +5137,6 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % elements(eID) % geom % InvJacobian)
          !$acc enter data copyin(self % elements(eID) % geom % dWall)
          !$acc enter data copyin(self % elements(eID) % geom % Volume)
-         !$acc enter data copyin(self % elements(eID) % geom % x)
          !$acc enter data copyin(self % elements(eID) % geom % normal)
 
          !$acc enter data copyin(self % elements(eID) % faceIDs)
@@ -4481,8 +5144,10 @@ slavecoord:             DO l = 1, 4
 
          !$acc enter data copyin(self % elements(eID) % isInsideBody)
          !$acc enter data copyin(self % elements(eID) % STL)
-#ifdef INCNS
-         !$acc enter data copyin(self % elements(eID) % storage % Q_grad_iNS) !iNS state to calculate the gradient
+#ifdef FLOW
+         if (allocated(self % elements(eID) % storage % Q_grad)) then
+            !$acc enter data copyin(self % elements(eID) % storage % Q_grad) ! Gradient variables to calculate the gradient
+         end if
 #endif
 #ifdef CAHNHILLIARD
          !$acc enter data copyin(self % elements(eID) % storage % c)     ! CHE concentration
@@ -4496,10 +5161,8 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % elements(eID) % storage % mu_z)  ! CHE chemical potential z-gradient
          !$acc enter data copyin(self % elements(eID) % storage % v)     ! CHE flow field velocity
          !$acc enter data copyin(self % elements(eID) % storage % G_CH)  ! CHE auxiliary storage
-         !$acc enter data copyin(self % elements(eID) % storage % Q_grad_CH) !CH state to calculate the gradient
 #endif
 #ifdef MULTIPHASE
-      !$acc enter data copyin(self % elements(eID) % storage % Q_grad_mu) ! Multiphase state to calculate the gradient
       !$acc enter data copyin(self % elements(eID) % storage % invMa2)    ! Storage for the density*artificial compressibility factor
 #endif
 
@@ -4593,10 +5256,16 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % zones(zoneID) % toBeDeleted)     
       enddo
 
-      DO i = 0, self % Nx(1) !it should be the maximum nX
-         !$acc enter data copyin(NodalStorage(i))
+!     Copy the whole NodalStorage array, then attach each constructed order's matrices.
+!     Copying one element at a time leaves the device pointer NodalStorage attached to a
+!     single element, so kernels could only index one order.
+      !$acc enter data copyin(NodalStorage)
+      DO i = lbound(NodalStorage,1), ubound(NodalStorage,1)
+         if (.not. NodalStorage(i) % Constructed) cycle
          !$acc enter data copyin(NodalStorage(i) % hatD)
-         !$acc enter data copyin(NodalStorage(i) % sharpD)
+         if (allocated(NodalStorage(i) % sharpD)) then
+            !$acc enter data copyin(NodalStorage(i) % sharpD)
+         end if
          !$acc enter data copyin(NodalStorage(i) % D)
          !$acc enter data copyin(NodalStorage(i) % b)
          !$acc enter data copyin(NodalStorage(i) % v)
@@ -4640,6 +5309,11 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % U_z)
          !$acc exit data delete(self % elements(eID) % storage % mu_ns)
          !$acc exit data delete(self % elements(eID) % storage % mu_turb_NS)
+         !$acc exit data delete(self % elements(eID) % storage % S_NS)
+         if (allocated(self % elements(eID) % storage % stats % data)) then
+            !$acc exit data delete(self % elements(eID) % storage % stats % data)
+            !$acc exit data delete(self % elements(eID) % storage % stats)
+         end if
          !$acc exit data delete(self % elements(eID) % geom % jGradXi)
          !$acc exit data delete(self % elements(eID) % geom % jGradEta)
          !$acc exit data delete(self % elements(eID) % geom % jGradZeta)
@@ -4647,12 +5321,18 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % geom % InvJacobian)
          !$acc exit data delete(self % elements(eID) % geom % dWall)
          !$acc exit data delete(self % elements(eID) % geom % Volume)
+         !$acc exit data delete(self % elements(eID) % geom % x)
+         !$acc exit data delete(self % elements(eID) % geom % normal)
+         !$acc exit data delete(self % elements(eID) % isInsideBody)
+         !$acc exit data delete(self % elements(eID) % STL)
          !$acc exit data delete(self % elements(eID) % faceIDs)
          !$acc exit data delete(self % elements(eID) % faceSide)
          !$acc exit data delete(self % elements(eID) % storage)
          !$acc exit data delete(self % elements(eID) % geom)
-#ifdef INCNS
-         !$acc exit data delete(self % elements(eID) % storage % Q_grad_iNS) !iNS state to calculate the gradient
+#ifdef FLOW
+         if (allocated(self % elements(eID) % storage % Q_grad)) then
+            !$acc exit data delete(self % elements(eID) % storage % Q_grad) ! Gradient variables to calculate the gradient
+         end if
 #endif
 #ifdef CAHNHILLIARD
          !$acc exit data delete(self % elements(eID) % storage % c)     ! CHE concentration
@@ -4666,16 +5346,15 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % mu_z)  ! CHE chemical potential z-gradient
          !$acc exit data delete(self % elements(eID) % storage % v)     ! CHE flow field velocity
          !$acc exit data delete(self % elements(eID) % storage % G_CH)  ! CHE auxiliary storage
-         !$acc exit data delete(self % elements(eID) % storage % Q_grad_CH) !CH state to calculate the gradient
 #endif
 #ifdef MULTIPHASE
-         !$acc exit data delete(self % elements(eID) % storage % Q_grad_mu) ! Multiphase state to calculate the gradient'
          !$acc exit data delete(self % elements(eID) % storage % invMa2)    ! Storage for the density*artificial compressibility factor
 #endif
 
          !$acc exit data delete(self % elements(eID))
 
       ENDDO
+      !$acc exit data delete(self%no_of_elements)
 
       do iFace = 1, size(self % faces)
          !$acc exit data delete(self % faces(iFace) % Nf)
@@ -4700,7 +5379,11 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % faces(iFace) % storage(1) % unStar)
          !$acc exit data delete(self % faces(iFace) % storage(2) % fStar)
          !$acc exit data delete(self % faces(iFace) % storage(2) % unStar)
+         !$acc exit data delete(self % faces(iFace) % storage(1) % rho)
+         !$acc exit data delete(self % faces(iFace) % storage(2) % rho)
          !$acc exit data delete(self % faces(iFace) % storage)
+         !$acc exit data delete(self % faces(iFace) % geom % x)
+         !$acc exit data delete(self % faces(iFace) % geom % h)
          !$acc exit data delete(self % faces(iFace) % geom % normal)
          !$acc exit data delete(self % faces(iFace) % geom % t1)
          !$acc exit data delete(self % faces(iFace) % geom % t2)
@@ -4745,16 +5428,22 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete (self % zones(zoneID) % assocPeriodZone)
          !$acc exit data delete (self % zones(zoneID) % marker)
          !$acc exit data delete (self % zones(zoneID) % toBeDeleted)     
+         !$acc exit data delete (self % zones(zoneID))
       enddo
 
-      DO i = 0, self % Nx(1) !it should be the maximum nX
+      DO i = lbound(NodalStorage,1), ubound(NodalStorage,1)
+         if (.not. NodalStorage(i) % Constructed) cycle
          !$acc exit data delete (NodalStorage(i) % hatD)
-         !$acc exit data delete (NodalStorage(i) % sharpD)
+         if (allocated(NodalStorage(i) % sharpD)) then
+            !$acc exit data delete (NodalStorage(i) % sharpD)
+         end if
          !$acc exit data delete (NodalStorage(i) % D)
          !$acc exit data delete (NodalStorage(i) % b)
          !$acc exit data delete (NodalStorage(i) % v)
-         !$acc exit data delete (NodalStorage(i))
+         !$acc exit data delete (NodalStorage(i) % w)
+         !$acc exit data delete (NodalStorage(i) % x)
       END DO
+      !$acc exit data delete (NodalStorage)
 
 #ifdef _HAS_MPI_
       !$acc exit data delete (self % faces_mpi)
@@ -4802,6 +5491,31 @@ slavecoord:             DO l = 1, 4
       !$acc wait
 
    end subroutine HexMesh_UpdateHostData
+
+   subroutine HexMesh_UpdateDeviceSolution(self)
+!
+!     -----------------------------------------------------------
+!     Copy the host solution Q to the device, e.g. after it has
+!     been modified on the host by a problem file. No-op in CPU
+!     builds and before the device data has been created.
+!     -----------------------------------------------------------
+!
+      implicit none
+      !-----------------------------------------------------------
+      class(HexMesh)                  :: self
+      !-----------------------------------------------------------
+      integer :: eID
+      !-----------------------------------------------------------
+
+      !$acc wait
+
+      do eID = 1, SIZE(self % elements)
+         !$acc update device(self % elements(eID) % storage % Q) if_present
+      enddo
+
+      !$acc wait
+
+   end subroutine HexMesh_UpdateDeviceSolution
 
    subroutine HexMesh_UpdateFacesHostData(self)
       use Physics
@@ -5522,7 +6236,12 @@ end subroutine HexMesh_pAdapt_MPI
       end do
 !$omp end parallel do
 
+!
+!     The copied request handles belong to "from": the copy must not wait on them
+!
+      call MPIFaces_WaitForSends(to % MPIfaces)
       to % MPIfaces = from % MPIfaces
+      call MPIFaces_ResetRequests(to % MPIfaces)
 
       safedeallocate (to % zones)
       allocate ( to % zones ( size(from % zones) ) )
@@ -5657,106 +6376,179 @@ call elementMPIList % destruct
 
    end subroutine HexMesh_UpdateHOArrays
 
-   subroutine HexMesh_ComputeLocalGradientNS(self, set_mu)
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     -----------------------------------------------------------------------------
+!     Computes the local (element-wise) gradients of the gradient variables using
+!     the DG differentiation matrix. The gradients are stored in U_x, U_y, U_z.
+!
+!        * gradVars = GRADVARS_STATE: the gradients of the first nGradEqn entries
+!          of the state, Q, are computed directly (no conversion, no scratch).
+!        * Otherwise: the state is first transformed into the requested gradient
+!          variables (GradientVariables_Selector), which are stored in the
+!          scratch array Q_grad, and the gradients of Q_grad are computed.
+!     -----------------------------------------------------------------------------
+!
+   subroutine HexMesh_ComputeLocalGradient(self, nEqn, nGradEqn, gradVars)
       implicit none
       !-arguments-----------------------------------------
-      type(HexMesh), intent(inout)    :: self
-      logical, intent(in)             :: set_mu
+      type(HexMesh), intent(inout)   :: self
+      integer,       intent(in)      :: nEqn
+      integer,       intent(in)      :: nGradEqn
+      integer,       intent(in)      :: gradVars
+      !--------------------------------------------------
+
+      if ( gradVars == GRADVARS_STATE ) then
+         call HexMesh_ComputeLocalGradient_State(self, nGradEqn)
+      else
+         call HexMesh_ComputeLocalGradient_GradVars(self, nEqn, nGradEqn, gradVars)
+      end if
+
+   end subroutine HexMesh_ComputeLocalGradient
+
+   subroutine HexMesh_ComputeLocalGradient_State(self, nGradEqn)
+      implicit none
+      !-arguments-----------------------------------------
+      type(HexMesh), intent(inout)   :: self
+      integer,       intent(in)      :: nGradEqn
       !-local-variables-----------------------------------
+      integer :: eID, nStored
+      !--------------------------------------------------
+      if ( size(self % elements) == 0 ) return
+!
+!     Number of variables stored in Q (e.g. the multiphase solver computes
+!     the concentration gradient from the first entry of the flow state)
+!     --------------------------------------------------------------------
+      nStored = size(self % elements(1) % storage % Q, 1)
+
+!$omp do schedule(runtime)
+      !$acc parallel loop gang vector_length(128) present(self) async(1)
+      do eID = 1 , size(self % elements)
+         call HexElement_ComputeLocalGradient(self % elements(eID), nStored, nGradEqn, self % elements(eID) % storage % Q)
+      end do
+      !$acc end parallel loop
+!$omp end do
+
+   end subroutine HexMesh_ComputeLocalGradient_State
+
+   subroutine HexMesh_ComputeLocalGradient_GradVars(self, nEqn, nGradEqn, gradVars)
+      implicit none
+      !-arguments-----------------------------------------
+      type(HexMesh), intent(inout)   :: self
+      integer,       intent(in)      :: nEqn
+      integer,       intent(in)      :: nGradEqn
+      integer,       intent(in)      :: gradVars
+      !-local-variables-----------------------------------
+      integer :: eID, i, j, k
+      !--------------------------------------------------
+#ifdef FLOW
+      if ( nGradEqn /= NGRAD ) then
+         write(STD_OUT,'(A,I0,A)') "Gradient variables are only available for the flow equations (nGradEqn = ", nGradEqn, ")."
+         errorMessage(STD_OUT)
+         error stop
+      end if
+
+!$omp do schedule(runtime)
+      !$acc parallel loop gang vector_length(128) present(self) async(1)
+      do eID = 1 , size(self % elements)
+!
+!        Transform the state into the gradient variables
+!        -----------------------------------------------
+         !$acc loop vector collapse(3)
+         do k = 0, self % elements(eID) % Nxyz(3) ; do j = 0, self % elements(eID) % Nxyz(2) ; do i = 0, self % elements(eID) % Nxyz(1)
+#ifdef MULTIPHASE
+            call GradientVariables_Selector(gradVars, nEqn, NGRAD, self % elements(eID) % storage % Q(:,i,j,k), &
+                                            self % elements(eID) % storage % Q_grad(:,i,j,k), &
+                                            self % elements(eID) % storage % rho(i,j,k), &
+                                            self % elements(eID) % storage % mu(1,i,j,k))
+#else
+            call GradientVariables_Selector(gradVars, nEqn, NGRAD, self % elements(eID) % storage % Q(:,i,j,k), &
+                                            self % elements(eID) % storage % Q_grad(:,i,j,k), 0.0_RP, 0.0_RP)
+#endif
+         end do         ; end do         ; end do
+!
+!        Compute their gradients
+!        -----------------------
+         call HexElement_ComputeLocalGradient(self % elements(eID), NGRAD, NGRAD, self % elements(eID) % storage % Q_grad)
+      end do
+      !$acc end parallel loop
+!$omp end do
+#else
+      write(STD_OUT,'(A)') "Gradient variables other than the state are only available for the flow equations."
+      errorMessage(STD_OUT)
+      error stop
+#endif
+
+   end subroutine HexMesh_ComputeLocalGradient_GradVars
+   subroutine HexMesh_findElementsInsideCube(mesh, cubeCoords, array)
+      use IntegerDataLinkedList
+      implicit none
+      class(HexMesh), intent(in) :: mesh
+      real(rp), intent(in) :: cubeCoords(6) ! [x0, x1, y0, y1, z0, z1]
+      integer, allocatable, intent(out) :: array(:)
+
+      ! Local variables
+      type(IntegerDataLinkedList_t) :: Data
       integer :: eID
 
-      !--------------------------------------------------
-!$omp do schedule(runtime)
-      !$acc parallel loop gang vector_length(128) present(self) async(1)
-         do eID = 1 , size(self % elements)
-            call HexElement_ComputeLocalGradient(self % elements(eID), NCONS, NGRAD, self % elements(eID) % storage % Q)
-         end do
-      !$acc end parallel loop
-!$omp end do nowait
-
-   end subroutine HexMesh_ComputeLocalGradientNS
-
-#ifdef INCNS
-   subroutine HexMesh_ComputeLocalGradientiNS(self)
-      use VariableConversion
-      implicit none
-      !-arguments-----------------------------------------
-      type(HexMesh), intent(inout)   :: self
-      !-local-variables-----------------------------------
-      integer :: eID, i, j, k
-
-      !--------------------------------------------------
-!$omp do schedule(runtime)
-      !$acc parallel loop gang vector_length(128) present(self) async(1)
-      do eID = 1 , size(self % elements)
-
-         !$acc loop vector collapse(3) 
-         do k = 0, self % elements(eID) % Nxyz(3) ; do j = 0, self % elements(eID) % Nxyz(2) ; do i = 0, self % elements(eID) % Nxyz(1)
-            call iNSGradientVariables(NCONS, NGRAD, self % elements(eID) % storage % Q(:,i,j,k), self % elements(eID) % storage % Q_grad_iNS(:,i,j,k))
-         end do         ; end do         ; end do
-
-         call HexElement_ComputeLocalGradient(self % elements(eID), NCONS, NGRAD, self % elements(eID) % storage % Q_grad_iNS)
+      ! Find elements inside cube
+      Data = IntegerDataLinkedList_t(.false.)
+      do eID = 1, mesh % no_of_elements
+         if (intersect(mesh % elements(eID) % surfInfo % corners, cubeCoords)) then
+               call Data % Add(eID)
+         end if
       end do
-   !$acc end parallel loop
-!$omp end do nowait
+      call Data % ExportToArray(array)
+      call Data % destruct
 
-   end subroutine HexMesh_ComputeLocalGradientiNS
-#endif 
+   end subroutine HexMesh_findElementsInsideCube
 
-#ifdef CAHNHILLIARD
-   subroutine HexMesh_ComputeLocalGradientCH(self, set_mu)
+   logical function intersect(corners, cube)
+      ! Returns true if the corners of the element are inside the cube.
+      ! Curved elements are considered straight-sided.
+      ! We define that the element intersects the cube if:
+      ! any x-coordinate of the corners belongs to [x0, x1] AND
+      ! any y-coordinate of the corners belongs to [y0, y1] AND
+      ! any z-coordinate of the corners belongs to [z0, z1]
+      use ElementConnectivityDefinitions, only: NODES_PER_ELEMENT
       implicit none
-      !-arguments-----------------------------------------
-      type(HexMesh), intent(inout)   :: self
-      logical, intent(in)            :: set_mu
-      !-local-variables-----------------------------------
-      integer :: eID, i, j, k
+      real(kind=RP), intent(in)   :: corners(NDIM,NODES_PER_ELEMENT)
+      real(kind=RP), intent(in)   :: cube(6) ! [x0, x1, y0, y1, z0, z1]
 
-      !--------------------------------------------------
-!$omp do schedule(runtime)
-      !$acc parallel loop gang vector_length(128) present(self) copyin(set_mu) async(1)
-      do eID = 1 , size(self % elements)
+      ! Local variables
+      logical :: isInside
+      integer :: i
 
-         !$acc loop vector collapse(3) 
-         do k = 0, self % elements(eID) % Nxyz(3) ; do j = 0, self % elements(eID) % Nxyz(2) ; do i = 0, self % elements(eID) % Nxyz(1)
-            call chGradientVariables(NCOMP, NCOMP, self % elements(eID) % storage % Q(1:IMC,i,j,k), self % elements(eID) % storage % Q_grad_CH(1:IMC,i,j,k))
-            !if ( set_mu ) self % elements(eID) % storage % Q_grad_CH(IGMU,i,j,k) = self % elements(eID) % storage % mu(1,i,j,k)
-         end do         ; end do         ; end do
-
-         call HexElement_ComputeLocalGradient(self % elements(eID), NCOMP, NCOMP, self % elements(eID) % storage % Q_grad_CH)
+      isInside = .false.
+      do i = 1, NODES_PER_ELEMENT
+         if ((cube(1) <= corners(1,i)) .and. (corners(1,i) <= cube(2))) isInside = .true.
       end do
-   !$acc end parallel loop
-!$omp end do nowait
+      if (.not. isInside) then
+         intersect = .false.
+         return
+      end if
 
-   end subroutine HexMesh_ComputeLocalGradientCH
-
-   subroutine HexMesh_ComputeLocalGradientMU(self, set_mu)
-      use VariableConversion
-      implicit none
-      !-arguments-----------------------------------------
-      type(HexMesh), intent(inout)   :: self
-      logical, intent(in)            :: set_mu
-      !-local-variables-----------------------------------
-      integer :: eID, i, j, k
-
-      !--------------------------------------------------
-!$omp do schedule(runtime)
-      !$acc parallel loop gang vector_length(128) present(self) copyin(set_mu) async(1)
-      do eID = 1 , size(self % elements)
-
-         !$acc loop vector collapse(3) 
-         do k = 0, self % elements(eID) % Nxyz(3) ; do j = 0, self % elements(eID) % Nxyz(2) ; do i = 0, self % elements(eID) % Nxyz(1)
-            call mGradientVariables(NCONS, NGRAD, self % elements(eID) % storage % Q(:,i,j,k), self % elements(eID) % storage % Q_grad_mu(:,i,j,k), self % elements(eID) % storage % rho(i,j,k))
-            !if ( set_mu == .true.) then ! This is not working - weird - above it works
-                  self % elements(eID) % storage % Q_grad_mu(IGMU,i,j,k) = self % elements(eID) % storage % mu(1,i,j,k)
-            !end if
-         end do         ; end do         ; end do
-
-         call HexElement_ComputeLocalGradient(self % elements(eID), NCONS, NGRAD, self % elements(eID) % storage % Q_grad_mu)
+      isInside = .false.
+      do i = 1, NODES_PER_ELEMENT
+         if ((cube(3) <= corners(2,i)) .and. (corners(2,i) <= cube(4))) isInside = .true.
       end do
-   !$acc end parallel loop
-!$omp end do nowait
-   end subroutine HexMesh_ComputeLocalGradientMU
-#endif
+      if (.not. isInside) then
+         intersect = .false.
+         return
+      end if
+
+      isInside = .false.
+      do i = 1, NODES_PER_ELEMENT
+         if ((cube(5) <= corners(3,i)) .and. (corners(3,i) <= cube(6))) isInside = .true.
+      end do
+      if (.not. isInside) then
+         intersect = .false.
+         return
+      end if
+      ! At this point, isInside is true.
+      intersect = .true.
+
+   end function intersect
 
 END MODULE HexMeshClass
