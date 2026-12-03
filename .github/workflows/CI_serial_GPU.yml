@@ -43,8 +43,6 @@ jobs:
 
       - name: Install Gmsh
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libglu1-mesa libgl1 libxcursor1 libxft2 libxinerama1 libfontconfig1
           python3 -m venv "$RUNNER_TEMP/gmsh-venv"
           "$RUNNER_TEMP/gmsh-venv/bin/pip" install -q gmsh
           echo "HORSES3D_MESHES_DIR=$GITHUB_WORKSPACE/horses3d-meshes" >> $GITHUB_ENV
