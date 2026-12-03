@@ -842,14 +842,25 @@ jobs:
 # 13) CYLINDER IP+BDF2
 # -------------------
 
-      #Deactivated because a mismatch in the accuracy
-      #- name: Build NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
-      #  run: make MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #
-      #- name: Run NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
-      #  run: mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2.control
+      - name: Build NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (unpreconditioned GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NoPrec.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (nested GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
+        if: '!cancelled()'
+
+      # Block-Jacobi preconditioning (CylinderIP_BDF2.control) is deactivated until the analytical Jacobian is fixed
 
 #
 # 14) CYLINDER DIFFERENT ORDERS
