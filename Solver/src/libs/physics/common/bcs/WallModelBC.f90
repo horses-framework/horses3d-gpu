@@ -78,6 +78,16 @@ module WallModelBCClass
          ConstructWallModelBC % NoSlipWallBC_t = NoSlipWallBC_t(bname)
          ConstructWallModelBC % BCType = "wallmodel"
 
+#if !defined(NAVIERSTOKES)
+!
+!        The wall model only exists for the compressible Navier-Stokes (and SA) solvers
+!        ------------------------------------------------------------------------------
+         write(STD_OUT,'(A,A,A)') 'Boundary "', trim(bname), '": the WallModel boundary condition is only available '// &
+                                  'for the compressible Navier-Stokes (NS, NSSA) solvers'
+         errorMessage(STD_OUT)
+         error stop
+#endif
+
 #if defined(NAVIERSTOKES)
          if ( .not. ConstructWallModelBC % isAdiabatic ) then
             write(STD_OUT,'(A,A,A)') 'Boundary "', trim(bname), '": the WallModel boundary condition only supports adiabatic walls'
