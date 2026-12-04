@@ -83,6 +83,10 @@ MODULE foamResultVTKStorageConverter
 !
 !       Open file
 !       ---------
+		i = len_trim(VTKfile)
+		if (i.ge.4) then
+			if ((VTKfile(i-3:i).eq.".vtm").or.(VTKfile(i-3:i).eq.".vtu")) call vtkFormatError("XML file ("//VTKfile(i-3:i)//")")
+		end if
 		fid = putVTKFileInReadDataMode(VTKfile)
 
 !
@@ -91,6 +95,7 @@ MODULE foamResultVTKStorageConverter
 		j=0
 		 DO WHILE (j.eq.0)
 			READ(fid,'(A132)',IOSTAT = ist) inputLine
+			if (ist.ne.0) call vtkFormatError("keyword POINTS not found")
 			IF (TRIM(ADJUSTL(inputLine(1:6)))=="POINTS") THEN
 				cStart = INDEX(inputLine,'S')
 				cEnd   = INDEX(inputLine, 'f', .true. )
@@ -113,6 +118,7 @@ MODULE foamResultVTKStorageConverter
 		 j=0
 		 DO WHILE (j.eq.0)
 			READ(fid,'(A132)',IOSTAT = ist) inputLine
+			if (ist.ne.0) call vtkFormatError("keyword POINT_DATA not found")
 			cEnd   = INDEX(inputLine,' ', .false. )
 			inputLine=inputLine(1:cEnd-1)
 			IF ((TRIM(ADJUSTL(inputLine))=="POINT_DATA")) THEN
@@ -184,6 +190,20 @@ MODULE foamResultVTKStorageConverter
 !
 !////////////////////////////////////////////////////////////////////////
 !
+!     --------------------------------------------
+!     Abort with a message about the VTK format
+!     --------------------------------------------
+      SUBROUTINE vtkFormatError(what)
+		IMPLICIT NONE
+		CHARACTER(len=*), INTENT(in) :: what
+		write(STD_OUT,'(10X,A,A)') "ERROR - Cannot read the VTK file: ", what
+		write(STD_OUT,'(10X,A)')   "        It must be a legacy ASCII .vtk file with POINTS and POINT_DATA (rho, p, U)."
+		write(STD_OUT,'(10X,A)')   "        OpenFOAM: foamToVTK -ascii (XML .vtm/.vtu files are not supported)."
+		CALL EXIT(1)
+      END SUBROUTINE vtkFormatError
+!
+!////////////////////////////////////////////////////////////////////////
+!
 !     ------------------------------------------------------
 !     This routine open VTK file and put it in the read mode
 !     ------------------------------------------------------
@@ -221,6 +241,10 @@ MODULE foamResultVTKStorageConverter
 		 jj=1
 		DO WHILE (j.le. nPoints)
 		READ(fid,'(A132)',IOSTAT = ist) inputLine
+		if (ist.ne.0) then
+			if (ii.lt.nPoints) call vtkFormatError("unexpected end of file while reading the data")
+			exit
+		end if
 		nData=10
 		if (j.eq.1) nData=11
 		DO k=1, nData
@@ -265,6 +289,10 @@ MODULE foamResultVTKStorageConverter
 		 jj=1
 		 DO WHILE (j.le.nPoints*nsize)
 			READ(fid,'(A132)',IOSTAT = ist) inputLine
+			if (ist.ne.0) then
+				if (.not.((ii.eq.nsize).and.(jj.eq.nPoints))) call vtkFormatError("unexpected end of file while reading the data")
+				exit
+			end if
 			nData=10
 			if (j.eq.1) nData=11
 			DO k=1, nData

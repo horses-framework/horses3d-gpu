@@ -91,6 +91,8 @@ MODULE foamMeshStorageConverter
 			REAL(KIND=RP)   :: tol
             INTEGER , ALLOCATABLE, DIMENSION(:,:,:)    :: CellPoints
             INTEGER , ALLOCATABLE, DIMENSION(:,:)      :: boundarySet
+            INTEGER , ALLOCATABLE, DIMENSION(:)        :: nBoundariesOfElement, lastBoundary
+            INTEGER         :: elemID
             INTEGER , ALLOCATABLE, DIMENSION(:)        :: boundaryFace, multiplePoints, multiplePointsEdge
 
 			write(STD_OUT,'(15X,A,A)') ""
@@ -115,6 +117,19 @@ MODULE foamMeshStorageConverter
 !        Calculate the number of FE Faces on each Boundary -- Tested and Reliable
 !        ------------------------------------------------------------------
            ASSOCIATE ( e => mesh % boundaries)
+           ! Number of different boundaries each element belongs to (one pass, O(number of boundary faces))
+           ALLOCATE(nBoundariesOfElement(mesh % no_of_elements), lastBoundary(mesh % no_of_elements))
+           nBoundariesOfElement = 0
+           lastBoundary = 0
+           DO k=1, size(e)
+           	DO l=1, e(k) % no_of_faces
+           		elemID = e(k) % elements(l)
+           		IF (lastBoundary(elemID) .ne. k) THEN
+           			lastBoundary(elemID) = k
+           			nBoundariesOfElement(elemID) = nBoundariesOfElement(elemID) + 1
+           		END IF
+           	END DO
+           END DO
            ALLOCATE( self % boundaries(size(e)))
            DO i=1, size(e)
                 nFacesBoundary=0
@@ -127,19 +142,8 @@ MODULE foamMeshStorageConverter
                         CASE(4,6)
                             nFacesBoundary = nFacesBoundary + N(2)*N(3)
                     END SELECT
-					nElementCopy = 0
-					DO k=1, size(e)
-						IF (k .eq. i ) CYCLE ! ONLY LOOK AT DIFFERENT ZONE
-						DO l=1, e(k) % no_of_faces 
-							IF (e(i) % elements(j) .eq. e(k) % elements (l)) then
-								nElementCopy = nElementCopy+1
-								EXIT
-							END IF 
-						END DO 
-						IF (nElementCopy .eq. 3) THEN
-							EXIT
-						END IF
-					END DO
+					! Number of OTHER boundaries containing this element (at most 3 are distinguished)
+					nElementCopy = min(3, nBoundariesOfElement(e(i) % elements(j)) - 1)
 					e(i) % edgeDomain (j)   = .false.
 					e(i) % cornerDomain (j) = .false.
 					IF(nElementCopy.ge.2) e(i) % edgeDomain (j)   = .true.
@@ -148,6 +152,7 @@ MODULE foamMeshStorageConverter
                  nFacesBoundaries=nFacesBoundaries+nFacesBoundary
                  ALLOCATE(self % boundaries(i) % faceBoundaries (nFacesBoundary))
             END DO
+            DEALLOCATE(nBoundariesOfElement, lastBoundary)
             END ASSOCIATE
             self % nFacesBoundaries = nFacesBoundaries
             self % boundaries(:) % nFace = 0
