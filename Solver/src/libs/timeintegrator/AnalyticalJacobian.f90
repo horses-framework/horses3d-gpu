@@ -64,6 +64,21 @@ module AnalyticalJacobian
    
 #if defined(NAVIERSTOKES)
    real(kind=RP) :: Identity(NCONS,NCONS) ! identity matrix. TODO: Define only once in the constructor (When this is a class!!)
+!
+!  Jacobians of the boundary conditions on each boundary face (computed numerically with the
+!  zone-level FlowState/FlowNeumann routines, see ComputeBoundaryConditionJacobians)
+!  ------------------------------------------------------------------------------------------
+   type BCJacobian_t
+      real(kind=RP), allocatable :: dQext_dQ  (:,:,:,:)    ! dQ⁻/dQ⁺           (NCONS,NCONS,0:Nf(1),0:Nf(2))
+      real(kind=RP), allocatable :: dFv_dQ    (:,:,:,:)    ! -dFv*/dQ⁺         (NCONS,NCONS,0:Nf(1),0:Nf(2))
+      real(kind=RP), allocatable :: dFv_dGradQ(:,:,:,:,:)  !  dFv*/d∇Q⁺        (NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2))
+!     Work arrays (base states, NCONS,0:Nf(1),0:Nf(2))
+      real(kind=RP), allocatable :: Qin(:,:,:)             ! Interior state
+      real(kind=RP), allocatable :: Qex(:,:,:)             ! External state
+      real(kind=RP), allocatable :: FStar2(:,:,:)          ! storage(2) % FStar on entry
+      real(kind=RP), allocatable :: Fv(:,:,:)              ! Boundary viscous flux
+   end type BCJacobian_t
+   type(BCJacobian_t), allocatable :: BCJacobians(:)      ! One per face (only allocated on boundary faces)
 #endif
 contains
 !
@@ -148,7 +163,7 @@ contains
       integer :: nnz
       integer :: nelem, ierr
       logical :: BlockDiagonal
-      integer :: eID, i
+      integer :: eID, i, zoneID
       !--------------------------------------------
       
       
@@ -220,6 +235,18 @@ contains
       call HexMesh_UpdateMPIFacesSolution(sem % mesh, NCONS)
 !$omp end single
 #endif
+!
+!     -----------------------------------------------------------------------
+!     External states of the boundary faces (needed by the gradients and the
+!     boundary flux Jacobians), as in the time derivative
+!     -----------------------------------------------------------------------
+!
+!$omp single
+      do zoneID = 1, size(sem % mesh % zones)
+         call BCs(zoneID) % bc % FlowState(sem % mesh, sem % mesh % zones(zoneID))
+      end do
+      !$acc wait
+!$omp end single
 !
 !     ******************************************************************
 !     If the physics has an elliptic component, compute the DG gradients
@@ -423,6 +450,13 @@ contains
       integer :: fID, ierr
       !--------------------------------------------
 !
+!     Jacobians of the boundary conditions
+!     ------------------------------------
+!
+!$omp single
+      call ComputeBoundaryConditionJacobians(mesh)
+!$omp end single
+!
 !     Compute the non-shared faces
 !     ----------------------------
 !
@@ -502,12 +536,7 @@ contains
 !        Get external state
 !        ------------------
          
-         f % storage(RIGHT) % Q(:,i,j) = f % storage(LEFT) % Q(:,i,j)
-         ! CALL BCs(f % zone) % bc % StateForEqn( NCONS, &
-         !                              f % geom % x(:,i,j), &
-         !                              time, &
-         !                              f % geom % normal(:,i,j), &
-         !                              f % storage(RIGHT) % Q(:,i,j))
+!        f % storage(RIGHT) % Q holds the external state (set with BCs(zone) % bc % FlowState)
 !
 !        Get numerical flux jacobian on the face point (i,j)
 !        ---------------------------------------------------
@@ -531,13 +560,7 @@ contains
          
 !        Correct dFstar/dQL with the Jacobian of the boundary condition
 !        --------------------------------------------------------------
-         call ExternalStateJacobian( f % geom % x(:,i,j), &
-                                     time, &
-                                     f % geom % normal(:,i,j), &
-                                     f % storage(1) % Q(:,i,j),&
-                                     f % storage(2) % Q(:,i,j),&
-                                     f % zone, &
-                                     BCjac(:,:,i,j) )
+         BCjac(:,:,i,j) = BCJacobians(f % ID) % dQext_dQ(:,:,i,j)
          
          f % storage(LEFT ) % dFStar_dqF (:,:,i,j) = f % storage(LEFT ) % dFStar_dqF (:,:,i,j) &
                                             + matmul(f % storage(RIGHT) % dFStar_dqF (:,:,i,j),BCjac(:,:,i,j))
@@ -554,20 +577,8 @@ contains
       
          do j = 0, f % Nf(2) ; do i = 0, f % Nf(1) 
             
-            call ViscousExternalStateJacobian(f, &
-                                              f % geom % x(:,i,j), &
-                                              time, &
-                                              f % geom % normal(:,i,j), &
-                                              f % geom % dWall(i,j),&
-                                              f % geom % t1(:,i,j), &
-                                              f % geom % t2(:,i,j), &
-                                              f % storage(1) % Q(:,i,j),&
-                                              f % storage(1) % U_x(:,i,j),&
-                                              f % storage(1) % U_y(:,i,j),&
-                                              f % storage(1) % U_z(:,i,j),&
-                                              f % zone, &
-                                              dF_dQ, &
-                                              dF_dgradQ )
+            dF_dQ     = BCJacobians(f % ID) % dFv_dQ    (:,:,i,j)
+            dF_dgradQ = BCJacobians(f % ID) % dFv_dGradQ(:,:,:,i,j)
                                         
             f % storage(LEFT ) % dFStar_dqF (:,:,i,j)     = f % storage(LEFT ) % dFStar_dqF (:,:,i,j)  + dF_dQ     * f % geom % jacobian(i,j)
             
@@ -637,216 +648,238 @@ contains
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !  -----------------------------------------------------------------------------------------------
-!  This routine obtains the Jacobian of the boundary condition numerically.
-!  This can be optimized introducing the analytical Jacobian of every single implemented BC...
+!  ComputeBoundaryConditionJacobians:
+!     Obtains numerically, for every boundary face point,
+!     -> dQext_dQ  : the Jacobian of the external state, dQ⁻/dQ⁺ (BCs(zone) % bc % FlowState)
+!     -> dFv_dQ    : minus the Jacobian of the boundary viscous flux with respect to Q⁺
+!     -> dFv_dGradQ: the Jacobian of the boundary viscous flux with respect to ∇Q⁺
+!     where the boundary viscous flux is the interior viscous flux modified by
+!     BCs(zone) % bc % FlowNeumann.
+!     The BCs act on whole zones and are local to each face point, so each component of Q⁺ (or ∇Q⁺)
+!     is perturbed at all the points of a zone at once.
 !  -----------------------------------------------------------------------------------------------
-   subroutine ExternalStateJacobian(x,time,nHat,Qin,Qex,zone,BCjac)
+   subroutine ComputeBoundaryConditionJacobians(mesh)
       implicit none
       !--------------------------------------------
-      real(kind=RP), intent(in)       :: x(3)
-      real(kind=RP), intent(in)       :: time
-      real(kind=RP), intent(in)       :: nHat(3)
-      real(kind=RP), intent(in)       :: Qin(NCONS)
-      real(kind=RP), intent(in)       :: Qex(NCONS)
-      integer,       intent(in)       :: zone
-      real(kind=RP), intent(out)      :: BCjac(NCONS,NCONS)
+      type(HexMesh), intent(inout) :: mesh
       !--------------------------------------------
-      real(kind=RP) :: newQext (NCONS)
-      real(kind=RP) :: q(NCONS), buffer
-      real(kind=RP),parameter :: eps = 1.e-8_RP
-      integer :: i
+      real(kind=RP), parameter :: eps = 1.e-8_RP
+      integer :: zoneID, zonefID, fID, k, dir, Nf(2)
       !--------------------------------------------
-      
-      q = Qin
-      
-      do i = 1, NCONS
-         buffer = q(i)
-         q(i) = q(i) + eps
-         newQext = q
-         !CALL BCs(zone) % bc % StateForEqn( NCONS, x, time, nHat, newQext)
-         
-         BCjac(:,i) = (newQext-Qex)/eps
-         
-         q(i) = buffer
+
+      if ( allocated(BCJacobians) ) then
+         if ( size(BCJacobians) /= size(mesh % faces) ) deallocate(BCJacobians)
+      end if
+      if ( .not. allocated(BCJacobians) ) allocate( BCJacobians(size(mesh % faces)) )
+
+      do zoneID = 1, size(mesh % zones)
+         associate( zone => mesh % zones(zoneID) )
+
+         if ( zone % no_of_faces == 0 ) cycle
+         if ( .not. any(mesh % faces(zone % faces) % faceType == HMESH_BOUNDARY) ) cycle
+
+!
+!        Storage (only allocated the first time, or if the polynomial order changes) and base states
+!        --------------------------------------------------------------------------------------------
+         do zonefID = 1, zone % no_of_faces
+            fID = zone % faces(zonefID)
+            Nf  = mesh % faces(fID) % Nf
+            call AllocateBCJacobian(BCJacobians(fID), Nf)
+            BCJacobians(fID) % Qin    = mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2))
+            BCJacobians(fID) % FStar2 = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
+         end do
+
+         call ZoneExternalState(mesh, zoneID)
+
+         do zonefID = 1, zone % no_of_faces
+            fID = zone % faces(zonefID)
+            Nf  = mesh % faces(fID) % Nf
+            BCJacobians(fID) % Qex = mesh % faces(fID) % storage(2) % Q(:,0:Nf(1),0:Nf(2))
+         end do
+!
+!        Jacobian of the external state: dQ⁻/dQ⁺
+!        ---------------------------------------
+         do k = 1, NCONS
+            do zonefID = 1, zone % no_of_faces
+               fID = zone % faces(zonefID)
+               Nf  = mesh % faces(fID) % Nf
+               mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:) + eps
+            end do
+
+            call ZoneExternalState(mesh, zoneID)
+
+            do zonefID = 1, zone % no_of_faces
+               fID = zone % faces(zonefID)
+               Nf  = mesh % faces(fID) % Nf
+               BCJacobians(fID) % dQext_dQ(:,k,:,:) = ( mesh % faces(fID) % storage(2) % Q(:,0:Nf(1),0:Nf(2)) &
+                                                       - BCJacobians(fID) % Qex ) / eps
+               mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:)
+            end do
+         end do
+!
+!        Jacobians of the boundary viscous flux: dFv*/dQ⁺ and dFv*/d∇Q⁺
+!        --------------------------------------------------------------
+         if (flowIsNavierStokes) then
+            call ZoneViscousFlux(mesh, zoneID, 0, 0, eps)
+            do zonefID = 1, zone % no_of_faces
+               fID = zone % faces(zonefID)
+               Nf  = mesh % faces(fID) % Nf
+               BCJacobians(fID) % Fv = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
+            end do
+
+            do k = 1, NCONS
+               do zonefID = 1, zone % no_of_faces
+                  fID = zone % faces(zonefID)
+                  Nf  = mesh % faces(fID) % Nf
+                  mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:) + eps
+               end do
+
+               call ZoneViscousFlux(mesh, zoneID, 0, 0, eps)
+
+               do zonefID = 1, zone % no_of_faces
+                  fID = zone % faces(zonefID)
+                  Nf  = mesh % faces(fID) % Nf
+                  BCJacobians(fID) % dFv_dQ(:,k,:,:) = - ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
+                  mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:)
+               end do
+            end do
+
+            do dir = 1, NDIM ; do k = 1, NCONS
+               call ZoneViscousFlux(mesh, zoneID, k, dir, eps)
+
+               do zonefID = 1, zone % no_of_faces
+                  fID = zone % faces(zonefID)
+                  Nf  = mesh % faces(fID) % Nf
+                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
+               end do
+            end do           ; end do
+         end if
+!
+!        Restore the states
+!        ------------------
+         do zonefID = 1, zone % no_of_faces
+            fID = zone % faces(zonefID)
+            Nf  = mesh % faces(fID) % Nf
+            mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin
+            mesh % faces(fID) % storage(2) % Q    (:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qex
+            mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % FStar2
+            !$acc update device(mesh % faces(fID) % storage(1) % Q)
+            !$acc update device(mesh % faces(fID) % storage(2) % Q)
+            !$acc update device(mesh % faces(fID) % storage(2) % FStar)
+         end do
+
+         end associate
       end do
-      
-   end subroutine ExternalStateJacobian
-!~!
-!~!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-!~!
-!~!  -----------------------------------------------------------------------------------------------
-!~!  This routine obtains the Jacobian of the Neumann boundary condition numerically.
-!~!  This can be optimized introducing the analytical Jacobian of every single implemented BC...
-!~!  -----------------------------------------------------------------------------------------------
-!~   subroutine ExternalGradientJacobian(x,time,nHat,Qin,Qex,zone,BCjac)
-!~      implicit none
-!~      !--------------------------------------------
-!~      real(kind=RP), intent(in)       :: x(3)
-!~      real(kind=RP), intent(in)       :: time
-!~      real(kind=RP), intent(in)       :: nHat(3)
-!~      real(kind=RP), intent(in)       :: Qin(NCONS)
-!~      real(kind=RP), intent(in)       :: Qex(NCONS)
-!~      integer,       intent(in)       :: zone
-!~      real(kind=RP), intent(out)      :: BCjac(NCONS,NCONS)
-!~      !--------------------------------------------
-!~      real(kind=RP) :: newQext (NCONS)
-!~      real(kind=RP) :: q(NCONS), buffer
-!~      real(kind=RP),parameter :: eps = 1.e-8_RP
-!~      integer :: i
-!~      !--------------------------------------------
-      
-!~      q = Qin
-!~      !! THIS IS NOT FINISHED YET!
-      
-!~      do dir=1, NDIM
-!~         do i = 1, NCONS
-            
-!~            gradQR(:,1) = Q_xL
-!~            gradQR(:,2) = Q_yL
-!~            gradQR(:,3) = Q_zL
-            
-!~            gradQR(i,dir) = gradQR(i,dir) + eps
-            
-!~            CALL BCs(f % zone) % bc % FlowNeumann(&
-!~                                              x, &
-!~                                              time, &
-!~                                              nHat, &
-!~                                              qr, &
-!~                                              gradQR(:,1), &
-!~                                              gradQR(:,2), &
-!~                                              gradQR(:,3) )
-            
-            
-            
-            
-!~            call ViscousDiscretization % RiemannSolver ( NCONS, &
-!~                                                         NCONS, &
-!~                                                         f, &
-!~                                                         q , qr , &
-!~                                                         Q_xL , Q_yL , Q_zL , &
-!~                                                         gradQR(:,1) , gradQR(:,2) , gradQR(:,3) , &
-!~                                                         mu, beta, kappa, &
-!~                                                         nHat , dWall, newFlux )
-            
-!~            dF_dgradQ(:,i,dir) = (newFlux-flux)/eps
-            
-!~         end do
-!~      end do
-      
-!~   end subroutine ExternalGradientJacobian
+
+   end subroutine ComputeBoundaryConditionJacobians
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+   subroutine AllocateBCJacobian(self, Nf)
+      implicit none
+      type(BCJacobian_t), intent(inout) :: self
+      integer           , intent(in)    :: Nf(2)
+
+      if ( allocated(self % dQext_dQ) ) then
+         if ( (ubound(self % dQext_dQ, dim=3) == Nf(1)) .and. (ubound(self % dQext_dQ, dim=4) == Nf(2)) ) return
+         deallocate(self % dQext_dQ, self % dFv_dQ, self % dFv_dGradQ, self % Qin, self % Qex, self % FStar2, self % Fv)
+      end if
+
+      allocate( self % dQext_dQ  (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
+      allocate( self % dFv_dQ    (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
+      allocate( self % dFv_dGradQ(NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2)) )
+      allocate( self % Qin       (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % Qex       (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % FStar2    (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % Fv        (NCONS,           0:Nf(1),0:Nf(2)) )
+      self % dQext_dQ   = 0.0_RP
+      self % dFv_dQ     = 0.0_RP
+      self % dFv_dGradQ = 0.0_RP
+
+   end subroutine AllocateBCJacobian
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !  -----------------------------------------------------------------------------------------------
-!  This routine obtains the Jacobian of the boundary viscous flux numerically.
+!  ZoneExternalState:
+!     Sets storage(2) % Q = Q⁻(storage(1) % Q) on the faces of a zone with BCs(zoneID) % bc % FlowState.
+!     The face data used in the analytical Jacobian live on the host, so they are copied to/from
+!     the device around the (OpenACC) BC routine.
 !  -----------------------------------------------------------------------------------------------
-   subroutine ViscousExternalStateJacobian(f, x,time,nHat, dWall, t1, t2,QL, Q_xL, Q_yL, Q_zL ,zone,dF_dQ,dF_dgradQ)
+   subroutine ZoneExternalState(mesh, zoneID)
       implicit none
+      type(HexMesh), intent(inout) :: mesh
+      integer      , intent(in)    :: zoneID
+      integer :: zonefID, fID
+
+      do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+         fID = mesh % zones(zoneID) % faces(zonefID)
+         !$acc update device(mesh % faces(fID) % storage(1) % Q)
+      end do
+
+      call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
+      !$acc wait
+
+      do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+         fID = mesh % zones(zoneID) % faces(zonefID)
+         !$acc update self(mesh % faces(fID) % storage(2) % Q)
+      end do
+
+   end subroutine ZoneExternalState
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ZoneViscousFlux:
+!     Computes the boundary viscous flux on the faces of a zone, Fv(Q⁺,∇Q⁺)·n modified by
+!     BCs(zoneID) % bc % FlowNeumann, and stores it in storage(2) % FStar (as in the time
+!     derivative). If kGrad > 0, the component (kGrad,dirGrad) of ∇Q⁺ is perturbed by eps.
+!     As in horses3d, the viscous flux is evaluated with ViscousFlux_STATE and constant viscosity.
+!  -----------------------------------------------------------------------------------------------
+   subroutine ZoneViscousFlux(mesh, zoneID, kGrad, dirGrad, eps)
+      implicit none
+      type(HexMesh), intent(inout) :: mesh
+      integer      , intent(in)    :: zoneID
+      integer      , intent(in)    :: kGrad, dirGrad
+      real(kind=RP), intent(in)    :: eps
       !--------------------------------------------
-      type(Face)   , intent(in)       :: f
-      real(kind=RP), intent(in)       :: x(3)
-      real(kind=RP), intent(in)       :: time
-      real(kind=RP), intent(in)       :: nHat(3)
-      real(kind=RP), intent(in)       :: dWall
-      real(kind=RP), intent(in)       :: t1(3)
-      real(kind=RP), intent(in)       :: t2(3)
-      real(kind=RP), intent(in)       :: QL(NCONS)
-      real(kind=RP), intent(in)       :: Q_xL(NCONS)
-      real(kind=RP), intent(in)       :: Q_yL(NCONS)
-      real(kind=RP), intent(in)       :: Q_zL(NCONS)
-      integer,       intent(in)       :: zone
-      real(kind=RP), intent(out)      :: dF_dQ(NCONS,NCONS)
-      real(kind=RP), intent(out)      :: dF_dgradQ(NCONS,NCONS,NDIM)
-      !--------------------------------------------
-      real(kind=RP) :: newFlux (NCONS), flux(NCONS), fv_3d(NCONS,NDIM)
-      real(kind=RP) :: q(NCONS), buffer, qr(NCONS)
+      integer       :: zonefID, fID, i, j
       real(kind=RP) :: mu, beta, kappa
-      real(kind=RP) :: gradQL(NCONS,NDIM)
-      real(kind=RP),parameter :: eps = 1.e-8_RP
-      integer :: i, dir
+      real(kind=RP) :: gradQ(NCONS,NDIM), fv_3d(NCONS,NDIM)
       !--------------------------------------------
-      
-      dF_dQ     = 0._RP
-      dF_dgradQ = 0._RP
-      
-      mu    = dimensionless % mu !+ f % storage(1) % mu_art(1,i,j)
-      beta  = 0._RP !f % storage(1) % mu_art(2,i,j)
-      kappa = dimensionless % kappa !+ f % storage(1) % mu_art(3,i,j)
-      
-      q = QL
-!
-!     Get base flux
-!     -------------
-      gradQL(:,1) = Q_xL
-      gradQL(:,2) = Q_yL
-      gradQL(:,3) = Q_zL
-      
-!
-!     Compute the viscous flux
-!     ------------------------
-      call ViscousFlux_STATE(NCONS,NCONS,q,Q_xL,Q_yL,Q_zL,mu,beta,kappa,fv_3d)
-      flux = fv_3d(:,IX)*nHat(IX) + fv_3d(:,IY)*nHat(IY) + fv_3d(:,IZ)*nHat(IZ)
-!      CALL BCs(f % zone) % bc % FlowNeumann( & 
-!                                    x,       & 
-!                                    time,    & 
-!                                    nHat,    & 
-!                                    q,       & 
-!                                    Q_xL,    & 
-!                                    Q_yL,    & 
-!                                    Q_zL,    & 
-!                                    flux )
-      
-!
-!     Get contribution to dF_dq
-!     -------------------------
-      do i = 1, NCONS
-         buffer = q(i)
-         q(i) = q(i) + eps
-         
-         call ViscousFlux_STATE(NCONS,NCONS,q,Q_xL,Q_yL,Q_zL,mu,beta,kappa,fv_3d)
-         newflux = fv_3d(:,IX)*nHat(IX) + fv_3d(:,IY)*nHat(IY) + fv_3d(:,IZ)*nHat(IZ)
-!         CALL BCs(f % zone) % bc % FlowNeumann( & 
-!                                       x,       & 
-!                                       time,    & 
-!                                       nHat,    & 
-!                                       q,       & 
-!                                       Q_xL,    & 
-!                                       Q_yL,    & 
-!                                       Q_zL,    & 
-!                                       newflux )
-         
-         dF_dQ(:,i) =  dF_dQ(:,i) - (newFlux-flux)/eps
-         
-         q(i) = buffer
-      end do
-         
-!
-!     Get contribution to dF_dgradQ
-!     -----------------------------
-      do dir=1, NDIM
-         do i = 1, NCONS
-            buffer = gradQL(i,dir)
-            gradQL(i,dir) = gradQL(i,dir) + eps
 
-            call ViscousFlux_STATE(NCONS,NCONS,q,gradQL(:,1),gradQL(:,2),gradQL(:,3),mu,beta,kappa,fv_3d)
-            newflux = fv_3d(:,IX)*nHat(IX) + fv_3d(:,IY)*nHat(IY) + fv_3d(:,IZ)*nHat(IZ)
-   !         CALL BCs(f % zone) % bc % FlowNeumann( & 
-   !                                    x,       & 
-   !                                    time,    & 
-   !                                    nHat,    & 
-   !                                    q,       & 
-   !                                    gradQL(:,1), & 
-   !                                    gradQL(:,2), & 
-   !                                    gradQL(:,3), & 
-   !                                    newflux )
+      mu    = dimensionless % mu
+      beta  = 0._RP
+      kappa = dimensionless % kappa
 
-            dF_dgradQ(:,i,dir) = (newFlux-flux)/eps 
-            gradQL(i,dir) = buffer
-            
-         end do
+      do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+         fID = mesh % zones(zoneID) % faces(zonefID)
+         associate( f => mesh % faces(fID) )
+         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+            gradQ(:,IX) = f % storage(1) % U_x(:,i,j)
+            gradQ(:,IY) = f % storage(1) % U_y(:,i,j)
+            gradQ(:,IZ) = f % storage(1) % U_z(:,i,j)
+            if (kGrad > 0) gradQ(kGrad,dirGrad) = gradQ(kGrad,dirGrad) + eps
+
+            call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
+            f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
+                                          + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
+                                          + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+         end do              ; end do
+         end associate
+         !$acc update device(mesh % faces(fID) % storage(1) % Q)
+         !$acc update device(mesh % faces(fID) % storage(2) % FStar)
       end do
-         
-   end subroutine ViscousExternalStateJacobian
+
+      call BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))
+      !$acc wait
+
+      do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+         fID = mesh % zones(zoneID) % faces(zonefID)
+         !$acc update self(mesh % faces(fID) % storage(2) % FStar)
+      end do
+
+   end subroutine ZoneViscousFlux
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
