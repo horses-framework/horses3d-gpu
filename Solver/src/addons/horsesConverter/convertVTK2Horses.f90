@@ -55,6 +55,10 @@ MODULE convertVTK2Horses
 			real(kind=RP)                                              :: MAX_ERR = 0_RP
 			real(kind=RP)                              :: bestErr
 			integer, allocatable                       :: perm(:)
+			real(kind=RP), parameter                   :: BIN_EDGES(6) = [1.0e-6_RP, 1.0e-5_RP, 1.0e-4_RP, 1.0e-3_RP, 1.0e-2_RP, 1.0e-1_RP]
+			integer                                    :: hist(7), ib, locEID, worstEID
+			real(kind=RP)                              :: locMax, locX(3), worstErr, worstX(3), sumErr
+			real(kind=RP)                              :: bbMin(3), bbMax(3), vMin(3), vMax(3), floatErr
 			logical                                                    :: OutofTol=.false.	 
 			
 !
@@ -177,10 +181,21 @@ MODULE convertVTK2Horses
 		 write(STD_OUT,'(30X,A,A30)') "->","Looking for element points: "
 		 counter=0
 		 nOutTol=0
+		 hist=0
+		 sumErr=0.0_RP
+		 bbMin= huge(1.0_RP)
+		 bbMax=-huge(1.0_RP)
+		 worstErr=-1.0_RP
+		 worstEID=0
+		 worstX=0.0_RP
 		 nPrint = max(1, int(mesh % no_of_elements/10))
 !        Each node of the horses mesh takes the data of the closest VTK point (max-norm distance).
-!        The tree is only read inside the parallel region. MAX_ERR and nOutTol are reductions.
-!$omp parallel do schedule(dynamic,256) default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol) reduction(max:MAX_ERR) reduction(+:nOutTol)
+!        The tree is only read inside the parallel region. Statistics are reductions.
+!$omp parallel default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol, worstErr, worstEID, worstX) reduction(max:MAX_ERR,bbMax) reduction(min:bbMin) reduction(+:nOutTol,sumErr,hist)
+		 locMax = -1.0_RP
+		 locEID = 0
+		 locX   = 0.0_RP
+!$omp do schedule(dynamic,256)
 		 DO eID=1, mesh % no_of_elements
 !$omp atomic capture
 			counter = counter + 1
@@ -201,6 +216,16 @@ MODULE convertVTK2Horses
 				pointID = 1
 				call nearestKDTree(perm, VTKresult % x % data, 1, nPts, 0, x, bestErr, pointID)
 				e % Qout(1:5,i,j,k)=VTKresult % Q(1:5,pointID)
+				bbMin = min(bbMin, x)
+				bbMax = max(bbMax, x)
+				sumErr = sumErr + bestErr
+				ib = 1 + count(bestErr .ge. BIN_EDGES)
+				hist(ib) = hist(ib) + 1
+				if (bestErr.gt.locMax) then
+					locMax = bestErr
+					locEID = eID
+					locX   = x
+				end if
 				if (bestErr.gt.TOL) then
 					nOutTol = nOutTol + 1
 					if (bestErr.gt.MAX_ERR) MAX_ERR=bestErr
@@ -214,8 +239,38 @@ MODULE convertVTK2Horses
 				end if
 			end do               ; end do                ; end do
 		 END DO 
-!$omp end parallel do
+!$omp end do
+!$omp critical (worstNode)
+		 if (locMax.gt.worstErr) then
+			worstErr = locMax
+			worstEID = locEID
+			worstX   = locX
+		 end if
+!$omp end critical (worstNode)
+!$omp end parallel
 		deallocate(perm)
+!
+!        Match diagnostics
+!        -----------------
+		vMin = minval(VTKresult % x % data, dim=2)
+		vMax = maxval(VTKresult % x % data, dim=2)
+		floatErr = 0.5_RP*epsilon(1.0)*max(maxval(abs(vMin)), maxval(abs(vMax)))
+		write(STD_OUT,'(/)')
+		write(STD_OUT,'(10X,A)') "Match diagnostics (max-norm distance from each mesh node to the closest VTK point):"
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  min: ", vMin
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  max: ", vMax
+		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  min: ", bbMin
+		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  max: ", bbMax
+		write(STD_OUT,'(15X,A,ES13.5)')  "Approx. float rounding of the VTK coordinates: ", floatErr
+		write(STD_OUT,'(15X,A,ES13.5)')  "Mean error: ", sumErr/real(max(1,sum(hist)),RP)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-6 : ", hist(1)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-5 : ", hist(2)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-4 : ", hist(3)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-3 : ", hist(4)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-2 : ", hist(5)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-1 : ", hist(6)
+		write(STD_OUT,'(15X,A,I12)') "error >= 1e-1 : ", hist(7)
+		write(STD_OUT,'(15X,A,I10,A,3ES13.5,A,ES13.5)') "Worst node: element ", worstEID, " at ", worstX, "  error ", worstErr
 		if (OutofTol) then
 			write(STD_OUT,'(10X,A,F10.6)')"Default tolerance for nodes= ", TOL
 			write(STD_OUT,'(10X,A,F10.6)')"Maximum error due to unmatch location= ", MAX_ERR
