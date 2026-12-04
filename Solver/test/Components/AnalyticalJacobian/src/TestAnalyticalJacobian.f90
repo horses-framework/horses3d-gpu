@@ -79,6 +79,7 @@ program TestAnalyticalJacobian
    use CSRMatrixClass            , only: csrMat_t
    use DenseBlockDiagonalMatrixClass, only: DenseBlockDiagMatrix_t
    use JacobianComputerClass     , only: local2ijk
+   use WallFunctionConnectivity  , only: Initialize_WallConnection
 #ifdef HAS_HDF5
    use HDF5
 #endif
@@ -163,6 +164,10 @@ program TestAnalyticalJacobian
    call sem % SetInitialCondition(controlVariables, initial_iteration, initial_time)
    time = initial_time
    sem % particles % active = .false.     ! No default value (main.f90 reads it from the control file)
+!
+!  Wall model ("wall function" and "wall function boundaries", WallModel boundaries), as the
+!  time integrator does before integrating
+   call Initialize_WallConnection(controlVariables, sem % mesh)
 !
 !  Non-uniform state
 !  -----------------

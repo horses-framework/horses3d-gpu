@@ -21,23 +21,38 @@ MODULE WallFunctionBC
 !  Public definitions
 !  ******************
 !
-   PUBLIC WallViscousFlux, wall_shear, u_tau_f, u_tau_f_ABL, y_plus_f, u_plus_f 
+   PUBLIC WallViscousFlux, wall_shear, u_tau_f, u_tau_f_ABL, y_plus_f, u_plus_f
+   PUBLIC u_plus_deriv_f, wall_shear_ratio
+!
+!  Below this wall Reynolds number, u_II*y/nu, the (standard) wall model uses its viscous
+!  limit, u+ = y+ (tau_w = mu u_II/y). This only avoids the 0/0 at u_II = 0: at the
+!  threshold, y+ ~ 1e-7 and both expressions agree to O(y+).
+   REAL(kind=RP), PARAMETER :: RE_Y_VISCOUS_LIMIT = 1.0E-14_RP
+!
+!  Maximum number of step halvings of the damped Newton method
+   INTEGER,       PARAMETER :: MAX_NEWTON_HALVINGS = 60
 !
 
-   CONTAINS 
-!   
+   CONTAINS
+!
 !------------------------------------------------------------------------------------------------------------------------
 !
       ! Wall shear stress is computed here using the Reichardt model
       ! following Frere et al 2017.
       ! Wall shear stress (tau_w) is then used to compute the viscous flux.
-      ! The viscous flux is set in the same direction as the parallel velocity. 
-      ! If the reference velocity parallel to the wall is less than a 
-      ! minimum value, flux is set to zero to avoid numerical issues. 
+      ! The viscous flux is set in the same direction as the parallel velocity:
+      !
+      !    visc_flux(IRHOU:IRHOW) = - tau_w x_II = - (tau_w/u_II) u_parallel
+      !
+      ! It is computed with the ratio tau_w/u_II (wall_shear_ratio), which is bounded
+      ! (-> mu/y as u_II -> 0), so that the flux is smooth and well defined where the
+      ! parallel velocity vanishes (no division by |u_parallel|).
+      ! With "wall function use average", u_II is the magnitude of the parallel mean velocity
+      ! and the direction is the one of the instantaneous parallel velocity (Schumann).
 
    SUBROUTINE WallViscousFlux (U_inst, dWall, nHat, rho, mu, U_avg, visc_flux, u_tau)
       !$acc routine seq
-      USE WallFunctionDefinitions, ONLY: useAverageV, wallFuncIndex, STD_WALL, ABL_WALL
+      USE WallFunctionDefinitions, ONLY: useAverageV
       IMPLICIT NONE
 
       REAL(kind=RP) , INTENT(IN)     :: U_inst(NDIM)       ! Instantaneous velocity from LES solver
@@ -50,142 +65,173 @@ MODULE WallFunctionBC
       REAL(kind=RP) , INTENT(INOUT)  :: u_tau              ! friction velocity
 
       !local variables
-      REAL(kind=RP), DIMENSION(NDIM) :: x_II               ! Unitary vector parallel to wall
       REAL(kind=RP), DIMENSION(NDIM) :: U_ref              ! Reference Velocity
       REAL(kind=RP), DIMENSION(NDIM) :: u_parallel         ! Velocity parallel to wall
       REAL(kind=RP), DIMENSION(NDIM) :: u_parallel_aux     ! Velocity parallel to wall auxiliary, is the instantaneous when the average is used
       REAL(kind=RP)                  :: u_II               ! Velocity magnitude parallel to wall, used in Wall Function
-      REAL(kind=RP)                  :: tau_w              ! Wall shear stress
-      REAL(kind=RP)                  :: beta               ! damping factor from Thomas et. al
-   
+      REAL(kind=RP)                  :: ratio              ! tau_w / u_II
+
       if (useAverageV) then
           U_ref = U_avg
       else
           U_ref = U_inst
-      end if 
+      end if
 
       u_parallel = U_ref - (dot_product(U_ref, nHat) * nHat)
-      x_II = u_parallel / norm2(u_parallel)
-      u_II = dot_product(U_ref, x_II)
+      u_II = norm2(u_parallel)
 
-      ! Wall model only modifies momentum viscous fluxes. 
-      call wall_shear(u_II, dWall, rho, mu, tau_w, u_tau)
+      ! Wall model only modifies momentum viscous fluxes.
+      call wall_shear_ratio(u_II, dWall, rho, mu, ratio, u_tau)
 
-      ! visc_flux(IRHOU:IRHOW) = - tau_w_f (u_II,dWall,rho,mu) * x_II 
       if (useAverageV) then
+          ! schuman, the direction scales with the instantaneous values
           u_parallel_aux = U_inst - (dot_product(U_inst, nHat) * nHat)
-          x_II = u_parallel_aux / u_II !schuman, the direction scales with the instantaneous values
-          ! beta = 0.3_RP ! thomas arbitrary value. If set to 0.0_RP, the schuman eq is recovered
-          ! x_II = (beta * u_parallel_aux + (1-beta) * u_parallel) / u_II ! thomas, the direction scales with both the instantaneous and the mean
-      end if 
+          visc_flux(IRHOU:IRHOW) = - ratio * u_parallel_aux
+      else
+          visc_flux(IRHOU:IRHOW) = - ratio * u_parallel
+      end if
 
-      visc_flux(IRHOU:IRHOW) = - tau_w * x_II 
-      ! print *, "visc_flux: ", visc_flux
-
-   END SUBROUTINE 
-!     
+   END SUBROUTINE
+!
 !------------------------------------------------------------------------------------------------------------------------
+!
+!  Wall shear stress, tau_w = rho u_tau², of the wall model for a parallel velocity u_II
+!  at a distance y from the wall.
 !
    SUBROUTINE wall_shear(u_II, y, rho, mu, tau_w, u_tau)
       !$acc routine seq
-      USE WallFunctionDefinitions, ONLY: wallFuncIndex, STD_WALL, ABL_WALL
       IMPLICIT NONE
 
       REAL(kind=RP), INTENT(IN)     :: u_II    ! Mean streamwise velocity parallel to the wall
       REAL(kind=RP), INTENT(IN)     :: y       ! Normal wall distance
       REAL(kind=RP), INTENT(IN)     :: rho     ! Density
       REAL(kind=RP), INTENT(IN)     :: mu      ! Dynamic viscosity
-
       REAL(kind=RP), INTENT(OUT)    :: tau_w   ! (OUT) Wall shear stress
-      REAL(kind=RP), INTENT(INOUT)  :: u_tau   ! Friction velocity
-      ! REAL(kind=RP)              :: tau_w_f ! (OUT) Wall shear stress
+      REAL(kind=RP), INTENT(INOUT)  :: u_tau   ! Friction velocity (in: seed of the Newton method)
 
-      ! REAL(kind=RP)              :: u_tau   ! Friction velocity
-      REAL(kind=RP)                 :: nu      ! Kinematic viscosity
+      REAL(kind=RP)                 :: ratio
 
-      nu = mu / rho 
+      call wall_shear_ratio(u_II, y, rho, mu, ratio, u_tau)
+      tau_w = ratio * u_II
+
+   END SUBROUTINE
+!
+!------------------------------------------------------------------------------------------------------------------------
+!
+!  ratio = tau_w / u_II, and the friction velocity u_tau.
+!     * Standard (Reichardt): u_tau from the damped Newton method (u_tau_f), ratio = rho u_tau²/u_II.
+!       In the viscous limit (u_II y/nu < RE_Y_VISCOUS_LIMIT, in particular u_II = 0): u+ = y+,
+!       so u_tau = sqrt(nu u_II/y) and ratio = mu/y.
+!     * ABL: u_tau = kappa u_II / log((y-d)/y0), ratio = rho kappa² u_II / log²((y-d)/y0).
+!
+   SUBROUTINE wall_shear_ratio(u_II, y, rho, mu, ratio, u_tau)
+      !$acc routine seq
+      USE WallFunctionDefinitions, ONLY: wallFuncIndex, STD_WALL, ABL_WALL, kappa, y0, d
+      IMPLICIT NONE
+
+      REAL(kind=RP), INTENT(IN)     :: u_II    ! Velocity magnitude parallel to the wall
+      REAL(kind=RP), INTENT(IN)     :: y       ! Normal wall distance
+      REAL(kind=RP), INTENT(IN)     :: rho     ! Density
+      REAL(kind=RP), INTENT(IN)     :: mu      ! Dynamic viscosity
+      REAL(kind=RP), INTENT(OUT)    :: ratio   ! tau_w / u_II
+      REAL(kind=RP), INTENT(INOUT)  :: u_tau   ! Friction velocity (in: seed of the Newton method)
+
+      REAL(kind=RP)                 :: nu, logTerm
+
+      nu = mu / rho
 
       select case (wallFuncIndex)
           case (STD_WALL)
-              ! u_tau is computed by solving Eq. (3) in Frere et al 2017
-              ! along with the definitions of u+ and y+.
-              ! use previous solution as the new starting point
-              u_tau = u_tau_f( u_II, y, nu, u_tau )
+              if ( u_II * y / nu < RE_Y_VISCOUS_LIMIT ) then
+                  u_tau = sqrt(nu * u_II / y)
+                  ratio = mu / y
+              else
+                  ! u_tau is computed by solving Eq. (3) in Frere et al 2017
+                  ! along with the definitions of u+ and y+.
+                  ! use previous solution as the new starting point
+                  u_tau = u_tau_f( u_II, y, nu, u_tau )
+                  ratio = rho * u_tau * u_tau / u_II
+              end if
           case (ABL_WALL)
-              ! print *, "u_II: ", u_II, " z: ", y
-              u_tau = u_tau_f_ABL( u_II, y, nu )
-              ! print *, "u_tau: ", u_tau
+              logTerm = log( (y-d) / y0 )
+              u_tau = kappa * u_II / logTerm
+              ratio = rho * kappa * kappa * u_II / (logTerm * logTerm)
+          case default
+              ratio = 0.0_RP
       end select
 
-      ! then the definition of the wall shear stress is used
-      tau_w = rho * u_tau * u_tau
-
    END SUBROUTINE
-! 
+!
 !   ------------------------------------------------------------------------------------------------------------------------
+!
+!  Friction velocity of the Reichardt law, u_II = u+(y u_tau/nu) u_tau, with a damped Newton
+!  method (analytical derivative of the auxiliary function).
+!
+!  The result must not depend on the seed (beyond round-off): the seed is the friction velocity
+!  of the previous evaluation, so otherwise the residual would depend on the history of the
+!  evaluations (e.g., the perturbed evaluations of the matrix-free Jacobian-vector products).
+!  Hence, once the convergence criterion is met, one more (undamped) Newton step is taken:
+!  Newton's method converges quadratically, so the error goes from ~newtonTol to round-off.
+!  The seed is replaced by the viscous estimate sqrt(nu u_II/y) (a lower bound of u_tau, since
+!  u+ <= y+) if it is not positive.
 !
    FUNCTION u_tau_f (u_II,y,nu, u_tau0)
       !$acc routine seq
       USE WallFunctionDefinitions, ONLY: newtonTol, newtonAlpha, newtonMaxIter
-      ! USE WallFunctionDefinitions, ONLY: newtonTol, newtonAlpha, newtonMaxIter, u_tau0
       IMPLICIT NONE
 
       REAL(kind=RP), INTENT(IN)        :: u_II         ! Mean streamwise velocity parallel to the wall
       REAL(kind=RP), INTENT(IN)        :: y            ! Normal wall distance
-      REAL(kind=RP), INTENT(IN)        :: nu           ! Kinematic viscosity   
-      REAL(kind=RP), INTENT(IN)        :: u_tau0       ! 
+      REAL(kind=RP), INTENT(IN)        :: nu           ! Kinematic viscosity
+      REAL(kind=RP), INTENT(IN)        :: u_tau0       ! Seed
 
       REAL(kind=RP)                    :: u_tau_f      ! Friction velocity
-      
 
       REAL(kind=RP)                    :: u_tau            ! Previous value for Newton method
       REAL(kind=RP)                    :: u_tau_next       ! Next value for Newton method
-      INTEGER                          :: i                ! Counter
-      
+      INTEGER                          :: i, k             ! Counters
       REAL(kind=RP)                    :: Aux_x0           ! Objective function evaluated at x0
       REAL(kind=RP)                    :: JAC              ! Derivate of objective function evaluated at x0
-      REAL(kind=RP)                    :: eps              ! Size of the perturbation to compute numerical der.
       REAL(kind=RP)                    :: alpha            ! Parameter for the damped Newton method
-      REAL(kind=RP)                    :: utau_eps, u_tau_prev            
+      REAL(kind=RP)                    :: Aux_next
 
       ! The value of u_tau is found by solving a non linear equation.
-      ! The damped Newton method is used. 
+      ! The damped Newton method is used.
 
       ! Initial seed for Newton method
-      u_tau = u_tau0
+      if ( u_tau0 > 0.0_RP ) then      ! (false for NaN)
+         u_tau = u_tau0
+      else
+         u_tau = sqrt( nu * u_II / y )
+      end if
 
       ! Iterate in Newton's method until convergence criteria is met
-
       DO i = 1, newtonMaxIter
 
-         ! Evaluate auxiliary function at u_tau
-         Aux_x0  =   Aux_f ( u_tau , u_II, y, nu )
+         Aux_x0 = Aux_f ( u_tau , u_II, y, nu )
+         JAC    = Aux_deriv_f ( u_tau, y, nu )
 
-         ! Compute numerical derivative of auxiliary function at u_tau
-         eps     = ABS(u_tau) * 1.0E-8_RP
-         utau_eps = u_tau + eps
-         JAC     = ( Aux_f ( utau_eps, u_II, y, nu ) - Aux_x0 ) / eps
-         ! Default value for alpha (Newton method)
-         alpha = newtonAlpha
-         u_tau_prev = u_tau - Aux_x0 / JAC * alpha
-         ! Damped alpha parameter for the Damped Newton method 
-         DO WHILE ( ABS( Aux_x0 ) < ABS( Aux_f(u_tau_prev, u_II, y, nu ) ) )
-            alpha = alpha / 2
-            u_tau_prev = u_tau - Aux_x0 / JAC * alpha
-         END DO  
-
-         ! Damped Newton step
-         u_tau_next = u_tau - Aux_x0 / JAC * alpha 
+         ! Damped Newton step: halve alpha until |Aux| decreases (and u_tau stays positive)
+         alpha      = newtonAlpha
+         u_tau_next = u_tau - Aux_x0 / JAC * alpha
+         DO k = 1, MAX_NEWTON_HALVINGS
+            if ( u_tau_next > 0.0_RP ) then
+               Aux_next = Aux_f(u_tau_next, u_II, y, nu)
+               if ( ABS(Aux_next) <= ABS(Aux_x0) ) exit
+            end if
+            alpha      = alpha / 2
+            u_tau_next = u_tau - Aux_x0 / JAC * alpha
+         END DO
 
          ! Convergence criteria for Newton's method
          IF ( ( ABS ( ( u_tau_next - u_tau ) / u_tau ) < newtonTol ) &
                            .AND. &
               ( ABS ( Aux_x0 )                         < newtonTol ) ) THEN
-
-            ! Assign output value to u_tau
-            u_tau_f = u_tau_next  
-            RETURN
-
+            ! One more (undamped) Newton step: the error goes to round-off
+            u_tau = u_tau_next
+            u_tau_next = u_tau - Aux_f(u_tau, u_II, y, nu) / Aux_deriv_f(u_tau, y, nu)
+            if ( u_tau_next > 0.0_RP ) u_tau = u_tau_next
+            exit
          END IF
 
          ! Set value for u_tau for next iteration
@@ -193,36 +239,73 @@ MODULE WallFunctionBC
 
       END DO
 
-      !error stop "DAMPED NEWTON METHOD IN WALL FUNCTION DOES NOT CONVERGE."
+      ! Not converged (i > newtonMaxIter): the last iterate is returned
+      u_tau_f = u_tau
 
-   END FUNCTION 
-!   
+   END FUNCTION
+!
 !------------------------------------------------------------------------------------------------------------------------
 !
    FUNCTION Aux_f (u_tau, u_II, y, nu)
       !$acc routine seq
-      USE WallFunctionDefinitions, ONLY: kappa, WallC
       IMPLICIT NONE
 
       REAL(kind=RP), INTENT(IN)  :: u_tau
       REAL(kind=RP), INTENT(IN)  :: u_II
       REAL(kind=RP), INTENT(IN)  :: y
       REAL(kind=RP), INTENT(IN)  :: nu
-
       REAL(kind=RP)              :: Aux_f ! (OUT)
-      REAL(kind=RP)              :: yplusf 
-      REAL(kind=RP)              :: u_plusf 
+
+      REAL(kind=RP)              :: yplusf
 
       ! Auxiliary function is evaluated at x0
-      ! When Aux_f = 0 The definition of the 
-      ! dimensionless mean streamwise velocity 
-      ! parallel to the wall is recovered and 
-      ! a valid value for u_tau is found. 
+      ! When Aux_f = 0 The definition of the
+      ! dimensionless mean streamwise velocity
+      ! parallel to the wall is recovered and
+      ! a valid value for u_tau is found.
       ! Aux_f = 0 -> u_II / u_tau = u_plus
-      
-      yplusf = y_plus_f(y, u_tau, nu)
 
-      Aux_f = u_II - u_plus_f(yplusf) * u_tau 
+      yplusf = y_plus_f(y, u_tau, nu)
+      Aux_f = u_II - u_plus_f(yplusf) * u_tau
+
+   END FUNCTION
+!
+!------------------------------------------------------------------------------------------------------------------------
+!
+!  dAux_f/du_tau = - ( u+(y+) + y+ u+'(y+) )
+!
+   FUNCTION Aux_deriv_f (u_tau, y, nu)
+      !$acc routine seq
+      IMPLICIT NONE
+
+      REAL(kind=RP), INTENT(IN)  :: u_tau
+      REAL(kind=RP), INTENT(IN)  :: y
+      REAL(kind=RP), INTENT(IN)  :: nu
+      REAL(kind=RP)              :: Aux_deriv_f ! (OUT)
+
+      REAL(kind=RP)              :: yplusf
+
+      yplusf = y_plus_f(y, u_tau, nu)
+      Aux_deriv_f = - ( u_plus_f(yplusf) + yplusf * u_plus_deriv_f(yplusf) )
+
+   END FUNCTION
+!
+!------------------------------------------------------------------------------------------------------------------------
+!
+!  Derivative of the Reichardt law, du+/dy+
+!
+   FUNCTION u_plus_deriv_f (y_plus)
+      !$acc routine seq
+      USE WallFunctionDefinitions, ONLY: kappa, WallC
+      IMPLICIT NONE
+
+      REAL(kind=RP), INTENT(IN)  :: y_plus
+      REAL(kind=RP)              :: u_plus_deriv_f ! (OUT)
+
+      u_plus_deriv_f = 1.0_RP / ( 1.0_RP + kappa * y_plus ) &
+                     + ( WallC - 1.0_RP / kappa * log(kappa) ) * &
+                       ( exp( -y_plus / 11.0_RP ) / 11.0_RP - exp( -y_plus / 3.0_RP ) / 11.0_RP &
+                         + ( y_plus / 33.0_RP ) * exp( -y_plus / 3.0_RP ) )
 
    END FUNCTION
 !   

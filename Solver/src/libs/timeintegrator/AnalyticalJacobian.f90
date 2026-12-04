@@ -870,6 +870,20 @@ contains
                   BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
                end do
             end do           ; end do
+!
+!           Wall model ("wall function boundaries"): in the time derivative, the momentum
+!           components of the boundary viscous flux are replaced by the modelled wall shear
+!           stress (computeBoundaryFlux), which does not depend on Q⁺ or ∇Q⁺ of the wall face
+!           (it depends on the state off the wall, see WallGetFaceConnectedQ). The rest of
+!           the flux (in particular the SA diffusive flux) is kept.
+!           --------------------------------------------------------------------------------
+            if ( zone % useWallFunction ) then
+               do zonefID = 1, zone % no_of_faces
+                  fID = zone % faces(zonefID)
+                  BCJacobians(fID) % dFv_dQ    (IRHOU:IRHOW,:,:,:)   = 0.0_RP
+                  BCJacobians(fID) % dFv_dGradQ(IRHOU:IRHOW,:,:,:,:) = 0.0_RP
+               end do
+            end if
          end if
 !
 !        Restore the states
