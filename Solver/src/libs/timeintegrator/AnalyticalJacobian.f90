@@ -223,8 +223,10 @@ contains
 !     ------------------
 !     Prolong Q to faces
 !     ------------------
+!     Same routine as in ComputeTimeDerivative (HexMesh % ProlongSolutionToFaces is a no-op in the
+!     GPU port, which left the faces with the state of the last residual evaluation)
 !
-      call sem % mesh % ProlongSolutionToFaces(NCONS)
+      call HexMesh_ProlongSolToFaces(sem % mesh, NCONS)
 !
 !     ----------------
 !     Update MPI Faces
