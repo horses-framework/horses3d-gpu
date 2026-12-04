@@ -137,13 +137,8 @@ contains
       
       call Stopwatch % Start("Numerical Jacobian construction")
 
-#ifdef _HAS_MPI_
-!     Only when running on several processes (with one, there are no MPI faces and the
-!     serial path, which also supports the full CSR Jacobian, is valid)
+!     MPI path only when running on several processes (a full CSR Jacobian is possible on one)
       withMPI = MPI_Process % doMPIAction
-#else
-      withMPI = .false.
-#endif
 
       if (.NOT. isfirst) then 
          deallocate(nbr)

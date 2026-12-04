@@ -25,6 +25,9 @@ module EllipticBR1
          procedure      :: LiftGradientsHO           => BR1_LiftGradientsHO
          ! procedure      :: ComputeInnerFluxes        => BR1_ComputeInnerFluxes
          procedure      :: RiemannSolver             => BR1_RiemannSolver
+#if defined(NAVIERSTOKES)
+         procedure      :: RiemannSolver_Jacobians   => BR1_RiemannSolver_Jacobians
+#endif
          procedure      :: Describe                  => BR1_Describe
          procedure      :: CreateDeviceData          => BR1_CreateDeviceData
    end type BassiRebay1_t
@@ -521,6 +524,62 @@ flux )
 #endif
 
       end subroutine BR1_RiemannSolver
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     -----------------------------------------------------------------------------
+!     Jacobians of the BR1 numerical viscous flux on a face,
+!        F* = 1/2 ( Fv(q⁺,∇q⁺) + Fv(q⁻,∇q⁻) ) · n J_f      (no penalty: BR1_RiemannSolver_acc),
+!     with respect to the face values of each side. As IP_RiemannSolver_Jacobians without
+!     the penalty term:
+!     -> f % storage(side) % dFv_dGradQF(:,:,:,i,j): 1/2 J_f dFv/d∇q contracted with the
+!                                                     metric terms and n
+!     -> f % storage(side) % dFStar_dqF(:,:,i,j)   : -1/2 J_f dFv/dq · n is added
+!     The face gradients (U_x, U_y, U_z) are BR1's lifted gradients. Their dependence on the
+!     lifting is added in the analytical Jacobian (Local_AddBR1LiftingTerms).
+!     -----------------------------------------------------------------------------
+#if defined(NAVIERSTOKES)
+      subroutine BR1_RiemannSolver_Jacobians( self, f)
+         use FaceClass
+         implicit none
+         !--------------------------------------------
+         class(BassiRebay1_t), intent(in)    :: self
+         type(Face)          , intent(inout) :: f
+         !--------------------------------------------
+         real(kind=RP), dimension(NCONS,NCONS,NDIM,NDIM) :: df_dgradq   ! Cartesian Jacobian tensor
+         real(kind=RP), dimension(NCONS,NCONS,NDIM)      :: dfdq_
+         integer :: i, j, n, m, side
+         !--------------------------------------------
+
+         do side = 1, 2
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+               associate( Q             => f % storage(side) % Q  (:,i,j)          , &
+                          U_x           => f % storage(side) % U_x(:,i,j)          , &
+                          U_y           => f % storage(side) % U_y(:,i,j)          , &
+                          U_z           => f % storage(side) % U_z(:,i,j)          , &
+                          nHat          => f % geom % normal(:,i,j)                , &
+                          dFStar_dq     => f % storage(side) % dFStar_dqF(:,:,i,j) , &
+                          dF_dGradQ_out => f % storage(side) % dFv_dGradQF(:,:,:,i,j) )
+
+               call ViscousJacobian(Q, U_x, U_y, U_z, df_dgradq, dfdq_)
+
+               dF_dGradQ_out = 0._RP
+               do m = 1, NDIM ; do n = 1, NDIM
+                  dF_dGradQ_out(:,:,1) = dF_dGradQ_out(:,:,1) + df_dgradq(:,:,n,m) * f % geom % GradXi  (n,i,j) * nHat(m)
+                  dF_dGradQ_out(:,:,2) = dF_dGradQ_out(:,:,2) + df_dgradq(:,:,n,m) * f % geom % GradEta (n,i,j) * nHat(m)
+                  dF_dGradQ_out(:,:,3) = dF_dGradQ_out(:,:,3) + df_dgradq(:,:,n,m) * f % geom % GradZeta(n,i,j) * nHat(m)
+               end do          ; end do
+
+               dF_dGradQ_out = dF_dGradQ_out * 0.5_RP * f % geom % jacobian(i,j)
+               dFStar_dq     = dFStar_dq - 0.5_RP * f % geom % jacobian(i,j) * ( dfdq_(:,:,IX) * nHat(IX) &
+                                                                               + dfdq_(:,:,IY) * nHat(IY) &
+                                                                               + dfdq_(:,:,IZ) * nHat(IZ) )
+               end associate
+            end do              ; end do
+         end do
+
+      end subroutine BR1_RiemannSolver_Jacobians
+#endif
 
       subroutine BR1_RiemannSolver_acc ( f, nEqn, nGradEqn,&
 #ifdef MULTIPHASE

@@ -13,9 +13,16 @@
 !           restored: the face storage is left stale, so the analytical Jacobian has
 !           to prolong the solution to the faces itself.
 !        3) The full analytical Jacobian (diagonal and off-diagonal blocks) is
-!           computed into a CSR matrix.
+!           computed into a CSR matrix. With BR1, only its diagonal blocks are
+!           available (block-Jacobi, Gauss-Lobatto nodes).
 !        4) Both are compared entry by entry, separately for the diagonal blocks and
-!           the off-diagonal (neighbour) blocks, relative to max|J|.
+!           the off-diagonal (neighbour) blocks, relative to max|J|. With BR1 only the
+!           diagonal blocks are checked.
+!
+!     On several MPI processes (only with BR1, i.e. block-Jacobi), both Jacobians are
+!     computed into block-diagonal matrices, the diagonal blocks of the local elements
+!     are compared, and the errors are reduced over the processes. This checks the MPI
+!     faces (the neighbour terms of BR1 need data exchanged between processes).
 !
 !     Both Jacobians were also checked (on this case) against a second-order (central)
 !     finite-difference Jacobian of ComputeTimeDerivative, column by column:
@@ -23,12 +30,14 @@
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
-!     Block-diagonal mode ("jacobian test block diagonal = .true." in the control file):
-!     only the diagonal blocks (the Block-Jacobi preconditioner) are computed and compared,
-!     block by block, so that it can be run on larger cases. With "restart = .true." the
-!     state of the restart file is used (instead of the non-uniform field above).
+!     Block-diagonal mode ("jacobian test block diagonal = .true." in the control file,
+!     single process): only the diagonal blocks (the Block-Jacobi preconditioner) are
+!     computed and compared, block by block, so that it can be run on larger cases. With
+!     "restart = .true." the state of the restart file is used (instead of the non-uniform
+!     field above).
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
+!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
+!     blocks and Gauss-Lobatto nodes only), standard (non-split)
 !     volume integral, state gradient variables, no LES/SVV/shock capturing. On
 !     curved elements the analytical Jacobian is only approximate, so use affine
 !     meshes.
@@ -73,6 +82,9 @@ program TestAnalyticalJacobian
 #ifdef HAS_HDF5
    use HDF5
 #endif
+#ifdef _HAS_MPI_
+   use mpi
+#endif
    implicit none
 
    procedure(UserDefinedStartup_f)     :: UserDefinedStartup
@@ -90,6 +102,8 @@ program TestAnalyticalJacobian
    type(AnJacobian_t)         :: AnJac
    type(NumJacobian_t)        :: NumJac
    type(csrMat_t)             :: Jan, Jnum
+   type(DenseBlockDiagMatrix_t) :: JanB, JnumB          ! Several MPI processes (block-diagonal only)
+   logical                    :: severalProcs
    logical                    :: success
    integer                    :: initial_iteration, Nmax, ierr
    integer, allocatable       :: Nx(:), Ny(:), Nz(:)
@@ -98,6 +112,8 @@ program TestAnalyticalJacobian
    integer, allocatable       :: elemOf(:)            ! Element (local eID) of each matrix row/column
    integer, allocatable       :: firstIdx(:)          ! First matrix index of each local element
    real(kind=RP)              :: scale, errDiag, errOff, maxOff
+   logical                    :: blockDiagonal        ! Only the diagonal blocks (BR1)
+   character(len=LINE_LENGTH) :: viscousScheme
 
 #if defined(SPALARTALMARAS)
    call SetSolver(NAVIERSTOKESSA_SOLVER)
@@ -109,12 +125,8 @@ program TestAnalyticalJacobian
    call h5open_f(ierr)
 #endif
 
-   if ( MPI_Process % doMPIAction ) then
-      if ( MPI_Process % nProcs > 1 ) then
-         print*, "TestAnalyticalJacobian: run on a single process"
-         error stop 1
-      end if
-   end if
+   severalProcs = .false.
+   if ( MPI_Process % doMPIAction ) severalProcs = ( MPI_Process % nProcs > 1 )
 !
 !  *************************************
 !  Set up the solver (as in horses3d.ns)
@@ -139,6 +151,14 @@ program TestAnalyticalJacobian
    if ( .not. success ) error stop "TestAnalyticalJacobian: mesh reading error"
 
    call Initialize_SpaceAndTimeMethods(controlVariables, sem)
+!
+!  The analytical Jacobian with BR1 only has the diagonal blocks (block-Jacobi)
+   viscousScheme = controlVariables % stringValueForKey(viscousDiscretizationKey, LINE_LENGTH)
+   blockDiagonal = ( trim(viscousScheme) == "BR1" )
+   if ( severalProcs .and. .not. blockDiagonal ) then
+      if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: several processes only with BR1 (block-diagonal)"
+      error stop 1
+   end if
    call UserDefinedFinalSetup(sem % mesh, thermodynamics, dimensionless, refValues)
    call sem % SetInitialCondition(controlVariables, initial_iteration, initial_time)
    time = initial_time
@@ -162,6 +182,10 @@ program TestAnalyticalJacobian
    call NumJac % Construct(sem % mesh, NCONS, controlVariables)
 
    if ( controlVariables % logicalValueForKey("jacobian test block diagonal") ) then
+      if ( severalProcs ) then
+         if ( MPI_Process % isRoot ) print*, 'TestAnalyticalJacobian: "jacobian test block diagonal" runs on a single process'
+         error stop 1
+      end if
       call BlockDiagonalComparison(success)
       if ( .not. success ) then
          print*, "TestAnalyticalJacobian: FAILED"
@@ -175,12 +199,20 @@ program TestAnalyticalJacobian
    nElem = sem % mesh % no_of_elements
    nDOF  = NCONS * sem % NDOF
    allocate( firstIdx(nElem), elemOf(nDOF) )
-   do eID = 1, nElem
-      firstIdx(eID) = AnJac % firstIdx( sem % mesh % elements(eID) % GlobID )
-      elemOf(firstIdx(eID) : firstIdx(eID) + AnJac % ndofelm_l(eID) - 1) = eID
-   end do
+   if ( .not. severalProcs ) then        ! (firstIdx is global with several processes)
+      do eID = 1, nElem
+         firstIdx(eID) = AnJac % firstIdx( sem % mesh % elements(eID) % GlobID )
+         elemOf(firstIdx(eID) : firstIdx(eID) + AnJac % ndofelm_l(eID) - 1) = eID
+      end do
+   end if
 
    write(STD_OUT,'(A,I0,A,I0,A)') "TestAnalyticalJacobian: ", nElem, " elements, ", nDOF, " degrees of freedom"
+
+   if ( severalProcs ) then
+      call TestBlockDiagonalMPI
+      call MPI_Process % Close
+      stop
+   end if
 !
 !  ******************
 !  Numerical Jacobian
@@ -199,14 +231,14 @@ program TestAnalyticalJacobian
    call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
    call ScaleState(sem, 1.0_RP / 1.1_RP)
 !
-!  ***************************
-!  Analytical Jacobian (full)
-!  ***************************
+!  *****************************************************
+!  Analytical Jacobian (full, or diagonal blocks for BR1)
+!  *****************************************************
 !
    call Jan % construct(num_of_Rows = nDOF, withMPI = .false.)
    call AnJac % Configure(sem % mesh, NCONS, Jan)
    call AnJac % Compute(sem, NCONS, time, Jan, ComputeTimeDerivative, ComputeTimeDerivative, &
-                        BlockDiagonalized = .false.)
+                        BlockDiagonalized = blockDiagonal)
 !
 !  **********
 !  Comparison
@@ -220,7 +252,14 @@ program TestAnalyticalJacobian
    end if
 #endif
 
-   if ( (errDiag / scale > TOL) .or. (errOff / scale > TOL) .or. (maxOff == 0.0_RP) ) then
+   if ( blockDiagonal ) then
+      write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
+      success = ( errDiag / scale <= TOL )
+   else
+      success = ( errDiag / scale <= TOL ) .and. ( errOff / scale <= TOL ) .and. ( maxOff > 0.0_RP )
+   end if
+
+   if ( .not. success ) then
       print*, "TestAnalyticalJacobian: FAILED"
       error stop 1
    end if
@@ -305,16 +344,69 @@ contains
          write(STD_OUT,'(5X,"(",I0,",",I0,") ",ES9.2,2X,I0,2X,2ES11.3,2X,3(I0,1X),2X,3(I0,1X),2ES12.4,1X,A)') &
                eqR, eqC, errEq(eqR,eqC), worst(1,eqR,eqC), e % geom % x(1:2,ijklR(2),ijklR(3),ijklR(4)), &
                ijklR(2:4), ijklC(2:4), worstVal(:,eqR,eqC), trim(bcs)
+#if defined(SPALARTALMARAS)
          write(STD_OUT,'(9X,"theta(row node), theta(column node) =",2ES12.4,", rho =",2ES12.4)') &
-               e % storage % Q(NCONS,ijklR(2),ijklR(3),ijklR(4)) / e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), &
-               e % storage % Q(NCONS,ijklC(2),ijklC(3),ijklC(4)) / e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4)), &
+               e % storage % Q(IRHOTHETA,ijklR(2),ijklR(3),ijklR(4)) / e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), &
+               e % storage % Q(IRHOTHETA,ijklC(2),ijklC(3),ijklC(4)) / e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4)), &
                e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4))
+#endif
          end associate
       end do            ; end do
 
       ok = maxval(errEq) < TOL
 
    end subroutine BlockDiagonalComparison
+!
+!  --------------------------------------------------------------------------
+!  Several MPI processes: diagonal blocks of the local elements, errors reduced
+!  over the processes
+!  --------------------------------------------------------------------------
+   subroutine TestBlockDiagonalMPI
+      implicit none
+      real(kind=RP) :: locVals(2), glbVals(2)
+      integer       :: worstElem
+
+      call JnumB % construct(num_of_Blocks = nElem)
+      call NumJac % Configure(sem % mesh, NCONS, JnumB)
+      call NumJac % Compute(sem, NCONS, time, JnumB, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = EPS_NUM)
+
+      call ScaleState(sem, 1.1_RP)
+      call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
+      call ScaleState(sem, 1.0_RP / 1.1_RP)
+
+      call JanB % construct(num_of_Blocks = nElem)
+      call AnJac % Configure(sem % mesh, NCONS, JanB)
+      call AnJac % Compute(sem, NCONS, time, JanB, ComputeTimeDerivative, ComputeTimeDerivative, &
+                           BlockDiagonalized = .true.)
+
+      scale = 0.0_RP ; errDiag = 0.0_RP ; worstElem = 1
+      do eID = 1, nElem
+         scale = max(scale, maxval(abs(JnumB % Blocks(eID) % Matrix)))
+         if ( maxval(abs(JanB % Blocks(eID) % Matrix - JnumB % Blocks(eID) % Matrix)) > errDiag ) then
+            errDiag   = maxval(abs(JanB % Blocks(eID) % Matrix - JnumB % Blocks(eID) % Matrix))
+            worstElem = eID
+         end if
+      end do
+      write(STD_OUT,'(A,I0,A,ES12.4,A,I0)') "   process ", MPI_Process % rank, ": max|Jan - Jnum| = ", errDiag, &
+                                            " in element ", sem % mesh % elements(worstElem) % globID
+#ifdef _HAS_MPI_
+      locVals = [scale, errDiag]
+      call mpi_allreduce(locVals, glbVals, 2, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+      scale = glbVals(1) ; errDiag = glbVals(2)
+#endif
+      if ( MPI_Process % isRoot ) then
+         write(STD_OUT,'(A,I0,A)')   "   (", MPI_Process % nProcs, " processes: only the diagonal blocks are computed and checked)"
+         write(STD_OUT,'(A,ES12.4)') "   max|J| in the diagonal blocks           : ", scale
+         write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jnum|/max|J|, diagonal blocks : ", errDiag / scale
+      end if
+
+      if ( errDiag / scale > TOL ) then
+         if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: FAILED"
+         error stop 1
+      end if
+      if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: PASSED"
+
+   end subroutine TestBlockDiagonalMPI
 !
 !  --------------------------------------------------------------------------
 !  Q = smooth, non-uniform field: rho, u, v, w and T vary by O(10-50%)
