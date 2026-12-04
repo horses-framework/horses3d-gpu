@@ -235,34 +235,9 @@ MODULE foamResultVTKStorageConverter
 		CHARACTER(LEN=LINE_LENGTH)  :: inputLine, input
 		
 		 ALLOCATE(self % data (nPoints))
-			
-		 j=1
-		 ii=0
-		 jj=1
-		DO WHILE (j.le. nPoints)
-		READ(fid,'(A132)',IOSTAT = ist) inputLine
-		if (ist.ne.0) then
-			if (ii.lt.nPoints) call vtkFormatError("unexpected end of file while reading the data")
-			exit
-		end if
-		nData=10
-		if (j.eq.1) nData=11
-		DO k=1, nData
-			inputLine=trim(inputLine)
-			ii=ii+1
-			if (ii.gt.nPoints) exit
-			cEnd   = INDEX(inputLine,' ', .false. )
-			input  = inputLine(1:cEnd-1)
-			inputLine = inputLine(cEnd+1:len(inputLine))
-			cDot = INDEX(input,'.', .true. )
-			if (cDot .eq. 0) then
-				read (input,'(ES7.0)') self % data(ii) 
-			else 
-				read (input,'(ES14.7)') self % data(ii) 
-			end if 
-		END DO 
-		j=j+nData
-		END DO
+!        List-directed read: independent of how many values the file writes on each line
+		 READ(fid,*,IOSTAT = ist) (self % data(ii), ii=1,nPoints)
+		 if (ist.ne.0) call vtkFormatError("cannot read the data (truncated file or unexpected format)")
 		END SUBROUTINE read1DVTKData
 !
 !     --------------------------------------
@@ -283,38 +258,9 @@ MODULE foamResultVTKStorageConverter
 		 CHARACTER(LEN=LINE_LENGTH)  :: inputLine, input
 		
 		 ALLOCATE(self % data (nsize, nPoints))
-			
-		 j=1
-		 ii=0
-		 jj=1
-		 DO WHILE (j.le.nPoints*nsize)
-			READ(fid,'(A132)',IOSTAT = ist) inputLine
-			if (ist.ne.0) then
-				if (.not.((ii.eq.nsize).and.(jj.eq.nPoints))) call vtkFormatError("unexpected end of file while reading the data")
-				exit
-			end if
-			nData=10
-			if (j.eq.1) nData=11
-			DO k=1, nData
-				inputLine=trim(inputLine)
-				ii=ii+1
-				if (ii.eq.nsize+1) then
-					ii=1
-					jj=jj+1
-				end if
-				if (jj.gt.nPoints) exit
-				cEnd   = INDEX(inputLine,' ', .false. )
-				input  = inputLine(1:cEnd-1)
-				inputLine = inputLine(cEnd+1:len(inputLine))
-				cDot = INDEX(input,'.', .true. )
-				if (cDot .eq. 0) then
-					read (input,'(ES7.0)') self % data(ii,jj) ! Convert to Integer
-				else 
-					read (input,'(ES14.7)') self % data(ii,jj) ! Convert to Integer
-				end if 
-			END DO 
-			j=j+nData
-		 END DO 
+!        List-directed read: independent of how many values the file writes on each line
+		 READ(fid,*,IOSTAT = ist) ((self % data(ii,jj), ii=1,nsize), jj=1,nPoints)
+		 if (ist.ne.0) call vtkFormatError("cannot read the data (truncated file or unexpected format)")
 		END SUBROUTINE read2DVTKData
 !
 END MODULE foamResultVTKStorageConverter
