@@ -359,15 +359,12 @@
             REAL(KIND=RP), DIMENSION(3:7)      :: residuals = [2.8410807014535745E+01_RP, 0E-11_RP, &
                                                                0E-011_RP, 0E-011_RP, &
                                                                0E-011_RP]
-            real(kind=RP), parameter           :: wake_u = -4.2936896453733210E-006_RP
-            real(kind=RP), parameter           :: cd = 4.8357956435307337_RP
-            real(kind=RP), parameter           :: cl = 8.1127751421217198E-06_RP
+            real(kind=RP)                      :: wake_u, cd, cl
 !
-!           Comparison tolerances (relative). The references are the converged BDF2 solution
-!           (Newton tolerance 1e-14). The matrix-free GMRES controls stop Newton at 1e-10, which
-!           leaves up to ~4e-7 in the max residual and ~3e-8 in the monitors.
-            real(kind=RP), parameter           :: res_tol = 1.d-6
-            real(kind=RP), parameter           :: mon_tol = 1.d-7
+!           Comparison tolerance (relative). Each control file has its own references, selected
+!           through the solution file name.
+            real(kind=RP), parameter           :: res_tol = 1.d-11
+            real(kind=RP), parameter           :: mon_tol = 1.d-11
 
 !~#else
 !~            INTEGER                            :: iterations(3:7) = [2, 0, 0, 0, 0]
@@ -380,6 +377,29 @@
 !~#endif
             
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
+
+            select case (trim(monitors % solution_file))
+            case ("RESULTS/CylinderNoPrec")        ! Matrix-free GMRES, no preconditioner
+               residuals(N) = 2.8410807014535745E+01_RP
+               wake_u       = -4.2936896453733210E-006_RP
+               cd           = 4.8357956435307337_RP
+               cl           = 8.1127751421217198E-06_RP
+            case ("RESULTS/CylinderNestedGMRES")   ! Matrix-free GMRES, GMRES preconditioner
+               residuals(N) = 2.8410807014535745E+01_RP
+               wake_u       = -4.2936896453733210E-006_RP
+               cd           = 4.8357956435307337_RP
+               cl           = 8.1127751421217198E-06_RP
+            case default                           ! Block-Jacobi, analytical Jacobian
+               wake_u       = -4.2936896453733210E-006_RP
+               cd           = 4.8357956435307337_RP
+               cl           = 8.1127751421217198E-06_RP
+            end select
+
+            write(6,'(A,A)')        " Solution file: ", trim(monitors % solution_file)
+            write(6,'(A,ES24.16)')  " Max residual : ", maxResidual
+            write(6,'(A,ES24.16)')  " Wake u       : ", monitors % probes(1) % values(1,1)
+            write(6,'(A,ES24.16)')  " Cd           : ", monitors % surfaceMonitors(1) % values(1)
+            write(6,'(A,ES24.16)')  " Cl           : ", monitors % surfaceMonitors(2) % values(1)
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
