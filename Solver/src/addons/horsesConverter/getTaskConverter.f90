@@ -136,7 +136,7 @@ MODULE getTaskConverter
 !
 !  			Create template for control input file if does not exist
 !  			--------------------------------------------------------
-			write(STD_OUT,'(10X,A,A)') "ERROR::horsesConverter.convert does not exist. File is generated"
+			write(STD_OUT,'(10X,A,A,A)') "ERROR::", TRIM(filename), " does not exist. File is generated"
 			OPEN(newunit=fID,file=filename,status="new",action="write")
 			WRITE(fid,'(A)')'!//////////////////////////////////////////////////////////////////////////////////////////////////////////!'
 			WRITE(fid,'(A)')'!/////////////////////////////////////// HORSES3D Converter addons ////////////////////////////////////////!'

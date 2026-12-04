@@ -20,13 +20,22 @@
 		USE convertMesh2OF
 		USE convertVTK2Horses
         IMPLICIT NONE
-        character(LEN=LINE_LENGTH),  parameter  :: CONFIG_FILE ="horsesConverter.convert"
+        character(LEN=LINE_LENGTH),  parameter  :: DEFAULT_CONFIG_FILE ="horsesConverter.convert"
+        character(LEN=LINE_LENGTH)              :: CONFIG_FILE
         character(LEN=LINE_LENGTH)              :: meshFile1, boundaryFile1, resultFile1
 		character(LEN=LINE_LENGTH)              :: meshFile2, boundaryFile2, VTKfile
         INTEGER                                 :: polyOrder(3), tasktype
 		REAL(KIND=RP)           				:: Ref(4)
 		
 		CALL MPI_Process % Init
+!
+!  Control file name: first command-line argument, or default
+!  ----------------------------------------------------------
+        CONFIG_FILE = DEFAULT_CONFIG_FILE
+        IF (COMMAND_ARGUMENT_COUNT() >= 1) THEN
+           CALL GET_COMMAND_ARGUMENT(1, CONFIG_FILE)
+           CONFIG_FILE = TRIM(ADJUSTL(CONFIG_FILE))
+        END IF
 !
 !  Write Header Log
 !  ------------------------	
@@ -35,7 +44,7 @@
         write(STD_OUT,'(A,A)') "#                                                                                                  #"
         write(STD_OUT,'(A,A)') "#            HORSES3D High-Order (DG) Spectral Element Sequential Navier-Stokes Solver             #"
         write(STD_OUT,'(A,A)') "#        Convert .hsol to different Mesh, Mesh to OpenFOAM polyMesh, OpenFOAM VTK to .hsol         #"
-        write(STD_OUT,'(A,A)') "#                            input control file : horsesConverter.convert                          #"
+        write(STD_OUT,'(A,A)') "#         input control file : first argument (default: horsesConverter.convert)                   #"
         write(STD_OUT,'(A,A)') "#                                                                                                  #"
         write(STD_OUT,'(A,A)') "####################################################################################################"
         write(STD_OUT,'(A,A)') "\*------------------------------------------------------------------------------------------------*/"
