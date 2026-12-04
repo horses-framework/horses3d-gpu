@@ -13,9 +13,11 @@
 !           restored: the face storage is left stale, so the analytical Jacobian has
 !           to prolong the solution to the faces itself.
 !        3) The full analytical Jacobian (diagonal and off-diagonal blocks) is
-!           computed into a CSR matrix.
+!           computed into a CSR matrix. With BR1, only its diagonal blocks are
+!           available (block-Jacobi, Gauss-Lobatto nodes).
 !        4) Both are compared entry by entry, separately for the diagonal blocks and
-!           the off-diagonal (neighbour) blocks, relative to max|J|.
+!           the off-diagonal (neighbour) blocks, relative to max|J|. With BR1 only the
+!           diagonal blocks are checked.
 !        5) The products J·x of the analytical Jacobian with fixed vectors x (functions of
 !           the global element ID and the element DOF) are written to RESULTS/<case>.anjac.
 !
@@ -31,8 +33,9 @@
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
-!     volume integral, state gradient variables, no LES/SVV/shock capturing.
+!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
+!     blocks and Gauss-Lobatto nodes only), standard (non-split) volume integral, state gradient variables,
+!     no LES/SVV/shock capturing.
 !
 !//////////////////////////////////////////////////////////////////////////////////////
 !
@@ -165,6 +168,8 @@ program TestAnalyticalJacobian
    type(JxRecorder_t)         :: Jx                   ! Products J·x of the analytical Jacobian
    logical                    :: severalProcs
    character(len=LINE_LENGTH) :: JxFile               ! Products J·x of the serial run
+   logical                    :: blockDiagonal        ! Only the diagonal blocks (BR1)
+   character(len=LINE_LENGTH) :: viscousScheme
 
    call SetSolver(NAVIERSTOKES_SOLVER)
    call MPI_Process % Init
@@ -198,6 +203,10 @@ program TestAnalyticalJacobian
    if ( .not. success ) error stop "TestAnalyticalJacobian: mesh reading error"
 
    call Initialize_SpaceAndTimeMethods(controlVariables, sem)
+!
+!  The analytical Jacobian with BR1 only has the diagonal blocks (block-Jacobi)
+   viscousScheme = controlVariables % stringValueForKey(viscousDiscretizationKey, LINE_LENGTH)
+   blockDiagonal = ( trim(viscousScheme) == "BR1" )
    call UserDefinedFinalSetup(sem % mesh, thermodynamics, dimensionless, refValues)
    call sem % SetInitialCondition(controlVariables, initial_iteration, initial_time)
    time = initial_time
@@ -258,14 +267,14 @@ program TestAnalyticalJacobian
    call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
    call ScaleState(sem, 1.0_RP / 1.1_RP)
 !
-!  ***************************
-!  Analytical Jacobian (full)
-!  ***************************
+!  *****************************************************
+!  Analytical Jacobian (full, or diagonal blocks for BR1)
+!  *****************************************************
 !
    call Jan % construct(num_of_Rows = nDOF, withMPI = .false.)
    call AnJac % Configure(sem % mesh, NCONS, Jan)
    call AnJac % Compute(sem, NCONS, time, Jan, ComputeTimeDerivative, ComputeTimeDerivative, &
-                        BlockDiagonalized = .false.)
+                        BlockDiagonalized = blockDiagonal)
 !
 !  **********
 !  Comparison
@@ -273,7 +282,14 @@ program TestAnalyticalJacobian
 !
    call CompareMatrices(Jan, Jnum, scale, errDiag, errOff, maxOff)
 
-   if ( (errDiag / scale > TOL) .or. (errOff / scale > TOL) .or. (maxOff == 0.0_RP) ) then
+   if ( blockDiagonal ) then
+      write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
+      success = ( errDiag / scale <= TOL )
+   else
+      success = ( errDiag / scale <= TOL ) .and. ( errOff / scale <= TOL ) .and. ( maxOff > 0.0_RP )
+   end if
+
+   if ( .not. success ) then
       print*, "TestAnalyticalJacobian: FAILED"
       error stop 1
    end if
@@ -282,7 +298,7 @@ program TestAnalyticalJacobian
 !  Products J·x for the runs on several processes
 !  ----------------------------------------------
    call AnJac % Compute(sem, NCONS, time, Jx, ComputeTimeDerivative, ComputeTimeDerivative, &
-                        BlockDiagonalized = .false.)
+                        BlockDiagonalized = blockDiagonal)
    call WriteJx(trim(JxFile))
 
 #ifdef HAS_HDF5
@@ -309,7 +325,7 @@ contains
       call ScaleState(sem, 1.0_RP / 1.1_RP)
 
       call AnJac % Compute(sem, NCONS, time, Jx, ComputeTimeDerivative, ComputeTimeDerivative, &
-                           BlockDiagonalized = .false.)
+                           BlockDiagonalized = blockDiagonal)
       call ReadJx(trim(JxFile), yRef)
 
       do part = 1, 2
@@ -325,8 +341,16 @@ contains
       if ( MPI_Process % isRoot ) then
          write(STD_OUT,'(A,I0,A)') "TestAnalyticalJacobian: ", MPI_Process % nProcs, " processes, J·x compared with the serial run"
          write(STD_OUT,'(A,ES12.4)') "   max|J·x - (J·x)serial|/max|(J·x)serial|, diagonal blocks : ", err(1) / scl(1)
-         write(STD_OUT,'(A,ES12.4)') "   max|J·x - (J·x)serial|/max|(J·x)serial|, off-diagonal    : ", err(2) / scl(2)
-         write(STD_OUT,'(A,I0)')     "   processes with blocks of neighbours in other processes  : ", nRemote
+         if ( blockDiagonal ) then
+            write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
+         else
+            write(STD_OUT,'(A,ES12.4)') "   max|J·x - (J·x)serial|/max|(J·x)serial|, off-diagonal    : ", err(2) / scl(2)
+            write(STD_OUT,'(A,I0)')     "   processes with blocks of neighbours in other processes  : ", nRemote
+         end if
+      end if
+      if ( blockDiagonal ) then         ! No off-diagonal blocks
+         err(2) = 0.0_RP
+         nRemote = 1
       end if
       if ( (err(1) > TOL_MPI * scl(1)) .or. (err(2) > TOL_MPI * scl(2)) .or. (nRemote == 0) ) then
          if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: FAILED"
