@@ -1339,8 +1339,12 @@ module SpatialDiscretization
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
-                                       mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+               if (flowIsNavierStokes) then
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
+                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+               else
+                  viscousFlux = 0.0_RP
+               end if
                
                do eq =1, NCONS
 
@@ -1406,10 +1410,14 @@ module SpatialDiscretization
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
-                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                          mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
-                                          mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+                  if (flowIsNavierStokes) then
+                     call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
+                                             mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
+                                             mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
+                                             mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+                  else
+                     Flux = 0.0_RP
+                  end if
                   !$acc loop seq
                   do eq = 1, NCONS
               
@@ -1490,6 +1498,8 @@ module SpatialDiscretization
          type(Face)   , intent(inout) :: fc
          integer,       intent(in)    :: side
          
+         if (.not. flowIsNavierStokes) return
+
          call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
                                    fc % Nf(2), 0, &
                                    fc % storage(side) % Q , &
@@ -1511,8 +1521,15 @@ module SpatialDiscretization
          
          integer       :: i, j, eq
 
-         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
-                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         if (flowIsNavierStokes) then
+            call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                            ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &
@@ -1564,6 +1581,7 @@ module SpatialDiscretization
 !        Viscous fluxes
 !        --------------
 !
+         if (flowIsNavierStokes) then
          call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
                                    fc % Nf(2), 0, &
                                    fc % storage(1) % Q , &
@@ -1584,6 +1602,12 @@ module SpatialDiscretization
 
          call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
                                          ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &
@@ -1698,25 +1722,31 @@ module SpatialDiscretization
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
 
-               call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
-                                         mesh % faces(fID) % Nf(2), 0, &
-                                         mesh % faces(fID) % storage(1) % Q , &
-                                         mesh % faces(fID) % storage(1) % U_x, &
-                                         mesh % faces(fID) % storage(1) % U_y, &
-                                         mesh % faces(fID) % storage(1) % U_z, &
-                                         mesh % faces(fID) % storage(1) % mu_NS, &
-                                         mesh % faces(fID) % storage(1) % unStar)
-            
+               if (flowIsNavierStokes) then
+                  call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
+                                            mesh % faces(fID) % Nf(2), 0, &
+                                            mesh % faces(fID) % storage(1) % Q , &
+                                            mesh % faces(fID) % storage(1) % U_x, &
+                                            mesh % faces(fID) % storage(1) % U_y, &
+                                            mesh % faces(fID) % storage(1) % U_z, &
+                                            mesh % faces(fID) % storage(1) % mu_NS, &
+                                            mesh % faces(fID) % storage(1) % unStar)
 
-               !$acc loop vector collapse(2)
-               do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
-                  !$acc loop seq
-                  do eq = 1, NCONS
-                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
-                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
-                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
-                  end do
-               end do ; end do
+                  !$acc loop vector collapse(2)
+                  do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
+                     !$acc loop seq
+                     do eq = 1, NCONS
+                        mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
+                     end do
+                  end do ; end do
+               else
+                  !$acc loop vector collapse(3)
+                  do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1) ; do eq = 1, NCONS
+                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = 0.0_RP
+                  end do ; end do ; end do
+               end if
             end do
             !$acc end parallel loop 
 !$omp end do
