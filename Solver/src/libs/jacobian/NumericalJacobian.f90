@@ -138,7 +138,9 @@ contains
       call Stopwatch % Start("Numerical Jacobian construction")
 
 #ifdef _HAS_MPI_
-      withMPI = .true.
+!     Only when running on several processes (with one, there are no MPI faces and the
+!     serial path, which also supports the full CSR Jacobian, is valid)
+      withMPI = MPI_Process % doMPIAction
 #else
       withMPI = .false.
 #endif
