@@ -1,0 +1,142 @@
+name: CI HORSESCONVERTER
+
+########################################################################
+# Tests the horsesConverter addon (Solver/src/addons/horsesConverter).
+#
+# The three tasks are run on the small cases of Solver/test/AddOns/horsesConverter:
+#   * HorsesMesh2OF  : .hmesh -> OpenFOAM polyMesh        (foamFiles/constant/polyMesh/*)
+#   * OF2Horses      : OpenFOAM VTK result -> .hsol       (Result_OF.hsol)
+#   * MappingResult  : .hsol interpolated to another mesh (Result_interpolation.hsol)
+#
+# Besides checking that every task finishes and writes its output, the threaded builds
+# check REPRODUCIBILITY, which is what data races break:
+#   * HorsesMesh2OF and OF2Horses must give identical files with 1 and 4 OpenMP threads.
+#   * MappingResult must give identical files when run twice with the same number of threads.
+#     (Points lying on an interface between elements of the source mesh may legitimately be
+#      interpolated from either neighbour, so different thread counts are not compared.)
+########################################################################
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'Solver/src/addons/horsesConverter/**'
+      - 'Solver/src/addons/horses2tecplot/**'
+      - 'Solver/test/AddOns/horsesConverter/**'
+      - '.github/workflows/CI_horsesConverter.yml'
+  pull_request:
+    paths:
+      - 'Solver/src/addons/horsesConverter/**'
+      - 'Solver/src/addons/horses2tecplot/**'
+      - 'Solver/test/AddOns/horsesConverter/**'
+      - '.github/workflows/CI_horsesConverter.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { compiler: gfortran, mode: DEBUG,   comm: SEQUENTIAL, enable_threads: 'NO'  }
+          - { compiler: gfortran, mode: DEBUG,   comm: SEQUENTIAL, enable_threads: 'YES' }
+          - { compiler: gfortran, mode: RELEASE, comm: SEQUENTIAL, enable_threads: 'YES' }
+
+    name: HORSESCONVERTER - ${{ matrix.compiler }} - ${{ matrix.mode }} - threads ${{ matrix.enable_threads }}
+
+    env:
+      MAKE_FLAGS: MODE=${{ matrix.mode }} COMPILER=${{ matrix.compiler }} COMM=${{ matrix.comm }} ENABLE_THREADS=${{ matrix.enable_threads }} WITH_METIS=NO
+      TEST_DIR: Solver/test/AddOns/horsesConverter
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show ${{ matrix.compiler }} version
+        run: ${{ matrix.compiler }} --version
+
+      - name: Configure
+        working-directory: ./Solver
+        run: ./configure
+
+      # horses2tecplot is built first: horsesConverter links its Storage and sharedSpectralBasis objects
+      - name: Compile horsesConverter
+        working-directory: ./Solver
+        run: |
+          make allclean $MAKE_FLAGS
+          make ns $MAKE_FLAGS
+          make addons ADDONS="horses2tecplot horsesConverter" $MAKE_FLAGS
+          ls -l bin
+          [ -x bin/horsesConverter ] || { echo "bin/horsesConverter was not built"; exit 1; }
+
+########################################################################
+#######                  1) horsesMesh2OF                       ########
+########################################################################
+
+      - name: horsesMesh2OF - polyMesh is written
+        working-directory: ${{ env.TEST_DIR }}/HorsesMesh2OF
+        run: |
+          rm -rf foamFiles
+          OMP_NUM_THREADS=1 ./horsesConverter
+          for f in points faces owner neighbour boundary; do
+            [ -s foamFiles/constant/polyMesh/$f ] || { echo "Missing or empty polyMesh/$f"; exit 1; }
+          done
+          [ -f foamFiles/paraView.foam ] || { echo "Missing paraView.foam"; exit 1; }
+          mv foamFiles foamFiles_1thread
+        if: '!cancelled()'
+
+      - name: horsesMesh2OF - same polyMesh with 4 threads
+        working-directory: ${{ env.TEST_DIR }}/HorsesMesh2OF
+        run: |
+          rm -rf foamFiles
+          OMP_NUM_THREADS=4 ./horsesConverter
+          diff -r foamFiles foamFiles_1thread || { echo "polyMesh depends on the number of threads"; exit 1; }
+        if: '!cancelled()'
+
+########################################################################
+#######                     2) OF2Horses                        ########
+########################################################################
+
+      - name: OF2Horses - solution is written
+        working-directory: ${{ env.TEST_DIR }}/OF2Horses
+        run: |
+          rm -f Result_OF.hsol Result_OF_1thread.hsol
+          OMP_NUM_THREADS=1 ./horsesConverter
+          [ -s Result_OF.hsol ] || { echo "Missing or empty Result_OF.hsol"; exit 1; }
+          mv Result_OF.hsol Result_OF_1thread.hsol
+        if: '!cancelled()'
+
+      - name: OF2Horses - same solution with 4 threads
+        working-directory: ${{ env.TEST_DIR }}/OF2Horses
+        run: |
+          rm -f Result_OF.hsol
+          OMP_NUM_THREADS=4 ./horsesConverter
+          cmp Result_OF.hsol Result_OF_1thread.hsol || { echo "Result depends on the number of threads"; exit 1; }
+        if: '!cancelled()'
+
+########################################################################
+#######                  3) meshInterpolation                   ########
+########################################################################
+
+      - name: meshInterpolation - solution is written
+        working-directory: ${{ env.TEST_DIR }}/MappingResult
+        run: |
+          rm -f Result_interpolation.hsol Result_interpolation_run1.hsol
+          OMP_NUM_THREADS=1 ./horsesConverter
+          [ -s Result_interpolation.hsol ] || { echo "Missing or empty Result_interpolation.hsol"; exit 1; }
+          rm -f Result_interpolation.hsol
+          OMP_NUM_THREADS=4 ./horsesConverter
+          [ -s Result_interpolation.hsol ] || { echo "Missing or empty Result_interpolation.hsol (4 threads)"; exit 1; }
+          mv Result_interpolation.hsol Result_interpolation_run1.hsol
+        if: '!cancelled()'
+
+      - name: meshInterpolation - reproducible with the same number of threads
+        working-directory: ${{ env.TEST_DIR }}/MappingResult
+        run: |
+          rm -f Result_interpolation.hsol
+          OMP_NUM_THREADS=4 ./horsesConverter
+          cmp Result_interpolation.hsol Result_interpolation_run1.hsol || { echo "Result changes between identical runs"; exit 1; }
+        if: '!cancelled()'
