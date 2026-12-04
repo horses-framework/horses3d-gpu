@@ -72,6 +72,11 @@ module AnalyticalJacobian
       real(kind=RP), allocatable :: dQext_dQ  (:,:,:,:)    ! dQ⁻/dQ⁺           (NCONS,NCONS,0:Nf(1),0:Nf(2))
       real(kind=RP), allocatable :: dFv_dQ    (:,:,:,:)    ! -dFv*/dQ⁺         (NCONS,NCONS,0:Nf(1),0:Nf(2))
       real(kind=RP), allocatable :: dFv_dGradQ(:,:,:,:,:)  !  dFv*/d∇Q⁺        (NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2))
+!     Work arrays (base states, NCONS,0:Nf(1),0:Nf(2))
+      real(kind=RP), allocatable :: Qin(:,:,:)             ! Interior state
+      real(kind=RP), allocatable :: Qex(:,:,:)             ! External state
+      real(kind=RP), allocatable :: FStar2(:,:,:)          ! storage(2) % FStar on entry
+      real(kind=RP), allocatable :: Fv(:,:,:)              ! Boundary viscous flux
    end type BCJacobian_t
    type(BCJacobian_t), allocatable :: BCJacobians(:)      ! One per face (only allocated on boundary faces)
 #endif
@@ -658,13 +663,6 @@ contains
       !--------------------------------------------
       type(HexMesh), intent(inout) :: mesh
       !--------------------------------------------
-      type FaceBaseState_t
-         real(kind=RP), allocatable :: Qin(:,:,:)     ! Interior state
-         real(kind=RP), allocatable :: Qex(:,:,:)     ! External state
-         real(kind=RP), allocatable :: FStar2(:,:,:)  ! storage(2) % FStar on entry
-         real(kind=RP), allocatable :: Fv(:,:,:)      ! Boundary viscous flux
-      end type FaceBaseState_t
-      type(FaceBaseState_t), allocatable :: base(:)
       real(kind=RP), parameter :: eps = 1.e-8_RP
       integer :: zoneID, zonefID, fID, k, dir, Nf(2)
       !--------------------------------------------
@@ -680,25 +678,23 @@ contains
          if ( zone % no_of_faces == 0 ) cycle
          if ( .not. any(mesh % faces(zone % faces) % faceType == HMESH_BOUNDARY) ) cycle
 
-         allocate( base(zone % no_of_faces) )
 !
-!        Storage and base states
-!        -----------------------
+!        Storage (only allocated the first time, or if the polynomial order changes) and base states
+!        --------------------------------------------------------------------------------------------
          do zonefID = 1, zone % no_of_faces
             fID = zone % faces(zonefID)
             Nf  = mesh % faces(fID) % Nf
             call AllocateBCJacobian(BCJacobians(fID), Nf)
-            allocate( base(zonefID) % Qin   , source = mesh % faces(fID) % storage(1) % Q     )
-            allocate( base(zonefID) % Qex   , source = mesh % faces(fID) % storage(2) % Q     )
-            allocate( base(zonefID) % FStar2, source = mesh % faces(fID) % storage(2) % FStar )
-            allocate( base(zonefID) % Fv(NCONS,0:Nf(1),0:Nf(2)) )
+            BCJacobians(fID) % Qin    = mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2))
+            BCJacobians(fID) % FStar2 = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
          end do
 
          call ZoneExternalState(mesh, zoneID)
 
          do zonefID = 1, zone % no_of_faces
             fID = zone % faces(zonefID)
-            base(zonefID) % Qex = mesh % faces(fID) % storage(2) % Q
+            Nf  = mesh % faces(fID) % Nf
+            BCJacobians(fID) % Qex = mesh % faces(fID) % storage(2) % Q(:,0:Nf(1),0:Nf(2))
          end do
 !
 !        Jacobian of the external state: dQ⁻/dQ⁺
@@ -706,7 +702,8 @@ contains
          do k = 1, NCONS
             do zonefID = 1, zone % no_of_faces
                fID = zone % faces(zonefID)
-               mesh % faces(fID) % storage(1) % Q(k,:,:) = base(zonefID) % Qin(k,:,:) + eps
+               Nf  = mesh % faces(fID) % Nf
+               mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:) + eps
             end do
 
             call ZoneExternalState(mesh, zoneID)
@@ -715,8 +712,8 @@ contains
                fID = zone % faces(zonefID)
                Nf  = mesh % faces(fID) % Nf
                BCJacobians(fID) % dQext_dQ(:,k,:,:) = ( mesh % faces(fID) % storage(2) % Q(:,0:Nf(1),0:Nf(2)) &
-                                                       - base(zonefID) % Qex(:,0:Nf(1),0:Nf(2)) ) / eps
-               mesh % faces(fID) % storage(1) % Q(k,:,:) = base(zonefID) % Qin(k,:,:)
+                                                       - BCJacobians(fID) % Qex ) / eps
+               mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:)
             end do
          end do
 !
@@ -727,13 +724,14 @@ contains
             do zonefID = 1, zone % no_of_faces
                fID = zone % faces(zonefID)
                Nf  = mesh % faces(fID) % Nf
-               base(zonefID) % Fv = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
+               BCJacobians(fID) % Fv = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
             end do
 
             do k = 1, NCONS
                do zonefID = 1, zone % no_of_faces
                   fID = zone % faces(zonefID)
-                  mesh % faces(fID) % storage(1) % Q(k,:,:) = base(zonefID) % Qin(k,:,:) + eps
+                  Nf  = mesh % faces(fID) % Nf
+                  mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:) + eps
                end do
 
                call ZoneViscousFlux(mesh, zoneID, 0, 0, eps)
@@ -741,8 +739,8 @@ contains
                do zonefID = 1, zone % no_of_faces
                   fID = zone % faces(zonefID)
                   Nf  = mesh % faces(fID) % Nf
-                  BCJacobians(fID) % dFv_dQ(:,k,:,:) = - ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - base(zonefID) % Fv ) / eps
-                  mesh % faces(fID) % storage(1) % Q(k,:,:) = base(zonefID) % Qin(k,:,:)
+                  BCJacobians(fID) % dFv_dQ(:,k,:,:) = - ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
+                  mesh % faces(fID) % storage(1) % Q(k,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin(k,:,:)
                end do
             end do
 
@@ -752,7 +750,7 @@ contains
                do zonefID = 1, zone % no_of_faces
                   fID = zone % faces(zonefID)
                   Nf  = mesh % faces(fID) % Nf
-                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - base(zonefID) % Fv ) / eps
+                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
                end do
             end do           ; end do
          end if
@@ -761,15 +759,14 @@ contains
 !        ------------------
          do zonefID = 1, zone % no_of_faces
             fID = zone % faces(zonefID)
-            mesh % faces(fID) % storage(1) % Q     = base(zonefID) % Qin
-            mesh % faces(fID) % storage(2) % Q     = base(zonefID) % Qex
-            mesh % faces(fID) % storage(2) % FStar = base(zonefID) % FStar2
+            Nf  = mesh % faces(fID) % Nf
+            mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qin
+            mesh % faces(fID) % storage(2) % Q    (:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % Qex
+            mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) = BCJacobians(fID) % FStar2
             !$acc update device(mesh % faces(fID) % storage(1) % Q)
             !$acc update device(mesh % faces(fID) % storage(2) % Q)
             !$acc update device(mesh % faces(fID) % storage(2) % FStar)
          end do
-
-         deallocate(base)
 
          end associate
       end do
@@ -785,12 +782,16 @@ contains
 
       if ( allocated(self % dQext_dQ) ) then
          if ( (ubound(self % dQext_dQ, dim=3) == Nf(1)) .and. (ubound(self % dQext_dQ, dim=4) == Nf(2)) ) return
-         deallocate(self % dQext_dQ, self % dFv_dQ, self % dFv_dGradQ)
+         deallocate(self % dQext_dQ, self % dFv_dQ, self % dFv_dGradQ, self % Qin, self % Qex, self % FStar2, self % Fv)
       end if
 
       allocate( self % dQext_dQ  (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
       allocate( self % dFv_dQ    (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
       allocate( self % dFv_dGradQ(NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2)) )
+      allocate( self % Qin       (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % Qex       (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % FStar2    (NCONS,           0:Nf(1),0:Nf(2)) )
+      allocate( self % Fv        (NCONS,           0:Nf(1),0:Nf(2)) )
       self % dQext_dQ   = 0.0_RP
       self % dFv_dQ     = 0.0_RP
       self % dFv_dGradQ = 0.0_RP
