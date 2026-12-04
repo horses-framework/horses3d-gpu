@@ -41,6 +41,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./Euler/TaylorGreenKEPEC \
             ./Euler/IsentropicVortex \
             ./Euler/Cylinder_ErrorEstimation_pAdaptationRL \
+            ./Euler/IsentropicVortexSRF \
             ./NavierStokes/UniformFlow \
             ./NavierStokes/Convergence \
             ./NavierStokes/Convergence_energy \
@@ -106,6 +107,8 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/ABLBoundaryMapping \
             ./NavierStokes/ActuatorLineController \
             ./NavierStokes/RotaryPeriodic \
+            ./NavierStokes/SRFBlade \
+            ./NavierStokes/SRFPeriodic \
             ./NavierStokes/Channel \
             ./NavierStokes/Channel64 \
             ./IncompressibleNS/Convergence \
