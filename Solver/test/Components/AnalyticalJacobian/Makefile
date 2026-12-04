@@ -14,7 +14,7 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
-CONTROL_FILE  := AnalyticalJacobian.control
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
 OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
@@ -33,6 +33,6 @@ unittest: ./bin/$(PROG_UNITTEST)
 
 run-unittest: unittest
 	@mkdir -p ./RESULTS ./MESH
-	./bin/$(PROG_UNITTEST) $(CONTROL_FILE)
+	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
 
 .PHONY: unittest run-unittest
