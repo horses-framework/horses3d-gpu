@@ -20,6 +20,7 @@ MODULE convertVTK2Horses
 	use foamResultVTKStorageConverter
 	use PolynomialInterpAndDerivsModule
 	use convertSolution	
+	INTEGER, PARAMETER :: KD_LEAF = 8
 !
 !     ========
       CONTAINS
@@ -47,12 +48,17 @@ MODULE convertVTK2Horses
             integer                                    :: eID, pointID
             real(kind=RP)                              :: x(NDIM)
 			real(kind=RP)                              :: xi(0:Nout(1)), eta(0:Nout(2)), zeta(0:Nout(3))
-            integer                                    :: i, j, k, ii, fid, iSol, pIDstart, pIDstartGlobal, counter
-			integer                       			   :: pos, pos2, pointIDMinErr
+            integer                                    :: i, j, k, fid, iSol, counter, nPrint, nNow, nOutTol, nPts
+			integer                       			   :: pos, pos2
 			character(len=LINE_LENGTH) 				   :: dir, time
 			real(kind=RP), parameter   				   :: TOL = 0.0001_RP
-			real(kind=RP)						   :: MIN_ERR = 10
 			real(kind=RP)                                              :: MAX_ERR = 0_RP
+			real(kind=RP)                              :: bestErr
+			integer, allocatable                       :: perm(:)
+			real(kind=RP), parameter                   :: BIN_EDGES(6) = [1.0e-6_RP, 1.0e-5_RP, 1.0e-4_RP, 1.0e-3_RP, 1.0e-2_RP, 1.0e-1_RP]
+			integer                                    :: hist(7), ib, locEID, worstEID, fidBad, nBad
+			real(kind=RP)                              :: locMax, locX(3), worstErr, worstX(3), sumErr
+			real(kind=RP)                              :: bbMin(3), bbMax(3), vMin(3), vMax(3), floatErr
 			logical                                                    :: OutofTol=.false.	 
 			
 !
@@ -164,61 +170,125 @@ MODULE convertVTK2Horses
          write(STD_OUT,'(30X,A,A30,F7.3)') "->","Reference Temperature: ", mesh % refs(T_REF)
          write(STD_OUT,'(30X,A,A30,F7.3)') "->","Reference Mach number: ", mesh % refs(MACH_REF)
 
+		 write(STD_OUT,'(30X,A,A30)') "->","Building search tree of VTK points: "
+		 nPts = VTKresult % nPoints
+		 allocate(perm(nPts))
+		 do i = 1, nPts
+			perm(i) = i
+		 end do
+		 call buildKDTree(perm, VTKresult % x % data, 1, nPts, 0)
+
 		 write(STD_OUT,'(30X,A,A30)') "->","Looking for element points: "
-		 pIDstartGlobal=0
 		 counter=0
-!$omp parallel do schedule(runtime) default(private) shared(mesh, VTKresult, counter, MAX_ERR, MIN_ERR, OutofTol) firstprivate(pIDstartGlobal)		 
+		 nOutTol=0
+		 hist=0
+		 sumErr=0.0_RP
+		 bbMin= huge(1.0_RP)
+		 bbMax=-huge(1.0_RP)
+		 worstErr=-1.0_RP
+		 worstEID=0
+		 worstX=0.0_RP
+		 nBad=0
+		 open(newunit=fidBad, file="Result_OF_unmatched_nodes.csv", status="replace", action="write")
+		 write(fidBad,'(A)') "x,y,z,error,element"
+		 nPrint = max(1, int(mesh % no_of_elements/10))
+!        Each node of the horses mesh takes the data of the closest VTK point (max-norm distance).
+!        The tree is only read inside the parallel region. Statistics are reductions.
+!$omp parallel default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol, worstErr, worstEID, worstX, fidBad, nBad) reduction(max:MAX_ERR,bbMax) reduction(min:bbMin) reduction(+:nOutTol,sumErr,hist)
+		 locMax = -1.0_RP
+		 locEID = 0
+		 locX   = 0.0_RP
+!$omp do schedule(dynamic,256)
 		 DO eID=1, mesh % no_of_elements
-			pIDstart=pIDstartGlobal
-			
-!$omp critical
-		    counter = counter + 1
-			IF (mod(counter,int(mesh % no_of_elements/10)).eq.0)then
-				write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Elements: ", counter," of ", mesh % no_of_elements
-			END IF			
-!$omp end critical
+!$omp atomic capture
+			counter = counter + 1
+			nNow = counter
+!$omp end atomic
+			IF (mod(nNow,nPrint).eq.0)then
+!$omp critical (progressOF2Horses)
+				write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Elements: ", nNow," of ", mesh % no_of_elements
+!$omp end critical (progressOF2Horses)
+			END IF
 
 			e => mesh % elements(eID) 
 			allocate( e % Qout(1:5,0:e % Nout(1),0:e % Nout(2),0:e % Nout(3)) )
 			e % Qout=0.0_RP
 			DO k = 0, e % Nout(3) ; DO j = 0, e % Nout(2) ; DO i = 0, e % Nout(1)
 				x= e % xOut (:,i,j,k)
-				MIN_ERR=10			  
-				DO ii=1, VTKresult % nPoints
-					pointID = pIDstart+INT((-1_RP)**(ii+1_RP)*CEILING(real(ii)/2_RP))
-					if (pointID.le.0) pointID=pointID+VTKresult % nPoints
-				    if (pointID.gt.VTKresult % nPoints) pointID=pointID-VTKresult % nPoints
-					if ( maxval(abs(VTKresult % x % data(1:3,pointID)-x)).lt.MIN_ERR) then 
-						pointIDMinErr = pointID
-						MIN_ERR	= maxval(abs(VTKresult % x % data(1:3,pointID)-x))
-						if ( maxval(abs(VTKresult % x % data(1:3,pointID)-x)).lt.TOL) then
-							e % Qout(1:5,i,j,k)=VTKresult % Q(1:5,pointID)
-							pIDstart=pointID
-							GO TO 10
-						end if
+				bestErr = huge(1.0_RP)
+				pointID = 1
+				call nearestKDTree(perm, VTKresult % x % data, 1, nPts, 0, x, bestErr, pointID)
+				e % Qout(1:5,i,j,k)=VTKresult % Q(1:5,pointID)
+				bbMin = min(bbMin, x)
+				bbMax = max(bbMax, x)
+				sumErr = sumErr + bestErr
+				ib = 1 + count(bestErr .ge. BIN_EDGES)
+				hist(ib) = hist(ib) + 1
+				if (bestErr.gt.locMax) then
+					locMax = bestErr
+					locEID = eID
+					locX   = x
+				end if
+				if (bestErr.ge.1.0e-3_RP) then
+!$omp critical (badNodes)
+					if (nBad.lt.2000000) then
+						nBad = nBad + 1
+						write(fidBad,'(3(ES14.6,","),ES12.4,",",I10)') x, bestErr, eID
 					end if
-					if (ii.eq.VTKresult % nPoints) then 
-						e % Qout(1:5,i,j,k)=VTKresult % Q(1:5,pointIDMinErr )
-						pIDstart=pointID
-						if (MIN_ERR.gt.MAX_ERR) then
-							MAX_ERR=MIN_ERR
-						end if 
-						if (.not.OutofTol) then
-							write(STD_OUT,'(10X,A)')"WARNING - Outside tolerance - closest point selected"
-							write(STD_OUT,'(10X,A)')"CHECK   - Mesh and polynomial used in horsesMesh2OF and OF2Horses"
-							OutofTol=.true.
-						end if 
-					end if 
-				END DO 
-10                              CONTINUE
+!$omp end critical (badNodes)
+				end if
+				if (bestErr.gt.TOL) then
+					nOutTol = nOutTol + 1
+					if (bestErr.gt.MAX_ERR) MAX_ERR=bestErr
+!$omp critical (outOfTolWarning)
+					if (.not.OutofTol) then
+						write(STD_OUT,'(10X,A)')"WARNING - Outside tolerance - closest point selected"
+						write(STD_OUT,'(10X,A)')"CHECK   - Mesh and polynomial used in horsesMesh2OF and OF2Horses"
+						OutofTol=.true.
+					end if
+!$omp end critical (outOfTolWarning)
+				end if
 			end do               ; end do                ; end do
-			pIDstartGlobal=pIDstart
 		 END DO 
-!$omp end parallel do
+!$omp end do
+!$omp critical (worstNode)
+		 if (locMax.gt.worstErr) then
+			worstErr = locMax
+			worstEID = locEID
+			worstX   = locX
+		 end if
+!$omp end critical (worstNode)
+!$omp end parallel
+		deallocate(perm)
+		close(fidBad)
+!
+!        Match diagnostics
+!        -----------------
+		vMin = minval(VTKresult % x % data, dim=2)
+		vMax = maxval(VTKresult % x % data, dim=2)
+		floatErr = 0.5_RP*epsilon(1.0)*max(maxval(abs(vMin)), maxval(abs(vMax)))
+		write(STD_OUT,'(/)')
+		write(STD_OUT,'(10X,A)') "Match diagnostics (max-norm distance from each mesh node to the closest VTK point):"
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  min: ", vMin
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  max: ", vMax
+		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  min: ", bbMin
+		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  max: ", bbMax
+		write(STD_OUT,'(15X,A,ES13.5)')  "Approx. float rounding of the VTK coordinates: ", floatErr
+		write(STD_OUT,'(15X,A,ES13.5)')  "Mean error: ", sumErr/real(max(1,sum(hist)),RP)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-6 : ", hist(1)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-5 : ", hist(2)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-4 : ", hist(3)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-3 : ", hist(4)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-2 : ", hist(5)
+		write(STD_OUT,'(15X,A,I12)') "error <  1e-1 : ", hist(6)
+		write(STD_OUT,'(15X,A,I12)') "error >= 1e-1 : ", hist(7)
+		write(STD_OUT,'(15X,A,I10,A)') "Nodes with error >= 1e-3 written to Result_OF_unmatched_nodes.csv: ", nBad, " (at most 2000000)"
+		write(STD_OUT,'(15X,A,I10,A,3ES13.5,A,ES13.5)') "Worst node: element ", worstEID, " at ", worstX, "  error ", worstErr
 		if (OutofTol) then
 			write(STD_OUT,'(10X,A,F10.6)')"Default tolerance for nodes= ", TOL
 			write(STD_OUT,'(10X,A,F10.6)')"Maximum error due to unmatch location= ", MAX_ERR
-		end if				  
+			write(STD_OUT,'(10X,A,I12)')"Number of nodes outside tolerance= ", nOutTol
+		end if
 !
 !        	Write Solution of VTK result to .hsol
 !        	-------------------------------------	
@@ -230,5 +300,111 @@ MODULE convertVTK2Horses
 			
 			nullify(e)
         END SUBROUTINE convertOFVTK2Horses
+
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     ---------------------------------------------------------------------
+!     Implicit kd-tree on a permutation of the points: perm(lo:hi) is split
+!     at its median (perm(mid)) along axis mod(depth,3)+1. Used to find the
+!     closest point in max-norm (Chebyshev) distance.
+!     ---------------------------------------------------------------------
+      RECURSIVE SUBROUTINE buildKDTree(perm, pts, lo, hi, depth)
+         IMPLICIT NONE
+         INTEGER      , INTENT(INOUT) :: perm(:)
+         REAL(KIND=RP), INTENT(IN)    :: pts(:,:)
+         INTEGER      , INTENT(IN)    :: lo, hi, depth
+         INTEGER                      :: axis, mid
+
+         IF (hi-lo+1 .le. KD_LEAF) RETURN
+         axis = mod(depth,3)+1
+         mid  = (lo+hi)/2
+         CALL selectKthKD(perm, pts, axis, lo, hi, mid)
+         CALL buildKDTree(perm, pts, lo, mid-1, depth+1)
+         CALL buildKDTree(perm, pts, mid+1, hi, depth+1)
+      END SUBROUTINE buildKDTree
+!
+!     Quickselect (Hoare): afterwards perm(mid) holds the k-th coordinate along axis,
+!     perm(lo:mid-1) are <= and perm(mid+1:hi) are >=
+      SUBROUTINE selectKthKD(perm, pts, axis, lo, hi, k)
+         IMPLICIT NONE
+         INTEGER      , INTENT(INOUT) :: perm(:)
+         REAL(KIND=RP), INTENT(IN)    :: pts(:,:)
+         INTEGER      , INTENT(IN)    :: axis, lo, hi, k
+         INTEGER                      :: l, r, i, j, t
+         REAL(KIND=RP)                :: pivot
+
+         l = lo
+         r = hi
+         DO WHILE (l .lt. r)
+            pivot = pts(axis, perm((l+r)/2))
+            i = l
+            j = r
+            DO
+               DO WHILE (pts(axis,perm(i)) .lt. pivot)
+                  i = i + 1
+               END DO
+               DO WHILE (pts(axis,perm(j)) .gt. pivot)
+                  j = j - 1
+               END DO
+               IF (i .le. j) THEN
+                  t = perm(i) ; perm(i) = perm(j) ; perm(j) = t
+                  i = i + 1
+                  j = j - 1
+               END IF
+               IF (i .gt. j) EXIT
+            END DO
+            IF (k .le. j) THEN
+               r = j
+            ELSE IF (k .ge. i) THEN
+               l = i
+            ELSE
+               EXIT
+            END IF
+         END DO
+      END SUBROUTINE selectKthKD
+!
+!     Closest point to x: on entry best is an upper bound of the distance (e.g. huge)
+      RECURSIVE SUBROUTINE nearestKDTree(perm, pts, lo, hi, depth, x, best, bestID)
+         IMPLICIT NONE
+         INTEGER      , INTENT(IN)    :: perm(:)
+         REAL(KIND=RP), INTENT(IN)    :: pts(:,:)
+         INTEGER      , INTENT(IN)    :: lo, hi, depth
+         REAL(KIND=RP), INTENT(IN)    :: x(3)
+         REAL(KIND=RP), INTENT(INOUT) :: best
+         INTEGER      , INTENT(INOUT) :: bestID
+         INTEGER                      :: axis, mid, ii, pID
+         REAL(KIND=RP)                :: d, diff
+
+         IF (hi-lo+1 .le. KD_LEAF) THEN
+            DO ii = lo, hi
+               d = maxval(abs(pts(1:3,perm(ii)) - x))
+               IF (d .lt. best) THEN
+                  best   = d
+                  bestID = perm(ii)
+               END IF
+            END DO
+            RETURN
+         END IF
+
+         axis = mod(depth,3)+1
+         mid  = (lo+hi)/2
+         pID  = perm(mid)
+         d    = maxval(abs(pts(1:3,pID) - x))
+         IF (d .lt. best) THEN
+            best   = d
+            bestID = pID
+         END IF
+
+         diff = x(axis) - pts(axis,pID)
+         IF (diff .lt. 0.0_RP) THEN
+            CALL nearestKDTree(perm, pts, lo, mid-1, depth+1, x, best, bestID)
+            IF (-diff .lt. best) CALL nearestKDTree(perm, pts, mid+1, hi, depth+1, x, best, bestID)
+         ELSE
+            CALL nearestKDTree(perm, pts, mid+1, hi, depth+1, x, best, bestID)
+            IF (diff .lt. best) CALL nearestKDTree(perm, pts, lo, mid-1, depth+1, x, best, bestID)
+         END IF
+      END SUBROUTINE nearestKDTree
+
 
 END MODULE convertVTK2Horses
