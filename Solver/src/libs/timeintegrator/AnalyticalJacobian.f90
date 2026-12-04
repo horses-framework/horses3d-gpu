@@ -1457,7 +1457,7 @@ contains
                         + spAEta  % hatD(j1,j2) * e % geom % invJacobian(i1,j2,k12) *                                                  &
                            (  spAXi   % hatD(i1,i2) * dot_product( Gvec_eta , e % geom % jGradXi  (:,i2,j2,k12) )                      &
                             - (  spAXi   % b(i1,LEFT  ) * spAXi   % v(i2,LEFT  ) * matmul( dot_product( Gvec_eta , nL(:,j2,k12) ), JacL(:,:,j2,k12) ) &
-                               + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_eta , nR(:,j2,k12) ), JacL(:,:,j2,k12) ) &
+                               + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_eta , nR(:,j2,k12) ), JacR(:,:,j2,k12) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
