@@ -75,7 +75,7 @@ program TestAnalyticalJacobian
 !
 !  Comparison
 !  ----------
-   real(kind=RP), allocatable :: Rp(:), Rm(:), Jfd(:), Jan(:)
+   real(kind=RP), allocatable :: Rplus(:), Rminus(:), Jfd(:), Jan(:)
    real(kind=RP)              :: h, q0, scale, errDiag, errOff, maxDiag, maxOff, absDiff
    integer                    :: col, row, eID, loc, ijkl(4), k, worstDiag(2), worstOff(2)
 
@@ -118,6 +118,7 @@ program TestAnalyticalJacobian
    call UserDefinedFinalSetup(sem % mesh, thermodynamics, dimensionless, refValues)
    call sem % SetInitialCondition(controlVariables, initial_iteration, initial_time)
    time = initial_time
+   sem % particles % active = .false.     ! No default value (main.f90 reads it from the control file)
 !
 !  Non-uniform state
 !  -----------------
@@ -144,7 +145,7 @@ program TestAnalyticalJacobian
 !  comparison with the analytical one (computed below)
 !  *****************************************************
 !
-   allocate( Rp(nDOF), Rm(nDOF), Jfd(nDOF), Jan(nDOF) )
+   allocate( Rplus(nDOF), Rminus(nDOF), Jfd(nDOF), Jan(nDOF) )
 !
 !  The finite differences go first: the faces are left with a perturbed state
 !  and the analytical Jacobian has to update them. Store the columns meanwhile.
@@ -162,13 +163,13 @@ program TestAnalyticalJacobian
          h    = REL_STEP * max(1.0_RP, abs(q0))
 
          e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0 + h
-         call EvaluateResidual(Rp)
+         call EvaluateResidual(Rplus)
          e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0 - h
-         call EvaluateResidual(Rm)
+         call EvaluateResidual(Rminus)
          e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0
          end associate
 
-         JfdAll(:,col) = (Rp - Rm) / (2.0_RP * h)
+         JfdAll(:,col) = (Rplus - Rminus) / (2.0_RP * h)
       end do
 !
 !     **************************
@@ -238,7 +239,7 @@ program TestAnalyticalJacobian
 contains
 !
 !  --------------------------------------------------------------------------
-!  Q = smooth, non-uniform field: rho, u, v, w and T vary by O(10-30%)
+!  Q = smooth, non-uniform field: rho, u, v, w and T vary by O(10-50%)
 !  --------------------------------------------------------------------------
    subroutine SetNonUniformState(sem)
       implicit none
@@ -253,9 +254,11 @@ contains
          do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
             x   = e % geom % x(:,i,j,k)
             rho = 1.0_RP + 0.15_RP * sin(a(1)*x(1)) * cos(a(2)*x(2)) + 0.05_RP * sin(a(3)*x(3))
+!           The velocity components never vanish: |v·n| in the Lax-Friedrichs constant is not
+!           differentiable at v·n = 0, where finite differences and the Jacobian legitimately differ
             u(1) = 1.0_RP + 0.30_RP * sin(a(2)*x(2) + 0.3_RP) * cos(a(3)*x(3))
-            u(2) = 0.40_RP * cos(a(1)*x(1)) * sin(a(3)*x(3) + 0.7_RP)
-            u(3) = 0.30_RP * sin(a(1)*x(1) + a(2)*x(2))
+            u(2) = 0.6_RP + 0.30_RP * cos(a(1)*x(1)) * sin(a(3)*x(3) + 0.7_RP)
+            u(3) = 0.5_RP + 0.25_RP * sin(a(1)*x(1) + a(2)*x(2))
             T    = 1.0_RP + 0.30_RP * cos(a(1)*x(1) - 0.5_RP) * sin(a(2)*x(2) + a(3)*x(3))
             p    = rho * T / dimensionless % gammaM2       ! p = rho*T/(gamma M^2) (dimensionless)
             e % storage % Q(IRHO,i,j,k)        = rho
