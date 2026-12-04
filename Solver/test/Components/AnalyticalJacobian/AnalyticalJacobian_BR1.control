@@ -1,6 +1,7 @@
 /* Analytical (diagonal blocks) vs. numerical Jacobian, BR1 and Gauss-Lobatto nodes: 3x3x3 affine box with walls, inflow and outflow */
 Flow equations          = "NS"
 mesh file name          = "../../TestMeshes/Box27.mesh"
+partitioning            = SFC   ! Only used with several MPI processes (mpirun -np 2)
 Polynomial order        = 2
 Discretization nodes    = Gauss-Lobatto
 Number of time steps    = 0

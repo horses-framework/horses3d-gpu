@@ -15,6 +15,9 @@ include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
 CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
+# With COMM=PARALLEL, the BR1 (block-diagonal) case also runs on 2 processes (MPI faces)
+CONTROL_MPI   := AnalyticalJacobian_BR1.control
+MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
 OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
@@ -34,5 +37,8 @@ unittest: ./bin/$(PROG_UNITTEST)
 run-unittest: unittest
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
+ifeq ($(COMM),PARALLEL)
+	@echo "Running $(CONTROL_MPI) on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $(CONTROL_MPI)
+endif
 
 .PHONY: unittest run-unittest
