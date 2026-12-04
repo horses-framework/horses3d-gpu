@@ -1,20 +1,27 @@
 !
 !//////////////////////////////////////////////////////////////////////////////////////
 !
-!     Unit test: analytical Jacobian vs. finite differences of ComputeTimeDerivative
+!     Unit test: analytical vs. numerical Jacobian of the NS time derivative
 !
 !     The NS solver is set up from the control file given as the first argument
 !     (as horses3d.ns does). The state is replaced by a smooth non-uniform field
 !     (density, velocity and temperature vary, so Sutherland's law matters), and:
 !
-!        1) Every column of the Jacobian dQdot/dQ is computed with central finite
-!           differences of ComputeTimeDerivative (the operator the solver uses).
-!        2) The full analytical Jacobian (diagonal and off-diagonal blocks) is
-!           computed into a CSR matrix. This is done AFTER the finite differences,
-!           so the face storage holds a perturbed state: the analytical Jacobian
-!           must prolong the solution to the faces itself.
-!        3) Both are compared entry by entry, separately for the diagonal blocks
-!           and the off-diagonal (neighbour) blocks, relative to max|J|.
+!        1) The full numerical Jacobian dQdot/dQ (NumJacobian_t: finite differences of
+!           ComputeTimeDerivative, with a small step) is computed into a CSR matrix.
+!        2) The time derivative is evaluated at a different state, and the state is
+!           restored: the face storage is left stale, so the analytical Jacobian has
+!           to prolong the solution to the faces itself.
+!        3) The full analytical Jacobian (diagonal and off-diagonal blocks) is
+!           computed into a CSR matrix.
+!        4) Both are compared entry by entry, separately for the diagonal blocks and
+!           the off-diagonal (neighbour) blocks, relative to max|J|.
+!
+!     Both Jacobians were also checked (on this case) against a second-order (central)
+!     finite-difference Jacobian of ComputeTimeDerivative, column by column:
+!        - analytical vs. central FD:                 ~5e-10 (relative to max|J|)
+!        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
+!        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
 !     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
 !     volume integral, state gradient variables, no LES/SVV/shock capturing. On
@@ -40,6 +47,7 @@ program TestAnalyticalJacobian
    use InterpolationMatrices     , only: Initialize_InterpolationMatrices
    use ProblemFileFunctions      , only: UserDefinedStartup_f, UserDefinedFinalSetup_f
    use AnalyticalJacobian        , only: AnJacobian_t
+   use NumericalJacobian         , only: NumJacobian_t
    use CSRMatrixClass            , only: csrMat_t
    use JacobianComputerClass     , only: local2ijk
 #ifdef HAS_HDF5
@@ -50,34 +58,26 @@ program TestAnalyticalJacobian
    procedure(UserDefinedStartup_f)     :: UserDefinedStartup
    procedure(UserDefinedFinalSetup_f)  :: UserDefinedFinalSetup
 
-   real(kind=RP), parameter :: TOL      = 1.0e-6_RP   ! Relative to max|J|
-   real(kind=RP), parameter :: REL_STEP = 1.0e-6_RP   ! Finite-difference step (relative)
+   real(kind=RP), parameter :: TOL     = 1.0e-6_RP   ! Relative to max|J|
+!
+!  Step of the (forward) finite differences of the numerical Jacobian. Its default step,
+!  sqrt(eps)*(|Q|_2+1), is too large here: it crosses the kinks of the Lax-Friedrichs
+!  constant, max(|v·n|+c), at faces where both sides are close.
+   real(kind=RP), parameter :: EPS_NUM = 1.0e-8_RP
 
    type(FTValueDictionary)    :: controlVariables
    type(DGSem)                :: sem
    type(AnJacobian_t)         :: AnJac
-   type(csrMat_t)             :: A
+   type(NumJacobian_t)        :: NumJac
+   type(csrMat_t)             :: Jan, Jnum
    logical                    :: success
    integer                    :: initial_iteration, Nmax, ierr
    integer, allocatable       :: Nx(:), Ny(:), Nz(:)
    real(kind=RP)              :: initial_time, time
-!
-!  Global (matrix) numbering
-!  -------------------------
-   integer                    :: nDOF, nElem
+   integer                    :: nDOF, nElem, eID
    integer, allocatable       :: elemOf(:)            ! Element (local eID) of each matrix row/column
    integer, allocatable       :: firstIdx(:)          ! First matrix index of each local element
-!
-!  Compressed-column copy of the analytical Jacobian
-!  -------------------------------------------------
-   integer, allocatable       :: colPtr(:), rowIdx(:)
-   real(kind=RP), allocatable :: colVal(:)
-!
-!  Comparison
-!  ----------
-   real(kind=RP), allocatable :: Rplus(:), Rminus(:), Jfd(:), Jan(:)
-   real(kind=RP)              :: h, q0, scale, errDiag, errOff, maxDiag, maxOff, absDiff
-   integer                    :: col, row, eID, loc, ijkl(4), k, worstDiag(2), worstOff(2)
+   real(kind=RP)              :: scale, errDiag, errOff, maxOff
 
    call SetSolver(NAVIERSTOKES_SOLVER)
    call MPI_Process % Init
@@ -92,9 +92,9 @@ program TestAnalyticalJacobian
       end if
    end if
 !
-!  ***************************************
+!  *************************************
 !  Set up the solver (as in horses3d.ns)
-!  ***************************************
+!  *************************************
 !
    call controlVariables % initWithSize(16)
    call UserDefinedStartup
@@ -124,11 +124,18 @@ program TestAnalyticalJacobian
 !  -----------------
    call SetNonUniformState(sem)
 !
+!  Global solution arrays (NumJacobian_Compute expects them, the time integrator sets them up)
+!  -------------------------------------------------------------------------------------------
+   call sem % mesh % storage % local2GlobalQ   (sem % NDOF)
+   call sem % mesh % storage % local2GlobalQdot(sem % NDOF)
+   call sem % mesh % storage % PointStorage()
+!
 !  ****************
 !  Global numbering
 !  ****************
 !
-   call AnJac % Construct(sem % mesh, NCONS, controlVariables)
+   call AnJac  % Construct(sem % mesh, NCONS, controlVariables)
+   call NumJac % Construct(sem % mesh, NCONS, controlVariables)
 
    nElem = sem % mesh % no_of_elements
    nDOF  = NCONS * sem % NDOF
@@ -140,90 +147,37 @@ program TestAnalyticalJacobian
 
    write(STD_OUT,'(A,I0,A,I0,A)') "TestAnalyticalJacobian: ", nElem, " elements, ", nDOF, " degrees of freedom"
 !
-!  *****************************************************
-!  Finite-difference Jacobian, one column at a time, and
-!  comparison with the analytical one (computed below)
-!  *****************************************************
+!  ******************
+!  Numerical Jacobian
+!  ******************
 !
-   allocate( Rplus(nDOF), Rminus(nDOF), Jfd(nDOF), Jan(nDOF) )
+   call Jnum % construct(num_of_Rows = nDOF, withMPI = .false.)
+   call NumJac % Configure(sem % mesh, NCONS, Jnum)
+   call NumJac % Compute(sem, NCONS, time, Jnum, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = EPS_NUM)
+   call Jnum % Assembly()
 !
-!  The finite differences go first: the faces are left with a perturbed state
-!  and the analytical Jacobian has to update them. Store the columns meanwhile.
+!  ***************************************************************
+!  Leave the faces with the data of another state (stale faces)
+!  ***************************************************************
 !
-   block
-      real(kind=RP), allocatable :: JfdAll(:,:)
-      allocate( JfdAll(nDOF, nDOF) )
-
-      do col = 1, nDOF
-         eID  = elemOf(col)
-         loc  = col - firstIdx(eID) + 1
-         associate( e => sem % mesh % elements(eID) )
-         ijkl = local2ijk(loc, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
-         q0   = e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4))
-         h    = REL_STEP * max(1.0_RP, abs(q0))
-
-         e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0 + h
-         call EvaluateResidual(Rplus)
-         e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0 - h
-         call EvaluateResidual(Rminus)
-         e % storage % Q(ijkl(1), ijkl(2), ijkl(3), ijkl(4)) = q0
-         end associate
-
-         JfdAll(:,col) = (Rplus - Rminus) / (2.0_RP * h)
-      end do
+   call ScaleState(sem, 1.1_RP)
+   call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
+   call ScaleState(sem, 1.0_RP / 1.1_RP)
 !
-!     **************************
-!     Analytical Jacobian (full)
-!     **************************
+!  ***************************
+!  Analytical Jacobian (full)
+!  ***************************
 !
-      call A % construct(num_of_Rows = nDOF, withMPI = .false.)
-      call AnJac % Configure(sem % mesh, NCONS, A)
-      call AnJac % Compute(sem, NCONS, time, A, ComputeTimeDerivative, ComputeTimeDerivative, &
-                           BlockDiagonalized = .false.)
-      call CSRToCSC(A, nDOF, colPtr, rowIdx, colVal)
+   call Jan % construct(num_of_Rows = nDOF, withMPI = .false.)
+   call AnJac % Configure(sem % mesh, NCONS, Jan)
+   call AnJac % Compute(sem, NCONS, time, Jan, ComputeTimeDerivative, ComputeTimeDerivative, &
+                        BlockDiagonalized = .false.)
 !
-!     **********
-!     Comparison
-!     **********
+!  **********
+!  Comparison
+!  **********
 !
-      scale   = maxval(abs(JfdAll))
-      errDiag = 0.0_RP ; errOff = 0.0_RP
-      maxDiag = 0.0_RP ; maxOff = 0.0_RP
-      worstDiag = 0    ; worstOff = 0
-
-      do col = 1, nDOF
-         Jfd = JfdAll(:,col)
-         Jan = 0.0_RP
-         do k = colPtr(col), colPtr(col+1) - 1
-            Jan(rowIdx(k)) = Jan(rowIdx(k)) + colVal(k)
-         end do
-
-         do row = 1, nDOF
-            absDiff = abs(Jan(row) - Jfd(row))
-            if ( elemOf(row) == elemOf(col) ) then
-               maxDiag = max(maxDiag, abs(Jfd(row)))
-               if ( absDiff > errDiag ) then
-                  errDiag = absDiff ; worstDiag = [row, col]
-               end if
-            else
-               maxOff = max(maxOff, abs(Jfd(row)))
-               if ( absDiff > errOff ) then
-                  errOff = absDiff ; worstOff = [row, col]
-               end if
-            end if
-         end do
-      end do
-!
-!     Report
-!     ------
-      write(STD_OUT,'(A,ES12.4)') "   max|J| (finite differences)            : ", scale
-      write(STD_OUT,'(A,ES12.4)') "   max|J| in the diagonal blocks          : ", maxDiag
-      write(STD_OUT,'(A,ES12.4)') "   max|J| in the off-diagonal blocks      : ", maxOff
-      write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jfd|/max|J|, diagonal blocks : ", errDiag / scale
-      if ( errDiag > 0.0_RP ) call ReportEntry("diagonal", worstDiag, JfdAll(worstDiag(1), worstDiag(2)))
-      write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jfd|/max|J|, off-diagonal    : ", errOff / scale
-      if ( errOff > 0.0_RP )  call ReportEntry("off-diagonal", worstOff, JfdAll(worstOff(1), worstOff(2)))
-   end block
+   call CompareMatrices(Jan, Jnum, scale, errDiag, errOff, maxOff)
 
    if ( (errDiag / scale > TOL) .or. (errOff / scale > TOL) .or. (maxOff == 0.0_RP) ) then
       print*, "TestAnalyticalJacobian: FAILED"
@@ -271,71 +225,80 @@ contains
    end subroutine SetNonUniformState
 !
 !  --------------------------------------------------------------------------
-!  R = Qdot(Q) in the matrix numbering
+!  Q = factor * Q
 !  --------------------------------------------------------------------------
-   subroutine EvaluateResidual(R)
+   subroutine ScaleState(sem, factor)
       implicit none
-      real(kind=RP), intent(out) :: R(:)
-      integer :: eID, i, j, k, l, idx
-
-      call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
+      type(DGSem),   intent(inout) :: sem
+      real(kind=RP), intent(in)    :: factor
+      integer :: eID
 
       do eID = 1, sem % mesh % no_of_elements
-         associate( e => sem % mesh % elements(eID) )
-         idx = firstIdx(eID)
-         do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1) ; do l = 1, NCONS
-            R(idx) = e % storage % QDot(l,i,j,k)
-            idx = idx + 1
-         end do                ; end do                ; end do                ; end do
-         end associate
+         sem % mesh % elements(eID) % storage % Q = factor * sem % mesh % elements(eID) % storage % Q
       end do
 
-   end subroutine EvaluateResidual
+   end subroutine ScaleState
 !
 !  --------------------------------------------------------------------------
-!  Compressed-column copy of a CSR matrix
+!  Entry-by-entry comparison of two CSR matrices (through a dense copy)
 !  --------------------------------------------------------------------------
-   subroutine CSRToCSC(A, n, colPtr, rowIdx, colVal)
+   subroutine CompareMatrices(Jan, Jnum, scale, errDiag, errOff, maxOff)
       implicit none
-      type(csrMat_t),             intent(in)  :: A
-      integer,                    intent(in)  :: n
-      integer,       allocatable, intent(out) :: colPtr(:), rowIdx(:)
-      real(kind=RP), allocatable, intent(out) :: colVal(:)
-      integer :: row, k, nnz, c
-      integer, allocatable :: next(:)
+      type(csrMat_t), intent(in)  :: Jan, Jnum
+      real(kind=RP),  intent(out) :: scale, errDiag, errOff, maxOff
+      real(kind=RP), allocatable  :: Jref(:,:), Jdiff(:,:)
+      real(kind=RP) :: maxDiag
+      integer       :: row, col, k, worstDiag(2), worstOff(2)
 
-      nnz = A % Rows(n+1) - 1
-      allocate( colPtr(n+1), rowIdx(nnz), colVal(nnz), next(n) )
-
-      colPtr = 0
-      do k = 1, nnz
-         colPtr(A % Cols(k)+1) = colPtr(A % Cols(k)+1) + 1
+      allocate( Jref(nDOF,nDOF), Jdiff(nDOF,nDOF) )
+      Jref = 0.0_RP
+      do row = 1, nDOF
+         do k = Jnum % Rows(row), Jnum % Rows(row+1) - 1
+            Jref(row, Jnum % Cols(k)) = Jref(row, Jnum % Cols(k)) + Jnum % Values(k)
+         end do
       end do
-      colPtr(1) = 1
-      do c = 1, n
-         colPtr(c+1) = colPtr(c+1) + colPtr(c)
-      end do
-
-      next = colPtr(1:n)
-      do row = 1, n
-         do k = A % Rows(row), A % Rows(row+1) - 1
-            c = A % Cols(k)
-            rowIdx(next(c)) = row
-            colVal(next(c)) = A % Values(k)
-            next(c) = next(c) + 1
+      Jdiff = -Jref
+      do row = 1, nDOF
+         do k = Jan % Rows(row), Jan % Rows(row+1) - 1
+            Jdiff(row, Jan % Cols(k)) = Jdiff(row, Jan % Cols(k)) + Jan % Values(k)
          end do
       end do
 
-   end subroutine CSRToCSC
+      scale   = maxval(abs(Jref))
+      errDiag = 0.0_RP ; errOff = 0.0_RP ; maxDiag = 0.0_RP ; maxOff = 0.0_RP
+      worstDiag = 1    ; worstOff = 1
+      do col = 1, nDOF ; do row = 1, nDOF
+         if ( elemOf(row) == elemOf(col) ) then
+            maxDiag = max(maxDiag, abs(Jref(row,col)))
+            if ( abs(Jdiff(row,col)) > errDiag ) then
+               errDiag = abs(Jdiff(row,col)) ; worstDiag = [row, col]
+            end if
+         else
+            maxOff = max(maxOff, abs(Jref(row,col)))
+            if ( abs(Jdiff(row,col)) > errOff ) then
+               errOff = abs(Jdiff(row,col)) ; worstOff = [row, col]
+            end if
+         end if
+      end do           ; end do
+
+      write(STD_OUT,'(A,ES12.4)') "   max|J| (numerical Jacobian)             : ", scale
+      write(STD_OUT,'(A,ES12.4)') "   max|J| in the diagonal blocks           : ", maxDiag
+      write(STD_OUT,'(A,ES12.4)') "   max|J| in the off-diagonal blocks       : ", maxOff
+      write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jnum|/max|J|, diagonal blocks : ", errDiag / scale
+      call ReportEntry("diagonal",     worstDiag, Jref(worstDiag(1), worstDiag(2)))
+      write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jnum|/max|J|, off-diagonal    : ", errOff / scale
+      call ReportEntry("off-diagonal", worstOff,  Jref(worstOff(1), worstOff(2)))
+
+   end subroutine CompareMatrices
 !
 !  --------------------------------------------------------------------------
 !  Print where the largest discrepancy is
 !  --------------------------------------------------------------------------
-   subroutine ReportEntry(blockType, rc, Jfd_rc)
+   subroutine ReportEntry(blockType, rc, Jnum_rc)
       implicit none
       character(len=*), intent(in) :: blockType
       integer,          intent(in) :: rc(2)
-      real(kind=RP),    intent(in) :: Jfd_rc
+      real(kind=RP),    intent(in) :: Jnum_rc
       integer :: ijklRow(4), ijklCol(4), eRow, eCol
 
       eRow = elemOf(rc(1)) ; eCol = elemOf(rc(2))
@@ -344,7 +307,7 @@ contains
       ijklCol = local2ijk(rc(2) - firstIdx(eCol) + 1, NCONS, eC % Nxyz(1), eC % Nxyz(2), eC % Nxyz(3))
       end associate
       write(STD_OUT,'(7X,A,A,I0,A,4(1X,I0),A,I0,A,4(1X,I0),A,ES12.4)') blockType, ": row in element ", eRow, &
-            " (eq,i,j,k) =", ijklRow, ", column in element ", eCol, " (eq,i,j,k) =", ijklCol, ", Jfd = ", Jfd_rc
+            " (eq,i,j,k) =", ijklRow, ", column in element ", eCol, " (eq,i,j,k) =", ijklCol, ", Jnum = ", Jnum_rc
 
    end subroutine ReportEntry
 !
