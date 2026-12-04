@@ -22,7 +22,10 @@ module EllipticIP
    public   InteriorPenalty_t, SIPG, IIPG, NIPG
    public   IP_GradientInterfaceSolution, IP_GradientInterfaceSolutionBoundary
    public   IP_GradientInterfaceSolutionMPI
-   public   IP_PenaltyParameter_acc, IP_RiemannSolver_acc
+   public   IP_PenaltyParameter_acc
+#ifdef FLOW
+   public   IP_RiemannSolver_acc
+#endif
 
    integer, parameter   :: SIPG = -1
    integer, parameter   :: IIPG = 0
@@ -75,6 +78,8 @@ module EllipticIP
 !
          character(len=LINE_LENGTH)            :: eqnameaux
          character(len=LINE_LENGTH)            :: IPvariant
+
+         self % scheme = ELLIPTIC_IP
 !
 !        ----------------------------------------------------------
 !        Set the particular procedures to compute the elliptic flux
@@ -754,15 +759,19 @@ module EllipticIP
 
       end function IP_PenaltyParameter_acc
 !
+#ifdef FLOW
 !     ------------------------------------------------------------------------
 !     Device-callable IP numerical viscous flux (without the Jacobian factor):
 !        F* = 1/2 ( Fv(L) + Fv(R) ) . n - sigma_IP * mu * ( Q(L) - Q(R) ),
 !     with sigma_IP = IP_PenaltyParameter_acc(f, sigma), and where the viscous
 !     fluxes Fv(L) and Fv(R) were stored in f % storage(1:2) % unStar, computed
 !     with the local (non-lifted) gradients prolonged to the face.
-!     Equivalent to IP_RiemannSolver for a constant penalty viscosity mu.
+!     The penalty viscosity mu is selected at compile time, as in IP_RiemannSolver:
+!        * NAVIERSTOKES: mu = dimensionless % mu (constant)
+!        * other FLOW:   mu = 1/2 ( mu(L) + mu(R) ), read from f % storage(1:2) % mu_NS(1,:,:),
+!                        which the caller must fill with the total viscosity
 !     ------------------------------------------------------------------------
-      subroutine IP_RiemannSolver_acc ( f, nEqn, nGradEqn, sigma, mu, flux )
+      subroutine IP_RiemannSolver_acc ( f, nEqn, nGradEqn, sigma, flux )
          !$acc routine vector
          use SMConstants
          use PhysicsStorage
@@ -772,7 +781,6 @@ module EllipticIP
          integer,       intent(in)      :: nEqn
          integer,       intent(in)      :: nGradEqn
          real(kind=RP), intent(in)      :: sigma
-         real(kind=RP), intent(in)      :: mu
          real(kind=RP), intent(out)     :: flux(1:NCONS,0:f% Nf(1),0:f% Nf(2))
 !
 !        ---------------
@@ -782,7 +790,8 @@ module EllipticIP
          integer           :: i, j, eq
          real(kind=RP)     :: penalty
 
-         penalty = IP_PenaltyParameter_acc(f, sigma) * mu
+#ifdef NAVIERSTOKES
+         penalty = IP_PenaltyParameter_acc(f, sigma) * dimensionless % mu
 
          !$acc loop vector collapse(3)
          do j = 0, f % Nf(2) ;  do i = 0, f % Nf(1) ; do eq = 1, nEqn
@@ -791,8 +800,21 @@ module EllipticIP
                                0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + f % storage(2) % unStar(eq,IZ,i,j)) * f % geom % normal(IZ,i,j) &
                              - penalty * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
          enddo ; enddo ; enddo
+#else
+         penalty = IP_PenaltyParameter_acc(f, sigma)
+
+         !$acc loop vector collapse(3)
+         do j = 0, f % Nf(2) ;  do i = 0, f % Nf(1) ; do eq = 1, nEqn
+               flux (eq,i,j) = 0.5_RP * (f % storage(1) % unStar(eq,IX,i,j) + f % storage(2) % unStar(eq,IX,i,j)) * f % geom % normal(IX,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IY,i,j) + f % storage(2) % unStar(eq,IY,i,j)) * f % geom % normal(IY,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + f % storage(2) % unStar(eq,IZ,i,j)) * f % geom % normal(IZ,i,j) &
+                             - penalty * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) &
+                                       * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+         enddo ; enddo ; enddo
+#endif
 
       end subroutine IP_RiemannSolver_acc
+#endif
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
