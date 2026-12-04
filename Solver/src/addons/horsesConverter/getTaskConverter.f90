@@ -59,6 +59,12 @@ MODULE getTaskConverter
 				! Exit at the end of File
 				IF(ist /= 0 ) EXIT
 
+				! Remove carriage returns (files written on Windows) and trailing comments ("! ...")
+				cEnd = INDEX(inputLine, ACHAR(13))
+				IF (cEnd > 0) inputLine(cEnd:) = ' '
+				cStart = INDEX(inputLine, '!')
+				IF (cStart > 0) inputLine(cStart:) = ' '
+
 				cStart = INDEX(inputLine,'=')
 				cEnd   = INDEX(inputLine, ' ', .true. )
 
