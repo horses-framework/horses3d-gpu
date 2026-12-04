@@ -14,7 +14,7 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
-CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
 OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
