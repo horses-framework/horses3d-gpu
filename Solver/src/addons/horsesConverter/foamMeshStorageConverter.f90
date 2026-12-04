@@ -633,7 +633,12 @@ MODULE foamMeshStorageConverter
 ! This Recursive Subroutine sort Integer ArraySet at nColumn from its Minimum to Maximum Value
 ! When call for the first time k must be set to 0 -- WARNING DO NOT USE FOR HUGE ARRAY
 !
-        RECURSIVE SUBROUTINE sortItegerArrayMinMax(sizeArray, ArraySet, nColumn, k)
+        SUBROUTINE sortItegerArrayMinMax(sizeArray, ArraySet, nColumn, k)
+!
+!       Sort the columns of ArraySet by increasing value of row nColumn.
+!       Stable (columns with equal key keep their order), O(n log n), not recursive.
+!       k is kept for compatibility with the previous interface and is ignored.
+!
             IMPLICIT NONE
             INTEGER         ,DIMENSION(2)                               ,INTENT(IN)       :: sizeArray
             INTEGER         ,DIMENSION(1:sizeArray(1),1:sizeArray(2))   ,INTENT(INOUT)    :: ArraySet
@@ -645,34 +650,73 @@ MODULE foamMeshStorageConverter
 !        ---------------
 !
             INTEGER         ,DIMENSION(1:sizeArray(1))  :: BufferSet
-            INTEGER                                     :: i
+            INTEGER         ,ALLOCATABLE                :: idx(:), tmp(:)
+            INTEGER         ,ALLOCATABLE                :: sorted(:,:)
+            INTEGER                                     :: n, i, j, t, lo, mid, hi, width
+
+            n = sizeArray(2)
+            IF (n .lt. 2) RETURN
+
+            IF (n .le. 32) THEN
+!              Small arrays (e.g. the faces of one element): insertion sort
+               DO i=2,n
+                  BufferSet(:) = ArraySet(:,i)
+                  j = i - 1
+                  DO WHILE (j .ge. 1)
+                     IF (ArraySet(nColumn,j) .le. BufferSet(nColumn)) EXIT
+                     ArraySet(:,j+1) = ArraySet(:,j)
+                     j = j - 1
+                  END DO
+                  ArraySet(:,j+1) = BufferSet(:)
+               END DO
+               RETURN
+            END IF
 !
-!        ---------------
-!        Perform Sorting Value
-!        ---------------
+!           Bottom-up merge sort of the column indices
 !
-            SELECT CASE(k)
-            CASE(0)
-                DO i=1,sizeArray(2)-1
-                    IF (ArraySet(nColumn,i).GT.ArraySet(nColumn,i+1)) THEN
-                        BufferSet(:)    = ArraySet(:,i)
-                        ArraySet(:,i)   = ArraySet(:,i+1)
-                        ArraySet(:,i+1) = BufferSet(:)
-                        IF(i.GT.1) THEN
-                            CALL sortItegerArrayMinMax(sizeArray, ArraySet, nColumn, i)
-                        END IF
-                    END IF
-                END DO
-            CASE DEFAULT ! For Recursive
-                IF (ArraySet(nColumn,k-1).GT.ArraySet(nColumn,k)) THEN
-                    BufferSet(:)    = ArraySet(:,k-1)
-                    ArraySet(:,k-1) = ArraySet(:,k)
-                    ArraySet(:,k)   = BufferSet(:)
-                    IF(k.GT.2) THEN
-                        CALL sortItegerArrayMinMax(sizeArray, ArraySet, nColumn, k-1)
-                    END IF
-                END IF
-            END SELECT
+            ALLOCATE(idx(n), tmp(n))
+            DO i=1,n
+               idx(i) = i
+            END DO
+            width = 1
+            DO WHILE (width .lt. n)
+               DO lo=1,n,2*width
+                  mid = min(lo+width-1, n)
+                  hi  = min(lo+2*width-1, n)
+                  i = lo
+                  j = mid + 1
+                  t = lo
+                  DO WHILE ((i .le. mid) .and. (j .le. hi))
+                     IF (ArraySet(nColumn,idx(j)) .lt. ArraySet(nColumn,idx(i))) THEN
+                        tmp(t) = idx(j)
+                        j = j + 1
+                     ELSE
+                        tmp(t) = idx(i)
+                        i = i + 1
+                     END IF
+                     t = t + 1
+                  END DO
+                  DO WHILE (i .le. mid)
+                     tmp(t) = idx(i)
+                     i = i + 1
+                     t = t + 1
+                  END DO
+                  DO WHILE (j .le. hi)
+                     tmp(t) = idx(j)
+                     j = j + 1
+                     t = t + 1
+                  END DO
+               END DO
+               idx(1:n) = tmp(1:n)
+               width = 2*width
+            END DO
+
+            ALLOCATE(sorted(sizeArray(1),n))
+            DO i=1,n
+               sorted(:,i) = ArraySet(:,idx(i))
+            END DO
+            ArraySet = sorted
+            DEALLOCATE(idx, tmp, sorted)
 
         END SUBROUTINE sortItegerArrayMinMax
 !
