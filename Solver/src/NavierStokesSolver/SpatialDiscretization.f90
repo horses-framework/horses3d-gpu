@@ -186,12 +186,11 @@ module SpatialDiscretization
                call ViscousDiscretization % Construct(controlVariables, ELLIPTIC_NS)
                call ViscousDiscretization % Describe
                call ViscousDiscretization % CreateDeviceData
-               call SetViscousIPDeviceData()
 
             else
                if (.not. allocated(ViscousDiscretization)) allocate(EllipticDiscretization_t :: ViscousDiscretization)
                call ViscousDiscretization % Construct(controlVariables, ELLIPTIC_NS)
-               call SetViscousIPDeviceData()
+               call ViscousDiscretization % CreateDeviceData
 !
 !              Set state as default option
 !              ---------------------------
@@ -1517,24 +1516,13 @@ module SpatialDiscretization
          use FaceClass
          use RiemannSolvers_NS
          use EllipticBR1
-         use EllipticIP, only: IP_RiemannSolver_acc
          implicit none
          type(Face)   , intent(inout) :: fc
          
          integer       :: i, j, eq
 
-         if (flowIsNavierStokes) then
-            if ( ViscousIsIP ) then
-               call IP_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousIPsigma, dimensionless % mu, fc % storage(2) % FStar)
-            else
-               call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
-            end if
-         else
-            !$acc loop vector collapse(3)
-            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
-            end do ; end do ; end do
-         end if
+         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &
@@ -1567,7 +1555,6 @@ module SpatialDiscretization
          use FaceClass
          use RiemannSolvers_NS
          use EllipticBR1
-         use EllipticIP, only: IP_RiemannSolver_acc
          implicit none
          type(Face)   , intent(inout) :: fc
          integer       :: i, j, eq, maxId
@@ -1606,17 +1593,8 @@ module SpatialDiscretization
                                    fc % storage(2) % mu_NS, &
                                    fc % storage(2) % unStar)
 
-         if ( ViscousIsIP ) then
-            call IP_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousIPsigma, dimensionless % mu, fc % storage(2) % FStar)
-         else
-            call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
-         end if
-         else
-            !$acc loop vector collapse(3)
-            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
-            end do ; end do ; end do
-         end if
+         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &

@@ -1,6 +1,7 @@
 #include "Includes.h"
 module EllipticDiscretizations
    use SMConstants
+   use PhysicsStorage, only: NCONS
    use EllipticDiscretizationClass
    use EllipticBR1
    use EllipticIP
@@ -12,9 +13,12 @@ module EllipticDiscretizations
    public   EllipticDiscretization_t, BassiRebay1_t, BassiRebay2_t, InteriorPenalty_t
    public   SIPG, IIPG, NIPG
    public   ELLIPTIC_NS, ELLIPTIC_NSSA, ELLIPTIC_iNS, ELLIPTIC_CH, ELLIPTIC_MU
+   public   ELLIPTIC_BR1, ELLIPTIC_BR2, ELLIPTIC_IP
+#if defined(FLOW) && !defined(MULTIPHASE)
+   public   Elliptic_RiemannSolver_acc
+#endif
 #ifdef FLOW
    public   ViscousDiscretization
-   public   ViscousIsIP, ViscousIPsigma, SetViscousIPDeviceData
 #endif
 #if defined(CAHNHILLIARD)
    public   CHDiscretization
@@ -24,43 +28,45 @@ module EllipticDiscretizations
 #ifdef FLOW
    class(EllipticDiscretization_t), allocatable  :: ViscousDiscretization
    !$acc declare create(ViscousDiscretization)
-!
-!  Copies of the IP settings of ViscousDiscretization that can be read in device code,
-!  where the type-bound (polymorphic) IP Riemann solver cannot be called
-!  -----------------------------------------------------------------------------------
-   logical                                       :: ViscousIsIP = .false.
-   real(kind=RP)                                 :: ViscousIPsigma = 0.0_RP
-   !$acc declare create(ViscousIsIP, ViscousIPsigma)
 #endif
 #if defined(CAHNHILLIARD)
    class(EllipticDiscretization_t), allocatable  :: CHDiscretization
    !$acc declare create(CHDiscretization)
 #endif
 
-#ifdef FLOW
+#if defined(FLOW) && !defined(MULTIPHASE)
    contains
 !
-!     ---------------------------------------------------------------------------
-!     Set ViscousIsIP and ViscousIPsigma from ViscousDiscretization (call it after
-!     ViscousDiscretization % Construct) and copy them to the device
-!     ---------------------------------------------------------------------------
-      subroutine SetViscousIPDeviceData()
+!     ----------------------------------------------------------------------------
+!     Device-callable numerical viscous flux at an interior/MPI face. The type-bound
+!     RiemannSolver cannot be called in device code, so the scheme is selected here,
+!     once per face, from the scheme and sigma of the discretization:
+!        call Elliptic_RiemannSolver_acc(f, NCONS, NGRAD, ViscousDiscretization % scheme, &
+!                                        ViscousDiscretization % sigma, f % storage(2) % FStar)
+!     * IP:       average of the viscous fluxes minus the IP penalty (IP_RiemannSolver_acc)
+!     * BR1, BR2: average of the viscous fluxes (BR1_RiemannSolver_acc)
+!     Not available for MULTIPHASE, whose BR1 flux takes additional penalty arguments,
+!     nor without FLOW (the face viscosity storage mu_NS is FLOW only).
+!     ----------------------------------------------------------------------------
+      subroutine Elliptic_RiemannSolver_acc(f, nEqn, nGradEqn, scheme, sigma, flux)
+         !$acc routine vector
+         use FaceClass
          implicit none
+         type(Face),    intent(in)  :: f
+         integer,       intent(in)  :: nEqn
+         integer,       intent(in)  :: nGradEqn
+         integer,       intent(in)  :: scheme
+         real(kind=RP), intent(in)  :: sigma
+         real(kind=RP), intent(out) :: flux(1:NCONS,0:f % Nf(1),0:f % Nf(2))
 
-         ViscousIsIP    = .false.
-         ViscousIPsigma = 0.0_RP
+         select case (scheme)
+         case (ELLIPTIC_IP)
+            call IP_RiemannSolver_acc(f, nEqn, nGradEqn, sigma, flux)
+         case default
+            call BR1_RiemannSolver_acc(f, nEqn, nGradEqn, flux)
+         end select
 
-         if ( allocated(ViscousDiscretization) ) then
-            select type ( ViscousDiscretization )
-            type is ( InteriorPenalty_t )
-               ViscousIsIP    = .true.
-               ViscousIPsigma = ViscousDiscretization % sigma
-            end select
-         end if
-
-         !$acc update device(ViscousIsIP, ViscousIPsigma)
-
-      end subroutine SetViscousIPDeviceData
+      end subroutine Elliptic_RiemannSolver_acc
 #endif
 
 end module EllipticDiscretizations
