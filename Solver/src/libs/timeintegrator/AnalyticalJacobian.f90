@@ -88,6 +88,13 @@ module AnalyticalJacobian
 !  BR1 (only diagonal blocks and Gauss-Lobatto nodes): the face gradients are the lifted ones
 !  -------------------------------------------------------------------------------------------
    logical :: isBR1 = .false.
+!
+!  BR1 on MPI faces: 1/J * 1/w_end of the neighbour (remote) element at each face node,
+!  exchanged once per Jacobian computation (geometry and polynomial order only)
+   type BR1NbFactor_t
+      real(kind=RP), allocatable :: v(:,:)
+   end type BR1NbFactor_t
+   type(BR1NbFactor_t), allocatable :: BR1nbFactor(:)   ! One per face (only allocated on MPI faces)
 #endif
 contains
 !
@@ -188,7 +195,7 @@ contains
       
       nelem = size(sem % mesh % elements)
 !
-!     BR1: only the diagonal blocks, with Gauss-Lobatto nodes and without MPI faces
+!     BR1: only the diagonal blocks, with Gauss-Lobatto nodes (MPI faces: one-time exchange)
 !     ------------------------------------------------------------------------------
       isBR1 = .false.
       if (flowIsNavierStokes) then
@@ -207,10 +214,7 @@ contains
             if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 only computes the diagonal blocks (block-Jacobi)"
             error stop
          end if
-         if (any(sem % mesh % faces % faceType == HMESH_MPI)) then
-            if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 does not support MPI faces yet"
-            error stop
-         end if
+         call ExchangeBR1NeighbourFactors(sem % mesh)
       end if
 
       !TODO: Check if there was p-adaptation and reconstruct if necessary
@@ -2109,9 +2113,9 @@ contains
       class(Matrix_t), intent(inout) :: Matrix
       !-local-variables-----------------------------------------------
       integer       :: Nmax, ef, fID, side, oside, fi, fj, ii, jj, nii, njj, i, j, k, b, m
-      integer       :: inb, jnb, knb, nbID, nbSide, eq1, eq2, baseRow, EtaSpa, ZetaSpa
+      integer       :: eq1, eq2, baseRow, EtaSpa, ZetaSpa
       integer       :: efList(3), nFaces, iList
-      real(kind=RP) :: Jf, nHat(NDIM), nbInvJ, nbBEnd
+      real(kind=RP) :: Jf, nHat(NDIM), nbFactor
       real(kind=RP) :: df(NCONS,NCONS,NDIM,NDIM), dfq(NCONS,NCONS,NDIM), Cb(NCONS,NCONS,NDIM)
       real(kind=RP) :: bEnd(6), dG(NCONS,NCONS,NDIM), MatEntries(NCONS,NCONS)
       real(kind=RP), allocatable :: Lam (:,:,:,:,:,:)   ! dunStar_b/dq_p     (NCONS,NCONS,NDIM,0:Nmax,0:Nmax,6)
@@ -2171,16 +2175,11 @@ contains
 !              Neighbour side: its lifted gradient on this face depends on q_p
 !              ---------------------------------------------------------------
                oside  = other(side)
-               nbID   = f % elementIDs(oside)
-               nbSide = f % elementSide(oside)
-               if (oside == LEFT) then
-                  nii = fi ; njj = fj
+               if (f % faceType == HMESH_MPI) then
+                  nbFactor = BR1nbFactor(fID) % v(fi,fj)    ! Received from the neighbour process
                else
-                  call leftIndexes2Right(fi, fj, f % Nf(1), f % Nf(2), f % rotation, nii, njj)
+                  nbFactor = OwnLiftFactor(mesh, f, oside, fi, fj)
                end if
-               call ElementFaceNode(nbSide, nii, njj, mesh % elements(nbID) % Nxyz, inb, jnb, knb)
-               nbInvJ = mesh % elements(nbID) % geom % invJacobian(inb,jnb,knb)
-               nbBEnd = FaceEndWeightInverse(nbSide, mesh % elements(nbID) % Nxyz)
 
                call ViscousJacobian(f % storage(oside) % Q  (:,fi,fj), f % storage(oside) % U_x(:,fi,fj), &
                                     f % storage(oside) % U_y(:,fi,fj), f % storage(oside) % U_z(:,fi,fj), df, dfq)
@@ -2190,7 +2189,7 @@ contains
                end do         ; end do
 
                do b = 1, NDIM
-                  NB(:,:,ii,jj,ef) = NB(:,:,ii,jj,ef) + Cb(:,:,b) * nbInvJ * nbBEnd * (-0.5_RP * Jf * nHat(b))
+                  NB(:,:,ii,jj,ef) = NB(:,:,ii,jj,ef) + Cb(:,:,b) * nbFactor * (-0.5_RP * Jf * nHat(b))
                end do
             end if
          end do               ; end do
@@ -2249,6 +2248,107 @@ contains
       end subroutine AddFace
 
    end subroutine Local_AddBR1LiftingTerms
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  1/J * 1/w_end of the element on the given side of face f, at the face node (fi,fj) (face indexing):
+!  how much the BR1 lifting of a jump at that node enters the element's gradient
+!
+   function OwnLiftFactor(mesh, f, side, fi, fj) result(factor)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+      type(Face)   , intent(in) :: f
+      integer      , intent(in) :: side, fi, fj
+      real(kind=RP)             :: factor
+      integer :: ii, jj, i, j, k, eID, elFace
+
+      eID    = f % elementIDs(side)
+      elFace = f % elementSide(side)
+      if (side == LEFT) then
+         ii = fi ; jj = fj
+      else
+         call leftIndexes2Right(fi, fj, f % Nf(1), f % Nf(2), f % rotation, ii, jj)
+      end if
+      call ElementFaceNode(elFace, ii, jj, mesh % elements(eID) % Nxyz, i, j, k)
+      factor = mesh % elements(eID) % geom % invJacobian(i,j,k) * FaceEndWeightInverse(elFace, mesh % elements(eID) % Nxyz)
+
+   end function OwnLiftFactor
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  BR1 on MPI faces: each process sends OwnLiftFactor at the nodes of its MPI faces (in face indexing,
+!  with the face ordering of the MPI faces set, which is the same in both processes), and stores
+!  the received values in BR1nbFactor. Only geometry and polynomial orders are involved.
+!
+   subroutine ExchangeBR1NeighbourFactors(mesh)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+#ifdef _HAS_MPI_
+      integer, parameter :: BR1_TAG = 1031
+      integer :: domain, mpifID, fID, thisSide, fi, fj, counter, nDOFs, nReq, ierr
+      integer :: req(2*MPI_Process % nProcs)
+      type(BR1NbFactor_t), allocatable :: sendBuf(:), recvBuf(:)
+
+      if (allocated(BR1nbFactor)) deallocate(BR1nbFactor)
+      allocate(BR1nbFactor(size(mesh % faces)))
+      if (.not. MPI_Process % doMPIAction) return
+      if (.not. allocated(mesh % MPIfaces % faces)) return
+
+      allocate(sendBuf(MPI_Process % nProcs), recvBuf(MPI_Process % nProcs))
+!
+!     Pack the own factors and post the messages
+!     ------------------------------------------
+      nReq = 0
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+
+         nDOFs = 0
+         do mpifID = 1, mf % no_of_faces
+            fID   = mf % faceIDs(mpifID)
+            nDOFs = nDOFs + (mesh % faces(fID) % Nf(1) + 1) * (mesh % faces(fID) % Nf(2) + 1)
+         end do
+         allocate(sendBuf(domain) % v(nDOFs,1), recvBuf(domain) % v(nDOFs,1))
+
+         counter = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            do fj = 0, mesh % faces(fID) % Nf(2) ; do fi = 0, mesh % faces(fID) % Nf(1)
+               counter = counter + 1
+               sendBuf(domain) % v(counter,1) = OwnLiftFactor(mesh, mesh % faces(fID), thisSide, fi, fj)
+            end do                               ; end do
+         end do
+
+         nReq = nReq + 1
+         call mpi_irecv(recvBuf(domain) % v, nDOFs, MPI_DOUBLE_PRECISION, domain-1, BR1_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         nReq = nReq + 1
+         call mpi_isend(sendBuf(domain) % v, nDOFs, MPI_DOUBLE_PRECISION, domain-1, BR1_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         end associate
+      end do
+
+      call mpi_waitall(nReq, req(1:nReq), MPI_STATUSES_IGNORE, ierr)
+!
+!     Unpack the neighbour factors
+!     ----------------------------
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+         counter = 0
+         do mpifID = 1, mf % no_of_faces
+            fID = mf % faceIDs(mpifID)
+            allocate(BR1nbFactor(fID) % v(0:mesh % faces(fID) % Nf(1), 0:mesh % faces(fID) % Nf(2)))
+            do fj = 0, mesh % faces(fID) % Nf(2) ; do fi = 0, mesh % faces(fID) % Nf(1)
+               counter = counter + 1
+               BR1nbFactor(fID) % v(fi,fj) = recvBuf(domain) % v(counter,1)
+            end do                               ; end do
+         end do
+         end associate
+      end do
+
+      deallocate(sendBuf, recvBuf)
+#endif
+   end subroutine ExchangeBR1NeighbourFactors
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
