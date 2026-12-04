@@ -63,5 +63,14 @@ jobs:
           ls -l bin
           [ -x bin/horsesConverter ] || { echo "bin/horsesConverter was not built"; exit 1; }
 
-      - name: Run horsesConverter tests (horsesMesh2OF, OF2Horses, meshInterpolation)
-        run: ${{ env.TEST_DIR }}/run_tests.sh
+      - name: horsesMesh2OF - polyMesh, same result with 1 and 4 threads
+        run: ${{ env.TEST_DIR }}/test_mesh2OF.sh
+        if: '!cancelled()'
+
+      - name: OF2Horses - solution, same result with 1 and 4 threads
+        run: ${{ env.TEST_DIR }}/test_OF2Horses.sh
+        if: '!cancelled()'
+
+      - name: meshInterpolation - solution, reproducible with the same number of threads
+        run: ${{ env.TEST_DIR }}/test_interpolation.sh
+        if: '!cancelled()'
