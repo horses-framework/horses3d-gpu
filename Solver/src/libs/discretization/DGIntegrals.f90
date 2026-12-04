@@ -116,7 +116,14 @@ module DGIntegrals
       subroutine ScalarWeakIntegrals_SplitVolumeDivergence( e, Fv, QDot )
          !$acc routine vector
          use ElementClass
+#if defined(SPALARTALMARAS)
+#if defined(_OPENACC)
+#error "Spalart-Allmaras (NSSA) is CPU only: the two-point fluxes of RiemannSolvers_NSSA are host routines and cannot be called from this device routine"
+#endif
+         use RiemannSolvers_NSSA, only: TwoPointFlux_Selector
+#else
          use RiemannSolvers_NS
+#endif
          implicit none
          type(Element), intent(in)    :: e
          real(kind=RP), intent(in)    :: Fv  (1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3), 1:NDIM)
