@@ -117,6 +117,9 @@ module DGIntegrals
          !$acc routine vector
          use ElementClass
 #if defined(SPALARTALMARAS)
+#if defined(_OPENACC)
+#error "Spalart-Allmaras (NSSA) is CPU only: the two-point fluxes of RiemannSolvers_NSSA are host routines and cannot be called from this device routine"
+#endif
          use RiemannSolvers_NSSA, only: TwoPointFlux_Selector
 #else
          use RiemannSolvers_NS

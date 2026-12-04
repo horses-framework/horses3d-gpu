@@ -315,6 +315,12 @@ module RiemannSolvers_NSSA
 
          case (CHANDRASEKAR_AVG)
             call Chandrasekar_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case default
+!           SetRiemannSolver already stops on an unknown "averaging" keyword: this is only
+!           reached if the selector is called before SetRiemannSolver
+            fSharp = 0.0_RP
+            error stop "TwoPointFlux_Selector: averaging not set (call SetRiemannSolver first)"
          end select
 
       end subroutine TwoPointFlux_Selector
