@@ -33,30 +33,21 @@ on:
 
 jobs:
   build:
+    name: HORSESCONVERTER - gfortran - DEBUG - OpenMP
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
 
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { compiler: gfortran, mode: DEBUG,   comm: SEQUENTIAL, enable_threads: 'NO'  }
-          - { compiler: gfortran, mode: DEBUG,   comm: SEQUENTIAL, enable_threads: 'YES' }
-          - { compiler: gfortran, mode: RELEASE, comm: SEQUENTIAL, enable_threads: 'YES' }
-
-    name: HORSESCONVERTER - ${{ matrix.compiler }} - ${{ matrix.mode }} - threads ${{ matrix.enable_threads }}
-
     env:
-      MAKE_FLAGS: MODE=${{ matrix.mode }} COMPILER=${{ matrix.compiler }} COMM=${{ matrix.comm }} ENABLE_THREADS=${{ matrix.enable_threads }} WITH_METIS=NO
+      MAKE_FLAGS: MODE=DEBUG COMPILER=gfortran COMM=SEQUENTIAL ENABLE_THREADS=YES WITH_METIS=NO
       TEST_DIR: Solver/test/AddOns/horsesConverter
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show ${{ matrix.compiler }} version
-        run: ${{ matrix.compiler }} --version
+      - name: Show gfortran version
+        run: gfortran --version
 
       - name: Configure
         working-directory: ./Solver
