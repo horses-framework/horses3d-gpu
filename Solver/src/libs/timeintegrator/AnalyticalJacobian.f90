@@ -39,6 +39,8 @@ module AnalyticalJacobian
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
    use FluidData_NSSA, only: dimensionless
+   use Physics_NSSA                    , only: SA_Viscosities
+   use SpallartAlmarasTurbulence       , only: SAmodel, SA_SOURCE_JAC_FULL, SA_SOURCE_JAC_NEGATIVE, SA_SOURCE_JAC_NONE
 #endif
 #ifdef _HAS_MPI_
    use mpi
@@ -80,6 +82,13 @@ module AnalyticalJacobian
    end type BCJacobian_t
    type(BCJacobian_t), allocatable :: BCJacobians(:)      ! One per face (only allocated on boundary faces)
 #endif
+#if defined(SPALARTALMARAS)
+!
+!  Spalart-Allmaras source term Jacobian ("sa source jacobian" = full (default) / negative / none,
+!  see SA_Compute_SourceJacobian)
+!  -----------------------------------------------------------------------------------------------
+   integer :: SASourceJacMode = SA_SOURCE_JAC_FULL
+#endif
 contains
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -98,8 +107,30 @@ contains
       type(FTValueDictionary)  , intent(in)    :: controlVariables
       !-local-variables-----------------------------------
       integer :: fID, eID
+#if defined(SPALARTALMARAS)
+      character(len=LINE_LENGTH) :: keyword
+#endif
       !---------------------------------------------------
       
+#if defined(SPALARTALMARAS)
+!
+!     Spalart-Allmaras source term Jacobian
+!     -------------------------------------
+      if ( controlVariables % containsKey("sa source jacobian") ) then
+         keyword = controlVariables % stringValueForKey("sa source jacobian", LINE_LENGTH)
+         select case ( trim(adjustl(keyword)) )
+         case ("full")
+            SASourceJacMode = SA_SOURCE_JAC_FULL
+         case ("negative")
+            SASourceJacMode = SA_SOURCE_JAC_NEGATIVE
+         case ("none")
+            SASourceJacMode = SA_SOURCE_JAC_NONE
+         case default
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') 'ERROR: "sa source jacobian" must be "full", "negative" or "none"'
+            error stop
+         end select
+      end if
+#endif
 !
 !     The rotations of the periodic revolution faces are not in the analytical Jacobian
 !     -----------------------------------------------------------------------------------
@@ -641,9 +672,7 @@ contains
          f % storage(RIGHT) % dFStar_dqF (:,:,i,j) = f % storage(RIGHT ) % dFStar_dqF (:,:,i,j) * f % geom % jacobian(i,j)
          
       end do             ; end do
-#ifndef SPALARTALMARAS
       if (flowIsNavierStokes) call ViscousDiscretization % RiemannSolver_Jacobians(f)
-#endif
 
    end subroutine ComputeInterfaceFluxJacobian
 !
@@ -862,7 +891,11 @@ contains
             gradQ(:,IZ) = f % storage(1) % U_z(:,i,j)
             if (kGrad > 0) gradQ(kGrad,dirGrad) = gradQ(kGrad,dirGrad) + eps
 
+#if defined(SPALARTALMARAS)
+            call SA_Viscosities(f % storage(1) % Q(:,i,j), mu, kappa, beta)
+#else
             call get_laminar_mu_kappa(f % storage(1) % Q(:,i,j), mu, kappa)
+#endif
             call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
@@ -1042,7 +1075,6 @@ contains
 !     Inviscid contribution
 !     *********************
 !
-#ifndef SPALARTALMARAS     
       call HyperbolicDiscretization % ComputeInnerFluxJacobian( e, dFdQ) 
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
@@ -1058,7 +1090,6 @@ contains
          call AnJac_GetFaceJac(fL, sideL, JacL, dqHat_dqp, dqHat_dqm)
          
       end if
-#endif    
 !
 !     Pointers to the flux Jacobians with respect to q on the faces
 !     -------------------------------------------------------------
@@ -1485,6 +1516,28 @@ contains
          nullify (dfdGradQ_fr, dfdGradQ_ba, dfdGradQ_bo, dfdGradQ_to, dfdGradQ_ri, dfdGradQ_le )
       end if
       
+#if defined(SPALARTALMARAS)
+!
+!     Spalart-Allmaras source term: pointwise, dS/dQ (QDot = ... + S, without the mapping Jacobian)
+!     ----------------------------------------------------------------------------------------------
+      if ( SASourceJacMode /= SA_SOURCE_JAC_NONE ) then
+         do k12 = 0, e % Nxyz(3) ; do j12 = 0, e % Nxyz(2) ; do i12 = 0, e % Nxyz(1)
+            call SAmodel % ComputeSourceJacobian(e % storage % Q  (:,i12,j12,k12), &
+                                                 e % storage % U_x(:,i12,j12,k12), &
+                                                 e % storage % U_y(:,i12,j12,k12), &
+                                                 e % storage % U_z(:,i12,j12,k12), &
+                                                 e % geom % dWall(i12,j12,k12), SASourceJacMode, MatEntries)
+
+            baseRow = i12*NCONS + j12*EtaSpa + k12*ZetaSpa
+            baseCol = baseRow
+
+            do eq2 = 1, NCONS ; do eq1 = 1, NCONS
+               if ( MatEntries(eq1,eq2) == 0.0_RP ) cycle
+               call Matrix % AddToBlockEntry (e % GlobID, e % GlobID, eq1 + baseRow, eq2 + baseCol, MatEntries(eq1,eq2))
+            end do            ; end do
+         end do                  ; end do                  ; end do
+      end if
+#endif
 !
 !     adding IBM contributes
 !     ---------------------- 

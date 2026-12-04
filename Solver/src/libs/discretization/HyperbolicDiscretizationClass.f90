@@ -23,7 +23,7 @@ module HyperbolicDiscretizationClass
       contains
          procedure   :: Initialize               => BaseClass_Initialize
          procedure   :: ComputeInnerFluxes       => BaseClass_ComputeInnerFluxes
-#if defined(NAVIERSTOKES) && !defined(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
          procedure   :: ComputeInnerFluxJacobian => BaseClass_ComputeInnerFluxJacobian
 #endif
    end type HyperbolicDiscretization_t
@@ -155,7 +155,7 @@ module HyperbolicDiscretizationClass
 !                 |     |
 !              jac|coord|flux in cartesian direction dim
 !     ----------------------------------------------------------
-#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+#if defined(NAVIERSTOKES)
       subroutine BaseClass_ComputeInnerFluxJacobian( self, e, dFdQ)
          use ElementClass
          use Physics
