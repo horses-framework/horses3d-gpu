@@ -794,8 +794,8 @@
 !        --------------------------------------------------
          dMu_dQ    = SutherlandsLawDeriv(Q,T)
          
+!        F = ∂F/∂μ(T): the flux with the reference mu and kappa (no Sutherland factor)
          call ViscousFlux_STATE(NCONS, NCONS, Q, Q_x, Q_y, Q_z, dimensionless % mu, 0._RP, dimensionless % kappa, F)
-         F = F / sutherLaw
          
          df_dq(:,:,1) = df_dq(:,:,1) + outer_product(F(:,1),dMu_dQ)
          df_dq(:,:,2) = df_dq(:,:,2) + outer_product(F(:,2),dMu_dQ)
