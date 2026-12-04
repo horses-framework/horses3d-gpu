@@ -287,7 +287,7 @@ module EllipticIP
 !$omp end do 
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh)
+!$acc parallel loop gang present(mesh) async(1)
             do iFace = 1, size(mesh % faces_interior)
                fID = mesh % faces_interior(iFace)
                call IP_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
@@ -306,7 +306,7 @@ module EllipticIP
 !$omp end do 
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh)
+!$acc parallel loop gang present(mesh) async(1)
             do iFace = 1, size(mesh % faces_boundary)
                fID = mesh % faces_boundary(iFace)
                zoneBCName = mesh % zones (mesh % faces(fID) % zone) % zoneBCName
@@ -337,7 +337,7 @@ module EllipticIP
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID) 
-!$acc parallel loop gang present(mesh, self) copyin(self)
+!$acc parallel loop gang present(mesh, self) copyin(self) async(1)
             do iEl = 1, size(mesh % elements_sequential)
                eID = mesh % elements_sequential(iEl)
                call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
@@ -363,7 +363,7 @@ module EllipticIP
 !        *******************************
 !
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh)
+!$acc parallel loop gang present(mesh) async(1)
          do iFace = 1, size(mesh % faces_mpi)
             fID = mesh % faces_mpi(iFace)
             call IP_GradientInterfaceSolutionMPI(self, mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
@@ -384,7 +384,7 @@ module EllipticIP
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID)
-!$acc parallel loop gang present(mesh, self) copyin(self)
+!$acc parallel loop gang present(mesh, self) copyin(self) async(1)
             do iEl = 1, size(mesh % elements_mpi)
                eID = mesh % elements_mpi(iEl)
                call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
