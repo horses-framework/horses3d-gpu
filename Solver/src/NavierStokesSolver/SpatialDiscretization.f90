@@ -85,6 +85,11 @@ module SpatialDiscretization
 
             omega_magnitude = 0.0_RP
             if (rotationParams % srfEnabled) then
+               if (.not. controlVariables % containsKey("rotation rate")) then
+                  write(STD_OUT,'(A)') 'Rotating reference frame: "rotation rate" is missing in the control file.'
+                  errorMessage(STD_OUT)
+                  error stop
+               end if
                omega_magnitude = controlVariables % doublePrecisionValueForKey("rotation rate")
                omega_nondim = omega_magnitude * rotationParams % axis * Lref / refValues % V
                call SetSRF(omega_nondim)
@@ -1816,10 +1821,10 @@ module SpatialDiscretization
          CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))                             
 !$omp end single
          
-!$omp do schedule(runtime)
          if (rotationParams % srfEnabled) then
             call computeBoundaryFlux_SRF(mesh, zoneID)
          else
+!$omp do schedule(runtime)
             !$acc parallel loop gang present(mesh) async(1)
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
@@ -1895,36 +1900,6 @@ module SpatialDiscretization
             enddo
       
       end subroutine ViscousFlux_selector
-
-      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-!
-!        ------------------------------------------------------------------
-!        Viscous flux computed from the gradients of the gradient variables
-!        selected by the user (grad_vars)
-!        ------------------------------------------------------------------
-!
-         !$acc routine seq
-         implicit none
-         integer,       intent(in)  :: nEqn, nGradEqn
-         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
-         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
-         real(kind=RP), intent(in)  :: mu
-         real(kind=RP), intent(in)  :: beta
-         real(kind=RP), intent(in)  :: kappa
-         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
-
-         select case (grad_vars)
-         case (GRADVARS_ENTROPY)
-            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case (GRADVARS_ENERGY)
-            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case default
-            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         end select
-
-      end subroutine ViscousFlux_GradVars
 
       subroutine IBM_MaskVelocity( this, Q, nEqn, STLNum, x, t, Q_target ) 
          !$acc routine seq

@@ -59,7 +59,7 @@ module SpatialDiscretizationSRF
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-               call ViscousFlux_STATE( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
+               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
                                        mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
             
                do eq =1, NCONS
@@ -114,6 +114,7 @@ module SpatialDiscretizationSRF
          integer       :: i, j, k,l,eq, eID
          real(kind=RP) :: Flux(1:NCONS, 1:NDIM)
 
+!$omp do schedule(runtime)
          !$acc parallel present(mesh) vector_length(128) num_gangs(9750) async(1)
          !$acc loop gang
          do eID = 1 , size(mesh % elements)
@@ -123,7 +124,7 @@ module SpatialDiscretizationSRF
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-                  call ViscousFlux_STATE( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
                                           mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
                                           mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
                                           mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
@@ -165,28 +166,42 @@ module SpatialDiscretizationSRF
                                                          mesh % elements(eID) % geom % x(:,i,j,k), mesh % elements(eID) % geom % x(:,l,j,k), &
                                                          mesh % elements(eID) % geom % jGradXi(:,i,j,k), mesh % elements(eID) % geom % jGradXi(:,l,j,k), &
                                                          rotationParams % omega, rotationParams % center, Flux(:,IX))
+                        !$acc loop seq
+                        do eq = 1, NCONS
+                           mesh % elements(eID) % storage % QDot(eq,i,j,k) = mesh % elements(eID) % storage % QDot(eq,i,j,k) &
+                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(1)) % sharpD(i,l) * Flux(eq,IX)
+                        end do
+                     end do
+                     !$acc loop seq
+                     do l = 0, mesh % elements(eID) % Nxyz(2)
                         call TwoPointFluxRotref_Selector(mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % Q(:,i,l,k), &
                                                          mesh % elements(eID) % geom % x(:,i,j,k), mesh % elements(eID) % geom % x(:,i,l,k), &
                                                          mesh % elements(eID) % geom % jGradEta(:,i,j,k), mesh % elements(eID) % geom % jGradEta(:,i,l,k), &
                                                          rotationParams % omega, rotationParams % center, Flux(:,IY))
+                        !$acc loop seq
+                        do eq = 1, NCONS
+                           mesh % elements(eID) % storage % QDot(eq,i,j,k) = mesh % elements(eID) % storage % QDot(eq,i,j,k) &
+                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(2)) % sharpD(j,l) * Flux(eq,IY)
+                        end do
+                     end do
+                     !$acc loop seq
+                     do l = 0, mesh % elements(eID) % Nxyz(3)
                         call TwoPointFluxRotref_Selector(mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % Q(:,i,j,l), &
                                                          mesh % elements(eID) % geom % x(:,i,j,k), mesh % elements(eID) % geom % x(:,i,j,l), &
                                                          mesh % elements(eID) % geom % jGradZeta(:,i,j,k), mesh % elements(eID) % geom % jGradZeta(:,i,j,l), &
                                                          rotationParams % omega, rotationParams % center, Flux(:,IZ))
-                     
                         !$acc loop seq
                         do eq = 1, NCONS
                            mesh % elements(eID) % storage % QDot(eq,i,j,k) = mesh % elements(eID) % storage % QDot(eq,i,j,k) &
-                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(1)) % sharpD(i,l) *  Flux(eq,IX) &
-                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(2)) % sharpD(j,l) *  Flux(eq,IY) &
-                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(3)) % sharpD(k,l) *  Flux(eq,IZ)
+                                                                           - NodalStorage(mesh % elements(eID) % Nxyz(3)) % sharpD(k,l) * Flux(eq,IZ)
                         end do
-                     end do 
+                     end do
 
             end do               ; end do                ; end do
 
          enddo
          !$acc end parallel loop
+!$omp end do
 
       end subroutine TimeDerivative_VolumetricContribution_Split_SRF
 
@@ -201,6 +216,7 @@ module SpatialDiscretizationSRF
          integer,       intent(in)    :: zoneID
          integer :: i, j, eq, zonefID, fID
 
+!$omp do schedule(runtime)
          !$acc parallel loop gang present(mesh) async(1)
          do zonefID = 1, mesh % zones(zoneID) % no_of_faces
             fID =  mesh % zones(zoneID) % faces(zonefID)
@@ -236,6 +252,7 @@ module SpatialDiscretizationSRF
             call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
          enddo
          !$acc end parallel loop 
+!$omp end do
 
       end subroutine computeBoundaryFlux_SRF
 

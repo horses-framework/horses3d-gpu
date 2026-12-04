@@ -332,12 +332,12 @@ module RiemannSolvers_NS
             error stop
          end select
 
-         if (.not. checkAverage) return
+         if (.not. checkAverage .and. whichRiemannSolver /= RIEMANN_CENTRAL) return
 
          select case (whichAverage)
          case (STANDARD_AVG, KENNEDYGRUBER_AVG, CHANDRASEKAR_AVG)
          case default
-            print*, "Rotating reference frame split form: the averaging must be standard, kennedy-gruber or chandrasekar."
+            print*, "Rotating reference frame (split form or central Riemann solver): the averaging must be standard, kennedy-gruber or chandrasekar."
             errorMessage(STD_OUT)
             error stop
          end select
@@ -3126,7 +3126,7 @@ module RiemannSolvers_NS
          REAL(KIND=RP) :: ul  , vl   , wl   , pleft , ql  , hl  , betal, qul
          REAL(KIND=RP) :: ur  , vr   , wr   , pright, qr  , hr  , betar, qur
          REAL(KIND=RP) :: rtd , utd_abs, vtd_abs, wtd_abs, utd_rel, vtd_rel, wtd_rel
-         REAL(KIND=RP) :: htd , atd2, atd, qtd
+         REAL(KIND=RP) :: htd , atd2, atd, qtd, qtd_abs
          REAL(KIND=RP) :: dw1 , sp1  , sp1m , hd1m  , eta1, udw1, rql
          REAL(KIND=RP) :: dw4 , sp4  , sp4p , hd4   , eta4, udw4, rqr
          REAL(KIND=RP) :: ds = 1.0_RP
@@ -3186,6 +3186,7 @@ module RiemannSolvers_NS
          atd2 = (thermodynamics % gamma-1._RP)*(htd - 0.5_RP*(utd_abs*utd_abs + vtd_abs*vtd_abs + wtd_abs*wtd_abs))
          atd = sqrt(atd2)
          qtd = utd_rel*nHat(1,i,j) + vtd_rel*nHat(2,i,j) + wtd_rel*nHat(3,i,j)
+         qtd_abs = utd_abs*nHat(1,i,j) + vtd_abs*nHat(2,i,j) + wtd_abs*nHat(3,i,j)
 
          IF(qtd >= 0.0_RP) THEN
             dw1 = 0.5_RP*((pright - pleft)/atd2 - (qr - ql)*rtd/atd)
@@ -3199,7 +3200,7 @@ module RiemannSolvers_NS
             flux(2,i,j) = ds*(rql*ul + pleft*nHat(1,i,j) + udw1*(utd_abs - atd*nHat(1,i,j)))
             flux(3,i,j) = ds*(rql*vl + pleft*nHat(2,i,j) + udw1*(vtd_abs - atd*nHat(2,i,j)))
             flux(4,i,j) = ds*(rql*wl + pleft*nHat(3,i,j) + udw1*(wtd_abs - atd*nHat(3,i,j)))
-            flux(5,i,j) = ds*(rhoe*ql + pleft*qul + udw1*(htd - qtd*atd))
+            flux(5,i,j) = ds*(rhoe*ql + pleft*qul + udw1*(htd - qtd_abs*atd))
          ELSE
             dw4 = 0.5_RP*((pright - pleft)/atd2 + (qr - ql)*rtd/atd)
             sp4 = qtd + atd
@@ -3212,7 +3213,7 @@ module RiemannSolvers_NS
             flux(2,i,j) = ds*(rqr*ur + pright*nHat(1,i,j) - udw4*(utd_abs + atd*nHat(1,i,j)))
             flux(3,i,j) = ds*(rqr*vr + pright*nHat(2,i,j) - udw4*(vtd_abs + atd*nHat(2,i,j)))
             flux(4,i,j) = ds*(rqr*wr + pright*nHat(3,i,j) - udw4*(wtd_abs + atd*nHat(3,i,j)))
-            flux(5,i,j) = ds*(rhoen*qr + pright*qur - udw4*(htd + qtd*atd))
+            flux(5,i,j) = ds*(rhoen*qr + pright*qur - udw4*(htd + qtd_abs*atd))
          ENDIF
 
          enddo
