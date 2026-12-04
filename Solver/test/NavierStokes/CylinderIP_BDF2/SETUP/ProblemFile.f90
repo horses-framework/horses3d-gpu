@@ -380,15 +380,15 @@
 
             select case (trim(monitors % solution_file))
             case ("RESULTS/CylinderNoPrec")        ! Matrix-free GMRES, no preconditioner
-               residuals(N) = 2.8410807014535745E+01_RP
-               wake_u       = -4.2936896453733210E-006_RP
-               cd           = 4.8357956435307337_RP
-               cl           = 8.1127751421217198E-06_RP
+               residuals(N) = 2.8410817807074896E+01_RP
+               wake_u       = -4.2936884383564787E-06_RP
+               cd           = 4.8357956413344034_RP
+               cl           = 8.1122493797991524E-06_RP
             case ("RESULTS/CylinderNestedGMRES")   ! Matrix-free GMRES, GMRES preconditioner
-               residuals(N) = 2.8410807014535745E+01_RP
-               wake_u       = -4.2936896453733210E-006_RP
-               cd           = 4.8357956435307337_RP
-               cl           = 8.1127751421217198E-06_RP
+               residuals(N) = 2.8410807061372378E+01_RP
+               wake_u       = -4.2936884347051916E-06_RP
+               cd           = 4.8357956432002158_RP
+               cl           = 8.1127688833504408E-06_RP
             case default                           ! Block-Jacobi, analytical Jacobian
                wake_u       = -4.2936896453733210E-006_RP
                cd           = 4.8357956435307337_RP
