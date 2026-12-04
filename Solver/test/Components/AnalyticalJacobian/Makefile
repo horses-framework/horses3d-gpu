@@ -1,0 +1,38 @@
+#################################################################################
+##	Makefile for the AnalyticalJacobian unit test.
+##
+##	It includes the solver Makefile, so it uses the same compiler, flags and
+##	external libraries that were used to build HORSES3D. It needs the NS solver
+##	(make ns): it links the NS libraries, the default problem file library and
+##	the NS SpatialDiscretization object (for ComputeTimeDerivative).
+##
+##	Usage (from this folder, after building the solver with make ns):
+##	   make unittest     COMPILER=gfortran COMM=SEQUENTIAL   (build)
+##	   make run-unittest COMPILER=gfortran COMM=SEQUENTIAL   (build and run)
+#################################################################################
+HOME_DIR ?= ../../..
+include $(HOME_DIR)/Makefile
+
+PROG_UNITTEST := TestAnalyticalJacobian
+CONTROL_FILE  := AnalyticalJacobian.control
+NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
+OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
+# Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
+RPATH_UNITTEST := -Wl,-rpath,$(abspath $(HOME_DIR)/lib)
+ifdef HDF5_DIR
+   RPATH_UNITTEST += -Wl,-rpath,$(HDF5_DIR)/lib
+endif
+
+.DEFAULT_GOAL := unittest
+unittest: ./bin/$(PROG_UNITTEST)
+
+./bin/$(PROG_UNITTEST): ./src/$(PROG_UNITTEST).f90 FORCE
+	@mkdir -p ./bin ./build
+	$(FC) $(FFLAGS) -DNAVIERSTOKES $(MACROS) $(INCLUDE) $(INCLUDE)_ns -I$(NS_SOLVER_DIR)/include $(EXTLIB_INC) $(MOD_FLAG) ./build \
+	   -o $@ $< $(OBJS_SOLVER) $(HORSES_LIBS_NS) $(PROBLEM_LIB_NS) $(LIBS) $(RPATH_UNITTEST)
+
+run-unittest: unittest
+	@mkdir -p ./RESULTS ./MESH
+	./bin/$(PROG_UNITTEST) $(CONTROL_FILE)
+
+.PHONY: unittest run-unittest
