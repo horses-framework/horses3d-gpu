@@ -18,7 +18,8 @@ LIBOBJS_NS = ./build_ns/ActuatorLine.o \
 LIBOBJS_NSSA =  ./build_nssa/ActuatorLine.o \
 				./build_nssa/mkl_dfti.o \
 				./build_nssa/TripForceClass.o \
-				./build_nssa/SpongeClass.o 
+				./build_nssa/SpongeClass.o \
+				./build_nssa/ChannelForcing.o
 		
 LIBOBJS_iNS = ./build_ins/ActuatorLine.o \
 			  ./build_ins/SpongeClass.o 

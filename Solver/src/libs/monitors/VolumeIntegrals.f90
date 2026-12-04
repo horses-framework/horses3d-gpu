@@ -726,7 +726,7 @@ module VolumeIntegrals
 !
 #endif
 
-#if defined(NAVIERSTOKES) || defined(INCNS) || defined(MULTIPHASE) || defined(ACOUSTIC)
+#if (defined(NAVIERSTOKES) && (!(SPALARTALMARAS))) || defined(INCNS) || defined(MULTIPHASE) || defined(ACOUSTIC)
             case ( SOURCE )
                 ! num_of_vars is equal to NCONS
 

@@ -207,6 +207,7 @@ jobs:
          # Compile the code
          make allclean MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}" EXTRA_LDFLAGS="$EXTRA_LINK_FLAGS"
          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+         make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
           
          cp -r $HDF5_ROOT/lib/* lib/ # Copy hdf5 libraty files to local lib
          ldd ./bin/horses3d.ns
@@ -981,6 +982,8 @@ jobs:
 #
 # 19) Manufactured Solution for Spalart-Almaras
 # ----------------------------
+# Deactivated: all its boundaries are user-defined, and user-defined boundary
+# conditions are not implemented yet for the zone-based boundary conditions.
 
 #      - name: Build ManufacturedSolutionsSA
 #        working-directory: ./Solver/test/NavierStokes/ManufacturedSolutionsSA/SETUP
@@ -998,17 +1001,49 @@ jobs:
 # 20) Flat-Plate test case for Spalart-Almaras
 # ----------------------------
 
-#      - name: Build FlatPlateSA
-#        working-directory: ./Solver/test/NavierStokes/FlatPlateSA/SETUP
-#        run: |
-#          # source /opt/intel/oneapi/setvars.sh || true
-#          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
+      - name: Build FlatPlateSA
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlate.control
+        if: '!cancelled()'
+
 #
-#      - name: Run FlatPlateSA
-#        working-directory: ./Solver/test/NavierStokes/FlatPlateSA
-#        run: |
-#          # source /opt/intel/oneapi/setvars.sh || true
-#          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlate.control
+# 20b) Flat-Plate test case for Spalart-Almaras with split-form DG (Pirozzoli)
+# ----------------------------
+
+      - name: Build FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlateSplitForm.control
+        if: '!cancelled()'
+
+#
+# 20c) Flat-Plate test case for Spalart-Almaras with a wall model
+# ----------------------------
+
+      - name: Build FlatPlateSA_WallModel
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_WallModel/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA_WallModel
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_WallModel
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlateWallModel.control
+        if: '!cancelled()'
 
 #
 # 21) Numerical Jacobian for BIRK5
