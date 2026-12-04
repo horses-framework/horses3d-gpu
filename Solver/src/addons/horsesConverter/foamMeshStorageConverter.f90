@@ -253,16 +253,12 @@ MODULE foamMeshStorageConverter
 !           ------------------------------------------------
 			write(STD_OUT,'(20X,A,A)') "->  ", "Looping to correct number point with identical location ..."
 			l = 0
-!$omp parallel shared(mesh, self, tol, l, multiplePoints, nMultiplePoints, multiplePointsEdge, nMultiplePointsEdge )
-!$omp do schedule(runtime) private(k,i2,k2,x)	
 
 			DO i=1, nMultiplePoints
-!$omp critical
 				l = l + 1
-				IF (mod (l,int(nMultiplePoints/5)).eq.0) then
+				IF (mod (l,max(1,int(nMultiplePoints/5))).eq.0) then
 					write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Multiple Points: ", l," of ", nMultiplePoints
 				END IF
-!$omp end critical
 				
 				k=multiplePoints(i)
 				ASSOCIATE(p =>self % horsesPoints (k))
@@ -286,17 +282,13 @@ MODULE foamMeshStorageConverter
 				END DO  
 				END ASSOCIATE
 			END DO 
-!$omp end do
 			
 			l = 0
-!$omp do schedule(runtime) private(k,i2,k2,x)	
 			DO i=1, nMultiplePointsEdge
-!$omp critical 
 				l = l + 1
-				IF (mod(l,int(nMultiplePointsEdge/5)).eq.0) then
+				IF (mod(l,max(1,int(nMultiplePointsEdge/5))).eq.0) then
 					write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Multiple Points Edge: ", l," of ", nMultiplePointsEdge
 				END IF
-!$omp end critical
 				
 				k=multiplePointsEdge(i)
 				ASSOCIATE(p =>self % horsesPoints (k))
@@ -320,8 +312,6 @@ MODULE foamMeshStorageConverter
 				END DO 
 				END ASSOCIATE
 			END DO 
-!$omp end do
-!$omp end parallel
 			DEALLOCATE(multiplePoints, multiplePointsEdge)
 
 			CALL updatePointID(self, mesh)
@@ -440,8 +430,6 @@ MODULE foamMeshStorageConverter
 !           ------------------------------------------------------
 			write(STD_OUT,'(20X,A,A)') "->  ", "Detect multiple faces ..."
 			self % nMultipleFaces = self % nFacesUnshared/2                    ! Faces should either shared or on boundary
-!$omp parallel shared(self)
-!$omp do schedule(runtime) private(j,j2,k,l, match)
 			DO i=1, self % nFacesUnshared
 			
 				IF (.not. self % faceUnshared (i) % master) CYCLE
@@ -476,8 +464,6 @@ MODULE foamMeshStorageConverter
 
 				END ASSOCIATE
 			END DO
-!$omp end do
-!$omp end parallel	
 			
 		end subroutine
 !

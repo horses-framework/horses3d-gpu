@@ -139,7 +139,8 @@ MODULE convertSolution
 !        ---------------
 !
          integer                       :: i, j, k, l, m, n, counter
-		 integer					   :: eID1, eID2, eIDOut, eIDf, eID
+		 integer					   :: eID1, eID2, eIDf, eID
+		 integer                       :: nPrint, nDone, eIDlast
 		 real(kind=RP)  			   :: xi(NDIM), rhoEClosest, rhoClosest
 		 logical                       :: success = .false.
 		 logical                       :: success2 = .false.
@@ -147,10 +148,14 @@ MODULE convertSolution
          real(kind=RP) , allocatable   :: lxi(:), leta(:), lzeta(:)
          type(NodalStorage_t), pointer :: spAxi, spAeta, spAzeta
 		 
-		 eIDOut=1
-		 counter=1
+		 eIDlast=1
+		 nDone=0
 
-		 call addNewSpectralBasis(spA, mesh1 % elements(1) % Nmesh, mesh1 % nodeType)
+		 !        Register every spectral basis needed by mesh1 BEFORE the parallel region
+!        (spA is a global array, it must not be modified inside the threads)
+		 do eID1 = 1, mesh1 % no_of_elements
+			call addNewSpectralBasis(spA, mesh1 % elements(eID1) % Nmesh, mesh1 % nodeType)
+		 end do
 !
 !        Interpolation Process
 !        ---------------------
@@ -160,17 +165,20 @@ MODULE convertSolution
 
 	    rhoEClosest=1.0_RP
         rhoClosest =1.0_RP
-!$omp parallel shared(mesh1, mesh2, counter, eIDOut)
-!$omp do schedule(runtime) private(i,j,k,l,m,n,eID1,xi,lxi,leta,lzeta, success, eIDf, eID,rhoEClosest)
+nPrint = max(1, int(mesh2 % no_of_elements/10))
+!        eIDlast (search start), rhoClosest and rhoEClosest are per-thread state: no shared writes.
+!        schedule(static) keeps consecutive (neighbouring) elements on the same thread.
+!$omp parallel shared(mesh1, mesh2, nDone, nPrint)
+!$omp do schedule(static) private(i,j,k,l,m,n,eID1,xi,lxi,leta,lzeta,success,success2,eIDf,eID) firstprivate(eIDlast,rhoClosest,rhoEClosest)
 		 
 		 do eID2=1, mesh2 % no_of_elements
-			eIDf = eIDOut
+			eIDf = eIDlast
 			associate( e => mesh2 % elements(eID2) )
 
-				if (eID2.eq.counter*int(mesh2 % no_of_elements/10))then
-					write(STD_OUT,'(30X,A,A15,I6,A4,I7)') "->","Element: ", eID2," of ",  mesh2 % no_of_elements
-					counter=counter+1
-				end if 
+				!$omp critical (progress)
+				nDone = nDone + 1
+				if (mod(nDone,nPrint).eq.0) write(STD_OUT,'(30X,A,A15,I6,A4,I7)') "->","Element: ", nDone," of ",  mesh2 % no_of_elements
+!$omp end critical (progress)
 						  
 !
 !              	 Allocate memory for the coordinates
@@ -194,8 +202,12 @@ MODULE convertSolution
 					 end do 
 					 
 					 if (.not.success) then
+!$omp critical (warnings)
 						write(STD_OUT,'(10X,A,I6)') "WARNING-Element Outside Range, eID ", eID2
+!$omp end critical (warnings)
+!$omp critical (warnings)
 						write(STD_OUT,'(10X,A )') "CHECK-Meshes geometry, must be similar - Increasing Tolerance"
+!$omp end critical (warnings)
 						success2=.false.
 						do eID=1, mesh1 % no_of_elements
 							eID1=eIDf-1+INT((-1)**(eID+1)*CEILING(REAL(eID/2_RP)))
@@ -207,7 +219,9 @@ MODULE convertSolution
 							end if 
 						end do 
 						if (.not.success2) then
+!$omp critical (warnings)
 							write(STD_OUT,'(20X,A,I6)') "WARNING-Element Outside Range - assigned zero velocity (wall), eID ", eID2
+!$omp end critical (warnings)
 							e % Qout(1,i,j,k)    = rhoClosest
                             e % Qout(2:4,i,j,k)  = 0.0_RP
                             e % Qout(5,i,j,k)    = rhoEClosest
@@ -221,7 +235,7 @@ MODULE convertSolution
 !        		Get the Lagrange interpolants
 !        		-----------------------------
 					  associate(e1 => mesh1 % elements(eID1))
-					  call addNewSpectralBasis(spA, e1 % Nmesh, mesh1 % nodeType)
+					  ! spectral bases were registered before the parallel region
 					  associate( spAxi   => spA(e1 % Nmesh(1)), &
 								 spAeta  => spA(e1 % Nmesh(2)), &
 								 spAzeta => spA(e1 % Nmesh(3)) )
@@ -249,7 +263,7 @@ MODULE convertSolution
 				  end associate
             end do         ; end do         ; end do
 			end associate
-			eIDOut = eIDf
+			eIDlast = eIDf
 		 end do
 !$omp end do
 !$omp end parallel			 
