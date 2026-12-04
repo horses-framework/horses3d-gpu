@@ -56,7 +56,7 @@ MODULE convertVTK2Horses
 			real(kind=RP)                              :: bestErr
 			integer, allocatable                       :: perm(:)
 			real(kind=RP), parameter                   :: BIN_EDGES(6) = [1.0e-6_RP, 1.0e-5_RP, 1.0e-4_RP, 1.0e-3_RP, 1.0e-2_RP, 1.0e-1_RP]
-			integer                                    :: hist(7), ib, locEID, worstEID
+			integer                                    :: hist(7), ib, locEID, worstEID, fidBad, nBad
 			real(kind=RP)                              :: locMax, locX(3), worstErr, worstX(3), sumErr
 			real(kind=RP)                              :: bbMin(3), bbMax(3), vMin(3), vMax(3), floatErr
 			logical                                                    :: OutofTol=.false.	 
@@ -188,10 +188,13 @@ MODULE convertVTK2Horses
 		 worstErr=-1.0_RP
 		 worstEID=0
 		 worstX=0.0_RP
+		 nBad=0
+		 open(newunit=fidBad, file="Result_OF_unmatched_nodes.csv", status="replace", action="write")
+		 write(fidBad,'(A)') "x,y,z,error,element"
 		 nPrint = max(1, int(mesh % no_of_elements/10))
 !        Each node of the horses mesh takes the data of the closest VTK point (max-norm distance).
 !        The tree is only read inside the parallel region. Statistics are reductions.
-!$omp parallel default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol, worstErr, worstEID, worstX) reduction(max:MAX_ERR,bbMax) reduction(min:bbMin) reduction(+:nOutTol,sumErr,hist)
+!$omp parallel default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol, worstErr, worstEID, worstX, fidBad, nBad) reduction(max:MAX_ERR,bbMax) reduction(min:bbMin) reduction(+:nOutTol,sumErr,hist)
 		 locMax = -1.0_RP
 		 locEID = 0
 		 locX   = 0.0_RP
@@ -226,6 +229,14 @@ MODULE convertVTK2Horses
 					locEID = eID
 					locX   = x
 				end if
+				if (bestErr.ge.1.0e-3_RP) then
+!$omp critical (badNodes)
+					if (nBad.lt.2000000) then
+						nBad = nBad + 1
+						write(fidBad,'(3(ES14.6,","),ES12.4,",",I10)') x, bestErr, eID
+					end if
+!$omp end critical (badNodes)
+				end if
 				if (bestErr.gt.TOL) then
 					nOutTol = nOutTol + 1
 					if (bestErr.gt.MAX_ERR) MAX_ERR=bestErr
@@ -249,6 +260,7 @@ MODULE convertVTK2Horses
 !$omp end critical (worstNode)
 !$omp end parallel
 		deallocate(perm)
+		close(fidBad)
 !
 !        Match diagnostics
 !        -----------------
@@ -270,6 +282,7 @@ MODULE convertVTK2Horses
 		write(STD_OUT,'(15X,A,I12)') "error <  1e-2 : ", hist(5)
 		write(STD_OUT,'(15X,A,I12)') "error <  1e-1 : ", hist(6)
 		write(STD_OUT,'(15X,A,I12)') "error >= 1e-1 : ", hist(7)
+		write(STD_OUT,'(15X,A,I10,A)') "Nodes with error >= 1e-3 written to Result_OF_unmatched_nodes.csv: ", nBad, " (at most 2000000)"
 		write(STD_OUT,'(15X,A,I10,A,3ES13.5,A,ES13.5)') "Worst node: element ", worstEID, " at ", worstX, "  error ", worstErr
 		if (OutofTol) then
 			write(STD_OUT,'(10X,A,F10.6)')"Default tolerance for nodes= ", TOL
