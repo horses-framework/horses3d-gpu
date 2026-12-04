@@ -23,6 +23,11 @@
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
+!     Block-diagonal mode ("jacobian test block diagonal = .true." in the control file):
+!     only the diagonal blocks (the Block-Jacobi preconditioner) are computed and compared,
+!     block by block, so that it can be run on larger cases. With "restart = .true." the
+!     state of the restart file is used (instead of the non-uniform field above).
+!
 !     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
 !     volume integral, state gradient variables, no LES/SVV/shock capturing. On
 !     curved elements the analytical Jacobian is only approximate, so use affine
@@ -63,6 +68,7 @@ program TestAnalyticalJacobian
    use AnalyticalJacobian        , only: AnJacobian_t
    use NumericalJacobian         , only: NumJacobian_t
    use CSRMatrixClass            , only: csrMat_t
+   use DenseBlockDiagonalMatrixClass, only: DenseBlockDiagMatrix_t
    use JacobianComputerClass     , only: local2ijk
 #ifdef HAS_HDF5
    use HDF5
@@ -140,7 +146,7 @@ program TestAnalyticalJacobian
 !
 !  Non-uniform state
 !  -----------------
-   call SetNonUniformState(sem)
+   if ( .not. controlVariables % logicalValueForKey("restart") ) call SetNonUniformState(sem)
 !
 !  Global solution arrays (NumJacobian_Compute expects them, the time integrator sets them up)
 !  -------------------------------------------------------------------------------------------
@@ -154,6 +160,17 @@ program TestAnalyticalJacobian
 !
    call AnJac  % Construct(sem % mesh, NCONS, controlVariables)
    call NumJac % Construct(sem % mesh, NCONS, controlVariables)
+
+   if ( controlVariables % logicalValueForKey("jacobian test block diagonal") ) then
+      call BlockDiagonalComparison(success)
+      if ( .not. success ) then
+         print*, "TestAnalyticalJacobian: FAILED"
+         error stop 1
+      end if
+      print*, "TestAnalyticalJacobian: PASSED"
+      call MPI_Process % Close
+      stop
+   end if
 
    nElem = sem % mesh % no_of_elements
    nDOF  = NCONS * sem % NDOF
@@ -215,6 +232,89 @@ program TestAnalyticalJacobian
    call MPI_Process % Close
 
 contains
+!
+!  --------------------------------------------------------------------------
+!  Block-diagonal mode: analytical vs. numerical diagonal blocks
+!  --------------------------------------------------------------------------
+   subroutine BlockDiagonalComparison(ok)
+!
+!     Errors are measured relative to the maximum of the row of the numerical block (so that
+!     the rows of all the equations are seen), and reported by (row eq, column eq) together
+!     with the worst entry and the boundary faces of its element.
+!
+      use MeshTypes, only: HMESH_INTERIOR
+      implicit none
+      logical, intent(out) :: ok
+      type(DenseBlockDiagMatrix_t) :: Ban, Bnum
+      integer, allocatable :: ndofEl(:)
+      real(kind=RP) :: errEq(NCONS,NCONS), d, rowScale, worstVal(2,NCONS,NCONS)
+      integer       :: eID, r, c, eqR, eqC, ijklR(4), ijklC(4), worst(3,NCONS,NCONS), nBad, fc
+      character(len=256) :: bcs
+
+      nElem = sem % mesh % no_of_elements
+      call Bnum % construct(num_of_Blocks = nElem)
+      call Ban  % construct(num_of_Blocks = nElem)
+      allocate( ndofEl(nElem) )
+      do eID = 1, nElem
+         ndofEl(eID) = NCONS * product(sem % mesh % elements(eID) % Nxyz + 1)
+      end do
+      call Bnum % PreAllocate(nnzs = ndofEl)
+      call Ban  % PreAllocate(nnzs = ndofEl)
+
+      call NumJac % Compute(sem, NCONS, time, Bnum, ComputeTimeDerivative, ComputeTimeDerivative, &
+                            eps_in = EPS_NUM, BlockDiagonalized = .true.)
+      call AnJac  % Compute(sem, NCONS, time, Ban,  ComputeTimeDerivative, ComputeTimeDerivative, &
+                            BlockDiagonalized = .true.)
+
+      errEq = 0.0_RP ; worst = 0 ; worstVal = 0.0_RP ; nBad = 0
+      do eID = 1, nElem
+         associate( e => sem % mesh % elements(eID), A => Ban % Blocks(eID) % Matrix, N => Bnum % Blocks(eID) % Matrix )
+         do r = 1, size(N,1)
+            rowScale = max(maxval(abs(N(r,:))), tiny(1.0_RP))
+            ijklR = local2ijk(r, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+            do c = 1, size(N,2)
+               ijklC = local2ijk(c, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+               d = abs(A(r,c) - N(r,c)) / rowScale
+               if ( d > errEq(ijklR(1),ijklC(1)) ) then
+                  errEq(ijklR(1),ijklC(1)) = d
+                  worst(:,ijklR(1),ijklC(1)) = [eID, r, c]
+                  worstVal(:,ijklR(1),ijklC(1)) = [A(r,c), N(r,c)]
+               end if
+            end do
+            if ( maxval(abs(A(r,:) - N(r,:))) > 1.0e-4_RP * rowScale ) nBad = nBad + 1
+         end do
+         end associate
+      end do
+
+      write(STD_OUT,'(A)') "   max|Ban - Bnum|/max|Bnum(row,:)| by (row eq, column eq):"
+      do eqR = 1, NCONS
+         write(STD_OUT,'(6X,*(ES10.2))') errEq(eqR,:)
+      end do
+      write(STD_OUT,'(A,I0)') "   rows with max|Ban - Bnum| > 1e-4 max|Bnum(row,:)|: ", nBad
+      write(STD_OUT,'(A)') "   worst entries (eqR,eqC): element, x, (i,j,k) row, (i,j,k) column, Ban, Bnum, boundary faces"
+      do eqR = 1, NCONS ; do eqC = 1, NCONS
+         if ( errEq(eqR,eqC) < 1.0e-5_RP ) cycle
+         associate( e => sem % mesh % elements(worst(1,eqR,eqC)) )
+         ijklR = local2ijk(worst(2,eqR,eqC), NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+         ijklC = local2ijk(worst(3,eqR,eqC), NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+         bcs = ""
+         do fc = 1, 6
+            if ( sem % mesh % faces(e % faceIDs(fc)) % faceType /= HMESH_INTERIOR ) &
+               write(bcs,'(A,1X,I0,":",A)') trim(bcs), fc, trim(sem % mesh % faces(e % faceIDs(fc)) % boundaryName)
+         end do
+         write(STD_OUT,'(5X,"(",I0,",",I0,") ",ES9.2,2X,I0,2X,2ES11.3,2X,3(I0,1X),2X,3(I0,1X),2ES12.4,1X,A)') &
+               eqR, eqC, errEq(eqR,eqC), worst(1,eqR,eqC), e % geom % x(1:2,ijklR(2),ijklR(3),ijklR(4)), &
+               ijklR(2:4), ijklC(2:4), worstVal(:,eqR,eqC), trim(bcs)
+         write(STD_OUT,'(9X,"theta(row node), theta(column node) =",2ES12.4,", rho =",2ES12.4)') &
+               e % storage % Q(NCONS,ijklR(2),ijklR(3),ijklR(4)) / e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), &
+               e % storage % Q(NCONS,ijklC(2),ijklC(3),ijklC(4)) / e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4)), &
+               e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4))
+         end associate
+      end do            ; end do
+
+      ok = maxval(errEq) < TOL
+
+   end subroutine BlockDiagonalComparison
 !
 !  --------------------------------------------------------------------------
 !  Q = smooth, non-uniform field: rho, u, v, w and T vary by O(10-50%)

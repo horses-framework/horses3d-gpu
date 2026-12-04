@@ -215,7 +215,17 @@ module SpallartAlmarasTurbulence
 !                                       diagonally dominant (robust choice for preconditioning)
 !               SA_SOURCE_JAC_NONE:     zero
 !     ---------------------------------------------------------------------------------------
-      subroutine SA_Compute_SourceJacobian(self, Q, Q_x, Q_y, Q_z, dwall, mode, dS_dQ)
+      subroutine SA_Compute_SourceJacobian(self, Q, Q_x, Q_y, Q_z, dwall, mode, dS_dQ, dS_dGradQ)
+!
+!        Jacobian of the SA source term (only row IRHOTHETA is non-zero):
+!           dS_dQ    : with respect to Q, at constant ∇Q
+!           dS_dGradQ: with respect to ∇Q (optional), dS_dGradQ(:,c,d) = dS/d(∂Q_c/∂x_d).
+!                      ∇Q enters through the vorticity magnitude (production, S̃ and r) and
+!                      through ∇θ (the cb2 term). It is needed near walls, where the
+!                      dependence of the source on the vorticity is strong.
+!        The derivatives are computed with respect to the NV = NCONS*(1+NDIM) variables
+!        [Q, ∇Q], the gradient ∂Q_c/∂x_d being the variable NCONS + c + NCONS*(d-1).
+!
          implicit none
          !-----------------------------------------------------------
          class(Spalart_Almaras_t), intent(inout) :: self
@@ -226,17 +236,20 @@ module SpallartAlmarasTurbulence
          real(kind=RP), intent(in)            :: dwall
          integer,       intent(in)            :: mode
          real(kind=RP), intent(out)           :: dS_dQ(NCONS,NCONS)
+         real(kind=RP), intent(out), optional :: dS_dGradQ(NCONS,NCONS,NDIM)
          !-----------------------------------------------------------
+         integer, parameter :: NV = NCONS * (1 + NDIM)
          real(kind=RP) :: rho, invRho, q6, theta, T, S, chi, fv1, fv2, sbar, stilde, Omega, r, g, fw, gn, A
          real(kind=RP) :: c, kd2, cv13, cw36, a_lim, x6
          real(kind=RP) :: gradQ(NCONS,NDIM), u(NDIM), Gu(NDIM,NDIM), vortVec(NDIM), gradTheta(NDIM)
-         real(kind=RP), dimension(NCONS) :: e1, e6, dtheta, dS_, dchi, dfv1, dfv2, dsbar, dstilde, dOmega
-         real(kind=RP), dimension(NCONS) :: dr, dg, dfw, dgn, dP, dD, dK
+         real(kind=RP), dimension(NV) :: e1, e6, dtheta, dS_, dchi, dfv1, dfv2, dsbar, dstilde, dOmega
+         real(kind=RP), dimension(NV) :: dr, dg, dfw, dgn, dP, dD, dK
          real(kind=RP) :: dGu(NDIM,NDIM), dvort(NDIM), dgradTheta(NDIM)
-         integer       :: cc, j, k
+         integer       :: cc, j, k, gc, gd
          !-----------------------------------------------------------
 
          dS_dQ = 0.0_RP
+         if ( present(dS_dGradQ) ) dS_dGradQ = 0.0_RP
          if ( mode == SA_SOURCE_JAC_NONE ) return
 
          c     = dimensionless % mu
@@ -252,7 +265,8 @@ module SpallartAlmarasTurbulence
          dtheta = -theta * invRho * e1 + invRho * e6
          T    = Temperature(Q)
          S    = SutherlandsLaw(T)
-         dS_  = SutherlandDeriv(Q,T)
+         dS_  = 0.0_RP
+         dS_(1:NCONS) = SutherlandDeriv(Q,T)
          chi  = q6 / S
          dchi = e6 / S - q6 * dS_ / (S*S)
 !
@@ -269,9 +283,23 @@ module SpallartAlmarasTurbulence
 
          dOmega = 0.0_RP
          dK     = 0.0_RP
-         do cc = IRHO, IRHOTHETA
+         do cc = 1, NV
             dGu = 0.0_RP
             dgradTheta = 0.0_RP
+            if ( cc > NCONS ) then
+!              Derivative with respect to gc = ∂Q_gc/∂x_gd
+               gc = mod(cc - NCONS - 1, NCONS) + 1
+               gd = (cc - NCONS - 1) / NCONS + 1
+               select case (gc)
+               case (IRHO)
+                  dGu(gd,:)      = -u * invRho
+                  dgradTheta(gd) = -theta * invRho
+               case (IRHOU:IRHOW)
+                  dGu(gd,gc-IRHOU+1) = invRho
+               case (IRHOTHETA)
+                  dgradTheta(gd) = invRho
+               end select
+            else
             select case (cc)
             case (IRHO)
                do j = 1, NDIM
@@ -286,6 +314,7 @@ module SpallartAlmarasTurbulence
             case (IRHOTHETA)
                dgradTheta = -gradQ(IRHO,:) * invRho**2
             end select
+            end if
             if ( Omega > 0.0_RP ) then
                call CurlVector(dGu, dvort)
                dOmega(cc) = dot_product(vortVec, dvort) / Omega
@@ -362,12 +391,17 @@ module SpallartAlmarasTurbulence
             end if
          end if
 
-         dS_dQ(IRHOTHETA,:) = dP - dD + dK
+         dS_dQ(IRHOTHETA,:) = dP(1:NCONS) - dD(1:NCONS) + dK(1:NCONS)
 
          if ( mode == SA_SOURCE_JAC_NEGATIVE ) then
             x6    = min(dS_dQ(IRHOTHETA,IRHOTHETA), 0.0_RP)
             dS_dQ = 0.0_RP
             dS_dQ(IRHOTHETA,IRHOTHETA) = x6
+         else if ( present(dS_dGradQ) ) then
+            do gd = 1, NDIM
+               dS_dGradQ(IRHOTHETA,:,gd) = dP(NCONS*gd+1:NCONS*(gd+1)) - dD(NCONS*gd+1:NCONS*(gd+1)) &
+                                         + dK(NCONS*gd+1:NCONS*(gd+1))
+            end do
          end if
 
       contains
