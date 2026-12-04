@@ -32,12 +32,12 @@ module AnalyticalJacobian
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
    use RiemannSolvers_NS               , only: RiemannSolver_dFdQ !, RiemannSolver
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
    use FluidData_NS, only: dimensionless
 #elif defined(SPALARTALMARAS)
    use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
    use FluidData_NSSA, only: dimensionless
 #endif
 #ifdef _HAS_MPI_
@@ -223,8 +223,10 @@ contains
 !     ------------------
 !     Prolong Q to faces
 !     ------------------
+!     Same routine as in ComputeTimeDerivative (HexMesh % ProlongSolutionToFaces is a no-op in the
+!     GPU port, which left the faces with the state of the last residual evaluation)
 !
-      call sem % mesh % ProlongSolutionToFaces(NCONS)
+      call HexMesh_ProlongSolToFaces(sem % mesh, NCONS)
 !
 !     ----------------
 !     Update MPI Faces
@@ -834,7 +836,8 @@ contains
 !     Computes the boundary viscous flux on the faces of a zone, Fv(Q⁺,∇Q⁺)·n modified by
 !     BCs(zoneID) % bc % FlowNeumann, and stores it in storage(2) % FStar (as in the time
 !     derivative). If kGrad > 0, the component (kGrad,dirGrad) of ∇Q⁺ is perturbed by eps.
-!     As in horses3d, the viscous flux is evaluated with ViscousFlux_STATE and constant viscosity.
+!     The viscosity and conductivity follow Sutherland's law at Q⁺, as in the time derivative
+!     (storage(1) % mu_NS), so the finite differences include dmu/dQ⁺.
 !  -----------------------------------------------------------------------------------------------
    subroutine ZoneViscousFlux(mesh, zoneID, kGrad, dirGrad, eps)
       implicit none
@@ -848,9 +851,7 @@ contains
       real(kind=RP) :: gradQ(NCONS,NDIM), fv_3d(NCONS,NDIM)
       !--------------------------------------------
 
-      mu    = dimensionless % mu
       beta  = 0._RP
-      kappa = dimensionless % kappa
 
       do zonefID = 1, mesh % zones(zoneID) % no_of_faces
          fID = mesh % zones(zoneID) % faces(zonefID)
@@ -861,6 +862,7 @@ contains
             gradQ(:,IZ) = f % storage(1) % U_z(:,i,j)
             if (kGrad > 0) gradQ(kGrad,dirGrad) = gradQ(kGrad,dirGrad) + eps
 
+            call get_laminar_mu_kappa(f % storage(1) % Q(:,i,j), mu, kappa)
             call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
@@ -1455,7 +1457,7 @@ contains
                         + spAEta  % hatD(j1,j2) * e % geom % invJacobian(i1,j2,k12) *                                                  &
                            (  spAXi   % hatD(i1,i2) * dot_product( Gvec_eta , e % geom % jGradXi  (:,i2,j2,k12) )                      &
                             - (  spAXi   % b(i1,LEFT  ) * spAXi   % v(i2,LEFT  ) * matmul( dot_product( Gvec_eta , nL(:,j2,k12) ), JacL(:,:,j2,k12) ) &
-                               + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_eta , nR(:,j2,k12) ), JacL(:,:,j2,k12) ) &
+                               + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_eta , nR(:,j2,k12) ), JacR(:,:,j2,k12) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
