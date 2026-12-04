@@ -340,18 +340,17 @@ jobs:
 # # 7) Jacobian-Free Newton-Krylov
 # # ------------------------------
 
-#       # Deactivated because a mismatch in the accuracy.
-#       # Double Precision equality failed:
-#       #  Final maximum residual
-#       #  Expected [1.6257217794191102E-011], Got [3.4106051316484809E-013]
+      - name: Build JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-#       # - name: Build JFNK Uniform Flow
-#       #   working-directory: ./Solver/test/Euler/JFNK/SETUP
-#       #   run: make MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-
-#       # - name: Run JFNK Uniform Flow
-#       #   working-directory: ./Solver/test/Euler/JFNK
-#       #   run: mpiexec --oversubscribe -n 8 ./horses3d.ns UniformFlowJFNK.control
+      - name: Run JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns UniformFlowJFNK.control
+        if: '!cancelled()'
 
 # #
 # # 8) BOX AROUND CIRCLE WITH ADAPTATION
@@ -873,6 +872,18 @@ jobs:
         run: |
           # source /opt/intel/oneapi/setvars.sh || true
           mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (unpreconditioned GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NoPrec.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (nested GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
         if: '!cancelled()'
 
 #

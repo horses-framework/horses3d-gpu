@@ -359,9 +359,12 @@
             REAL(KIND=RP), DIMENSION(3:7)      :: residuals = [2.8410807014535745E+01_RP, 0E-11_RP, &
                                                                0E-011_RP, 0E-011_RP, &
                                                                0E-011_RP]
-            real(kind=RP), parameter           :: wake_u = -4.2936896453733210E-006_RP
-            real(kind=RP), parameter           :: cd = 4.8357956435307337_RP
-            real(kind=RP), parameter           :: cl = 8.1127751421217198E-06_RP
+            real(kind=RP)                      :: wake_u, cd, cl
+!
+!           Comparison tolerance (relative). Each control file has its own references, selected
+!           through the solution file name.
+            real(kind=RP), parameter           :: res_tol = 1.d-11
+            real(kind=RP), parameter           :: mon_tol = 1.d-11
 
 !~#else
 !~            INTEGER                            :: iterations(3:7) = [2, 0, 0, 0, 0]
@@ -375,6 +378,29 @@
             
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
 
+            select case (trim(monitors % solution_file))
+            case ("RESULTS/CylinderNoPrec")        ! Matrix-free GMRES, no preconditioner
+               residuals(N) = 2.8410817807074896E+01_RP
+               wake_u       = -4.2936884383564787E-06_RP
+               cd           = 4.8357956413344034_RP
+               cl           = 8.1122493797991524E-06_RP
+            case ("RESULTS/CylinderNestedGMRES")   ! Matrix-free GMRES, GMRES preconditioner
+               residuals(N) = 2.8410807061372378E+01_RP
+               wake_u       = -4.2936884347051916E-06_RP
+               cd           = 4.8357956432002158_RP
+               cl           = 8.1127688833504408E-06_RP
+            case default                           ! Block-Jacobi, analytical Jacobian
+               wake_u       = -4.2936896453733210E-006_RP
+               cd           = 4.8357956435307337_RP
+               cl           = 8.1127751421217198E-06_RP
+            end select
+
+            write(6,'(A,A)')        " Solution file: ", trim(monitors % solution_file)
+            write(6,'(A,ES24.16)')  " Max residual : ", maxResidual
+            write(6,'(A,ES24.16)')  " Wake u       : ", monitors % probes(1) % values(1,1)
+            write(6,'(A,ES24.16)')  " Cd           : ", monitors % surfaceMonitors(1) % values(1)
+            write(6,'(A,ES24.16)')  " Cl           : ", monitors % surfaceMonitors(2) % values(1)
+
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
             
@@ -384,22 +410,22 @@
 
             CALL FTAssertEqual(expectedValue = residuals(N), &
                                actualValue   = maxResidual, &
-                               tol           = 1.d-11, &
+                               tol           = res_tol, &
                                msg           = "Final maximum residual")
 
             CALL FTAssertEqual(expectedValue = 1.0_RP + wake_u , &
                                actualValue   = 1.0_RP + monitors % probes(1) % values(1,1) , &
-                               tol           = 1.d-11, &
+                               tol           = mon_tol, &
                                msg           = "Wake final x-velocity at the point [0,2.0,4.0]")
 
             CALL FTAssertEqual(expectedValue = 1.0_RP + cd, &
                                actualValue   = 1.0_RP + monitors % surfaceMonitors(1) % values(1), &
-                               tol           = 1.d-11, &
+                               tol           = mon_tol, &
                                msg           = "Drag coefficient")
 
             CALL FTAssertEqual(expectedValue = 1.0_RP + cl  , &
                                actualValue   = 1.0_RP + monitors % surfaceMonitors(2) % values(1) , &
-                               tol           = 1.d-11, &
+                               tol           = mon_tol, &
                                msg           = "Lift coefficient")
 
 
