@@ -39,6 +39,8 @@ module AnalyticalJacobian
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
    use FluidData_NSSA, only: dimensionless
+   use Physics_NSSA                    , only: SA_Viscosities
+   use SpallartAlmarasTurbulence       , only: SAmodel, SA_SOURCE_JAC_FULL, SA_SOURCE_JAC_NEGATIVE, SA_SOURCE_JAC_NONE
 #endif
 #ifdef _HAS_MPI_
    use mpi
@@ -96,6 +98,13 @@ module AnalyticalJacobian
    end type BR1NbFactor_t
    type(BR1NbFactor_t), allocatable :: BR1nbFactor(:)   ! One per face (only allocated on MPI faces)
 #endif
+#if defined(SPALARTALMARAS)
+!
+!  Spalart-Allmaras source term Jacobian ("sa source jacobian" = full (default) / negative / none,
+!  see SA_Compute_SourceJacobian)
+!  -----------------------------------------------------------------------------------------------
+   integer :: SASourceJacMode = SA_SOURCE_JAC_FULL
+#endif
 contains
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -114,8 +123,30 @@ contains
       type(FTValueDictionary)  , intent(in)    :: controlVariables
       !-local-variables-----------------------------------
       integer :: fID, eID
+#if defined(SPALARTALMARAS)
+      character(len=LINE_LENGTH) :: keyword
+#endif
       !---------------------------------------------------
       
+#if defined(SPALARTALMARAS)
+!
+!     Spalart-Allmaras source term Jacobian
+!     -------------------------------------
+      if ( controlVariables % containsKey("sa source jacobian") ) then
+         keyword = controlVariables % stringValueForKey("sa source jacobian", LINE_LENGTH)
+         select case ( trim(adjustl(keyword)) )
+         case ("full")
+            SASourceJacMode = SA_SOURCE_JAC_FULL
+         case ("negative")
+            SASourceJacMode = SA_SOURCE_JAC_NEGATIVE
+         case ("none")
+            SASourceJacMode = SA_SOURCE_JAC_NONE
+         case default
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') 'ERROR: "sa source jacobian" must be "full", "negative" or "none"'
+            error stop
+         end select
+      end if
+#endif
 !
 !     The rotations of the periodic revolution faces are not in the analytical Jacobian
 !     -----------------------------------------------------------------------------------
@@ -683,9 +714,7 @@ contains
          f % storage(RIGHT) % dFStar_dqF (:,:,i,j) = f % storage(RIGHT ) % dFStar_dqF (:,:,i,j) * f % geom % jacobian(i,j)
          
       end do             ; end do
-#ifndef SPALARTALMARAS
       if (flowIsNavierStokes) call ViscousDiscretization % RiemannSolver_Jacobians(f)
-#endif
 
    end subroutine ComputeInterfaceFluxJacobian
 !
@@ -979,7 +1008,11 @@ contains
             gradQ(:,IZ) = f % storage(1) % U_z(:,i,j)
             if (kGrad > 0) gradQ(kGrad,dirGrad) = gradQ(kGrad,dirGrad) + eps
 
+#if defined(SPALARTALMARAS)
+            call SA_Viscosities(f % storage(1) % Q(:,i,j), mu, kappa, beta)
+#else
             call get_laminar_mu_kappa(f % storage(1) % Q(:,i,j), mu, kappa)
+#endif
             call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
@@ -1112,6 +1145,9 @@ contains
       real(kind=RP) :: JacT( NCONS,NCONS, 0:e % Nxyz(1), 0:e % Nxyz(2) )   ! Jacobian for TOP    face
       real(kind=RP) :: JacL( NCONS,NCONS, 0:e % Nxyz(2), 0:e % Nxyz(3) )   ! Jacobian for LEFT   face
       type(NodalStorage_t), pointer :: spAxi, spAeta, spAzeta
+#if defined(SPALARTALMARAS)
+      real(kind=RP) :: dSdGradQ(NCONS,NCONS,NDIM)
+#endif
       
       optional :: IBM      
       
@@ -1159,7 +1195,6 @@ contains
 !     Inviscid contribution
 !     *********************
 !
-#ifndef SPALARTALMARAS     
       call HyperbolicDiscretization % ComputeInnerFluxJacobian( e, dFdQ) 
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
@@ -1186,7 +1221,6 @@ contains
          end if
 
       end if
-#endif    
 !
 !     Pointers to the flux Jacobians with respect to q on the faces
 !     -------------------------------------------------------------
@@ -1613,6 +1647,65 @@ contains
          nullify (dfdGradQ_fr, dfdGradQ_ba, dfdGradQ_bo, dfdGradQ_to, dfdGradQ_ri, dfdGradQ_le )
       end if
       
+#if defined(SPALARTALMARAS)
+!
+!     Spalart-Allmaras source term (QDot = ... + S, without the mapping Jacobian)
+!     ---------------------------------------------------------------------------
+!        * dS/dQ at constant ∇Q: pointwise.
+!        * dS/d∇Q · d∇Q/dQ (full mode only): the gradient at node r depends on the nodes of
+!          the three lines through r. The gradients are computed in strong form
+!          (HexElement_ComputeLocalGradient) plus the lifting of (qHat - q) (IP), so
+!             d(∇Q)(r)/dQ(i2) = invJ(r) [ D(r,i2) Ja^ξ(r) + Σ_{faces ξ=±1} b(r,f) v(i2,f) n_f (dqHat/dQ_f - I) ]
+!          and the same along η and ζ, with dqHat/dQ in Jac[FBORTL] (which includes the BC
+!          Jacobian on boundaries). This term matters near walls, where the source depends
+!          strongly on the vorticity (S̃ and r).
+      if ( SASourceJacMode /= SA_SOURCE_JAC_NONE ) then
+         do k12 = 0, e % Nxyz(3) ; do j12 = 0, e % Nxyz(2) ; do i12 = 0, e % Nxyz(1)
+            call SAmodel % ComputeSourceJacobian(e % storage % Q  (:,i12,j12,k12), &
+                                                 e % storage % U_x(:,i12,j12,k12), &
+                                                 e % storage % U_y(:,i12,j12,k12), &
+                                                 e % storage % U_z(:,i12,j12,k12), &
+                                                 e % geom % dWall(i12,j12,k12), SASourceJacMode, MatEntries, dSdGradQ)
+
+            baseRow = i12*NCONS + j12*EtaSpa + k12*ZetaSpa
+            baseCol = baseRow
+
+            do eq2 = 1, NCONS ; do eq1 = 1, NCONS
+               if ( MatEntries(eq1,eq2) == 0.0_RP ) cycle
+               call Matrix % AddToBlockEntry (e % GlobID, e % GlobID, eq1 + baseRow, eq2 + baseCol, MatEntries(eq1,eq2))
+            end do            ; end do
+
+            if ( (SASourceJacMode /= SA_SOURCE_JAC_FULL) .or. (.not. flowIsNavierStokes) ) cycle
+!
+!           ξ line
+!           ------
+            do i2 = 0, e % Nxyz(1)
+               MatEntries = spAXi % D(i12,i2) * GradContraction(dSdGradQ, e % geom % jGradXi(:,i12,j12,k12)) &
+                          + spAXi % b(i12,LEFT ) * spAXi % v(i2,LEFT ) * matmul(GradContraction(dSdGradQ, nL(:,j12,k12)), JacL(:,:,j12,k12) - Identity) &
+                          + spAXi % b(i12,RIGHT) * spAXi % v(i2,RIGHT) * matmul(GradContraction(dSdGradQ, nR(:,j12,k12)), JacR(:,:,j12,k12) - Identity)
+               call AddSourceGradEntries(i2*NCONS + j12*EtaSpa + k12*ZetaSpa)
+            end do
+!
+!           η line
+!           ------
+            do j2 = 0, e % Nxyz(2)
+               MatEntries = spAEta % D(j12,j2) * GradContraction(dSdGradQ, e % geom % jGradEta(:,i12,j12,k12)) &
+                          + spAEta % b(j12,FRONT) * spAEta % v(j2,FRONT) * matmul(GradContraction(dSdGradQ, nF(:,i12,k12)), JacF(:,:,i12,k12) - Identity) &
+                          + spAEta % b(j12,BACK ) * spAEta % v(j2,BACK ) * matmul(GradContraction(dSdGradQ, nB(:,i12,k12)), JacB(:,:,i12,k12) - Identity)
+               call AddSourceGradEntries(i12*NCONS + j2*EtaSpa + k12*ZetaSpa)
+            end do
+!
+!           ζ line
+!           ------
+            do k2 = 0, e % Nxyz(3)
+               MatEntries = spAZeta % D(k12,k2) * GradContraction(dSdGradQ, e % geom % jGradZeta(:,i12,j12,k12)) &
+                          + spAZeta % b(k12,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul(GradContraction(dSdGradQ, nO(:,i12,j12)), JacO(:,:,i12,j12) - Identity) &
+                          + spAZeta % b(k12,TOP   ) * spAZeta % v(k2,TOP   ) * matmul(GradContraction(dSdGradQ, nT(:,i12,j12)), JacT(:,:,i12,j12) - Identity)
+               call AddSourceGradEntries(i12*NCONS + j12*EtaSpa + k2*ZetaSpa)
+            end do
+         end do                  ; end do                  ; end do
+      end if
+#endif
 !
 !     adding IBM contributes
 !     ---------------------- 
@@ -1640,6 +1733,28 @@ contains
       
       nullify(dF_dgradQ)
       nullify(spAxi,spAeta,spAzeta)
+#if defined(SPALARTALMARAS)
+   contains
+      pure function GradContraction(dSdG, a) result(M)
+!        Σ_d dS/d(∂Q/∂x_d) a_d
+         implicit none
+         real(kind=RP), intent(in) :: dSdG(NCONS,NCONS,NDIM), a(NDIM)
+         real(kind=RP)             :: M(NCONS,NCONS)
+         M = dSdG(:,:,1) * a(1) + dSdG(:,:,2) * a(2) + dSdG(:,:,3) * a(3)
+      end function GradContraction
+
+      subroutine AddSourceGradEntries(col0)
+!        Adds row IRHOTHETA of MatEntries (scaled with invJ of the row node) to the block
+         implicit none
+         integer, intent(in) :: col0
+         integer :: eqc
+         do eqc = 1, NCONS
+            if ( MatEntries(IRHOTHETA,eqc) == 0.0_RP ) cycle
+            call Matrix % AddToBlockEntry (e % GlobID, e % GlobID, IRHOTHETA + baseRow, eqc + col0, &
+                                           MatEntries(IRHOTHETA,eqc) * e % geom % invJacobian(i12,j12,k12))
+         end do
+      end subroutine AddSourceGradEntries
+#endif
    end subroutine Local_SetDiagonalBlock
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

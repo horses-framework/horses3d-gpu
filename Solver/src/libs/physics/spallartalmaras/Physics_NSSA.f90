@@ -18,7 +18,7 @@
       public  EulerFlux 
       public  ViscousFlux_STATE, ViscousFlux_ENTROPY, ViscousFlux_ENERGY
       public  GuermondPopovFlux_ENTROPY
-      public  InviscidJacobian
+      public  InviscidJacobian, ViscousJacobian, SA_Viscosities
       public  getStressTensor, getFrictionVelocity, getFrictionVelocityWithSign
       public  getFrictionVelocityVector, getFrictionVelocityMagnitude
 !
@@ -111,6 +111,7 @@
          real(kind=RP)  :: V2    ! Total velocity squared
          real(kind=RP)  :: p     ! Pressure
          real(kind=RP)  :: H     ! Total enthalpy
+         real(kind=RP)  :: theta ! SA variable, q(6)/rho
          !-------------------------------------------------
          
          associate( gammaMinus1 => thermodynamics % gammaMinus1, & 
@@ -122,6 +123,11 @@
          V2 = u*u + v*v + w*w
          p  = Pressure(q)
          H  = (q(IRHOE) + p) / q(IRHO)
+         theta = q(IRHOTHETA) / q(IRHO)
+
+         dfdq = 0._RP
+         dgdq = 0._RP
+         dhdq = 0._RP
 !
 !        Flux in the x direction (f)
 !        ---------------------------
@@ -222,6 +228,13 @@
          dhdq(5,3) = -gammaMinus1 * v*w
          dhdq(5,4) = H - gammaMinus1 * w*w
          dhdq(5,5) = gamma * w
+!
+!        Spalart-Allmaras equation: F_i(6) = rho u_i theta, with theta = q(6)/rho
+!        (the NS fluxes do not depend on q(6))
+!        ------------------------------------------------------------------------
+         dfdq(6,:) = [ -u*theta, theta , 0._RP , 0._RP , 0._RP, u ]
+         dgdq(6,:) = [ -v*theta, 0._RP , theta , 0._RP , 0._RP, v ]
+         dhdq(6,:) = [ -w*theta, 0._RP , 0._RP , theta , 0._RP, w ]
          
          end associate
          
@@ -578,6 +591,233 @@
 !
 !     ***** This routine is necessary for computing the analytical Jacobian. *****
 !     ------------------------------------------------------------------------------------------
+!
+!     ------------------------------------------------------------------------------------------
+!     SA_Viscosities:
+!        Total viscosities of the Spalart-Allmaras model at a state Q, as used in the time
+!        derivative (SA_ComputeViscosity and get_laminar_mu_kappa):
+!           mu    = mu_lam + mu_t                      (momentum and energy)
+!           kappa = kappa_lam + mut_to_kappa_SA * mu_t (energy)
+!           eta   = diffusivity of the SA variable
+!        with mu_lam = mu_ref * S(T) (Sutherland), chi = rho*nuTilde/S = Q(IRHOTHETA)/S,
+!           * theta >= 0: mu_t = mu_ref * Q(IRHOTHETA) * fv1(chi), eta = mu_ref * (S + Q(IRHOTHETA)) / sigma
+!           * theta <  0: mu_t = 0,                     eta = mu_ref * S * (1 + chi + chi^2/2) / sigma
+!        (mu_ref = dimensionless % mu). Optionally, their derivatives with respect to Q.
+!     ------------------------------------------------------------------------------------------
+      pure subroutine SA_Viscosities(Q, mu, kappa, eta, dmu_dq, dkappa_dq, deta_dq)
+         implicit none
+         real(kind=RP), intent(in)            :: Q(NCONS)
+         real(kind=RP), intent(out)           :: mu, kappa, eta
+         real(kind=RP), intent(out), optional :: dmu_dq(NCONS), dkappa_dq(NCONS), deta_dq(NCONS)
+         !-------------------------------------------------
+         real(kind=RP) :: T, S, chi, fv1, dfv1_dchi, mut, cv13
+         real(kind=RP) :: dS(NCONS), dchi(NCONS), dmut(NCONS), e6(NCONS)
+         !-------------------------------------------------
+
+         associate( muRef => dimensionless % mu, sigma => SAmodel % sigma_sa, q6 => Q(IRHOTHETA) )
+
+         T    = Temperature(Q)
+         S    = SutherlandsLaw(T)
+         chi  = q6 / S
+         cv13 = SAmodel % cv1**3
+
+         if ( q6 >= 0.0_RP ) then
+            fv1 = chi**3 / (chi**3 + cv13)
+            mut = q6 * fv1
+            eta = muRef * (S + q6) / sigma
+         else
+            fv1 = 0.0_RP
+            mut = 0.0_RP
+            eta = muRef * S * (1.0_RP + chi + 0.5_RP * chi*chi) / sigma
+         end if
+
+         mu    = muRef * (S + mut)
+         kappa = muRef * (S * dimensionless % mu_to_kappa + mut * dimensionless % mut_to_kappa_SA)
+
+         if ( .not. present(dmu_dq) ) return
+
+         e6 = 0.0_RP ; e6(IRHOTHETA) = 1.0_RP
+         dS   = SutherlandsLawDeriv(Q,T)
+         dchi = e6 / S - q6 * dS / (S*S)
+
+         if ( q6 >= 0.0_RP ) then
+            dfv1_dchi = 3.0_RP * cv13 * chi*chi / (chi**3 + cv13)**2
+            dmut      = fv1 * e6 + q6 * dfv1_dchi * dchi
+            deta_dq   = muRef * (dS + e6) / sigma
+         else
+            dmut      = 0.0_RP
+            deta_dq   = muRef * ( dS * (1.0_RP - 0.5_RP * chi*chi) + e6 * (1.0_RP + chi) ) / sigma
+         end if
+
+         dmu_dq    = muRef * (dS + dmut)
+         dkappa_dq = muRef * (dS * dimensionless % mu_to_kappa + dmut * dimensionless % mut_to_kappa_SA)
+
+         end associate
+
+      end subroutine SA_Viscosities
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     Derivative of Sutherland's law (SutherlandsLaw(Temperature(Q))) with respect to Q
+!     ---------------------------------------------------------------------------------
+      pure function SutherlandsLawDeriv(Q,T) result(dMu_dQ)
+         implicit none
+         real(kind=RP), intent(in) :: Q(NCONS)
+         real(kind=RP), intent(in) :: T
+         real(kind=RP)             :: dMu_dQ(NCONS)
+         real(kind=RP)             :: tildeT
+!
+!        mu(T) = g(c*T), with c = TemperatureReNormalization_Sutherland (see SutherlandsLaw)
+!        -> dmu/dq = c * g'(c*T) * dT/dq
+!
+         tildeT = T * TemperatureReNormalization_Sutherland
+         dMu_dQ = TemperatureReNormalization_Sutherland * (1._RP + S_div_TRef_Sutherland)/(tildeT + S_div_TRef_Sutherland) &
+                * sqrt(tildeT) * (1.5_RP - tildeT/(tildeT + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
+
+      end function SutherlandsLawDeriv
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ------------------------------------------------------------------------------------------
+!     ViscousJacobian (Spalart-Allmaras):
+!        Jacobians of the viscous flux F(Q,∇Q) = ViscousFlux_STATE(Q,∇Q,mu(Q),eta(Q),kappa(Q)),
+!        with the total viscosities of SA_Viscosities (Sutherland's law and turbulent viscosity):
+!
+!        df_dgradq(:,:,j,i) = dF_i/d(dQ/dx_j)    (G_{ij} in Hartmann's notation)
+!        df_dq    (:,:,i)   = dF_i/dQ           (at constant ∇Q)
+!
+!        * The flux is linear in ∇Q, so dF/d∇Q is obtained exactly from the flux of unit gradients.
+!        * dF/dQ = dF/dQ|_(mu,kappa,eta) + F(mu=1)⊗dmu/dQ + F(kappa=1)⊗dkappa/dQ + F(eta=1)⊗deta/dQ,
+!          where the first term is obtained from the derivatives of the velocity, temperature and
+!          SA variable gradients with respect to Q (at constant ∇Q):
+!             d(du_k/dx_j)/drho = -(du_k/dx_j)/rho + u_k (drho/dx_j)/rho²
+!             d(du_k/dx_j)/d(rho u_l) = -δ_kl (drho/dx_j)/rho²
+!          and similarly for the temperature and nuTilde = Q(IRHOTHETA)/rho.
+!     ------------------------------------------------------------------------------------------
+      pure subroutine ViscousJacobian(q, Q_x, Q_y, Q_z, df_dgradq, df_dq)
+         implicit none
+         !-------------------------------------------------
+         real(kind=RP), intent(in)  :: q(NCONS)
+         real(kind=RP), intent(in)  :: Q_x (1:NGRAD)
+         real(kind=RP), intent(in)  :: Q_y (1:NGRAD)
+         real(kind=RP), intent(in)  :: Q_z (1:NGRAD)
+         real(kind=RP), intent(out) :: df_dgradq(NCONS,NCONS,NDIM,NDIM)
+         real(kind=RP), intent(out) :: df_dq    (NCONS,NCONS,NDIM)
+         !-------------------------------------------------
+         real(kind=RP) :: mu, kappa, eta, dmu(NCONS), dkappa(NCONS), deta(NCONS)
+         real(kind=RP) :: gradQ(NGRAD,NDIM), unitGrad(NGRAD,NDIM), F(NCONS,NDIM)
+         real(kind=RP) :: invRho, u(NDIM), Gu(NDIM,NDIM), tau(NDIM,NDIM)
+         real(kind=RP) :: dGu(NDIM,NDIM), du(NDIM), dtau(NDIM,NDIM), dT(NDIM), dtheta(NDIM)
+         real(kind=RP) :: c0
+         integer       :: i, j, k, c
+         !-------------------------------------------------
+
+         call SA_Viscosities(q, mu, kappa, eta, dmu, dkappa, deta)
+
+         gradQ(:,IX) = Q_x ; gradQ(:,IY) = Q_y ; gradQ(:,IZ) = Q_z
+!
+!        *****************************
+!        Derivative with respect to ∇q
+!        *****************************
+!
+         do j = 1, NDIM ; do k = 1, NGRAD
+            unitGrad = 0.0_RP
+            unitGrad(k,j) = 1.0_RP
+            call ViscousFlux_STATE(NCONS, NGRAD, q, unitGrad(:,IX), unitGrad(:,IY), unitGrad(:,IZ), mu, eta, kappa, F)
+            do i = 1, NDIM
+               df_dgradq(:,k,j,i) = F(:,i)
+            end do
+         end do          ; end do
+!
+!        ****************************
+!        Derivative with respect to q
+!        ****************************
+!
+!        Primitive quantities: Gu(j,k) = du_k/dx_j, tau(i,k) = F(IRHOU+k-1,i)/mu
+!        ------------------------------------------------------------------------
+         invRho = 1.0_RP / q(IRHO)
+         u      = q(IRHOU:IRHOW) * invRho
+         do j = 1, NDIM
+            Gu(j,:) = invRho * gradQ(IRHOU:IRHOW,j) - u * invRho * gradQ(IRHO,j)
+         end do
+         call StressTensor(Gu, tau)
+         c0 = thermodynamics % gammaMinus1 * dimensionless % gammaM2
+
+         df_dq = 0.0_RP
+         do c = 1, NCONS
+            dGu = 0.0_RP ; du = 0.0_RP ; dT = 0.0_RP ; dtheta = 0.0_RP
+            select case (c)
+            case (IRHO)
+               do j = 1, NDIM
+                  dGu(j,:) = -Gu(j,:) * invRho + u * gradQ(IRHO,j) * invRho**2
+               end do
+               du = -u * invRho
+               do i = 1, NDIM
+                  dT(i) = c0 * ( -gradQ(IRHOE,i) * invRho**2 + 2.0_RP * q(IRHOE) * gradQ(IRHO,i) * invRho**3 &
+                                 - sum( du * Gu(i,:) + u * dGu(i,:) ) )
+                  dtheta(i) = -gradQ(IRHOTHETA,i) * invRho**2 + 2.0_RP * q(IRHOTHETA) * gradQ(IRHO,i) * invRho**3
+               end do
+            case (IRHOU:IRHOW)
+               k = c - IRHOU + 1
+               do j = 1, NDIM
+                  dGu(j,k) = -gradQ(IRHO,j) * invRho**2
+               end do
+               du(k) = invRho
+               do i = 1, NDIM
+                  dT(i) = c0 * ( -Gu(i,k) * invRho + u(k) * gradQ(IRHO,i) * invRho**2 )
+               end do
+            case (IRHOE)
+               do i = 1, NDIM
+                  dT(i) = -c0 * gradQ(IRHO,i) * invRho**2
+               end do
+            case (IRHOTHETA)
+               do i = 1, NDIM
+                  dtheta(i) = -gradQ(IRHO,i) * invRho**2
+               end do
+            end select
+
+            call StressTensor(dGu, dtau)
+
+            do i = 1, NDIM
+               df_dq(IRHOU:IRHOW,c,i) = mu * dtau(i,:)
+               df_dq(IRHOE,c,i)       = mu * sum( dtau(i,:) * u + tau(i,:) * du ) + kappa * dT(i)
+               df_dq(IRHOTHETA,c,i)   = eta * dtheta(i)
+            end do
+         end do
+!
+!        Dependence of the viscosities on q
+!        ----------------------------------
+         call ViscousFlux_STATE(NCONS, NGRAD, q, Q_x, Q_y, Q_z, 1.0_RP, 0.0_RP, 0.0_RP, F)
+         do i = 1, NDIM
+            df_dq(:,:,i) = df_dq(:,:,i) + outer_product(F(:,i), dmu)
+         end do
+         call ViscousFlux_STATE(NCONS, NGRAD, q, Q_x, Q_y, Q_z, 0.0_RP, 0.0_RP, 1.0_RP, F)
+         do i = 1, NDIM
+            df_dq(:,:,i) = df_dq(:,:,i) + outer_product(F(:,i), dkappa)
+         end do
+         call ViscousFlux_STATE(NCONS, NGRAD, q, Q_x, Q_y, Q_z, 0.0_RP, 1.0_RP, 0.0_RP, F)
+         do i = 1, NDIM
+            df_dq(:,:,i) = df_dq(:,:,i) + outer_product(F(:,i), deta)
+         end do
+
+      contains
+!
+!        Stress tensor (divided by mu) of a velocity gradient G(j,k) = du_k/dx_j, as in ViscousFlux_STATE
+!        ------------------------------------------------------------------------------------------------
+         pure subroutine StressTensor(G, t)
+            implicit none
+            real(kind=RP), intent(in)  :: G(NDIM,NDIM)
+            real(kind=RP), intent(out) :: t(NDIM,NDIM)
+            real(kind=RP) :: divV
+            integer :: m
+            t = G + transpose(G)
+            divV = G(1,1) + G(2,2) + G(3,3)
+            do m = 1, NDIM
+               t(m,m) = t(m,m) - 2.0_RP/3.0_RP * divV
+            end do
+         end subroutine StressTensor
+
+      end subroutine ViscousJacobian
 
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

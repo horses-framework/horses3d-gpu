@@ -6,7 +6,7 @@ module VariableConversion_NSSA
    implicit none
 
    private
-   public   Pressure, Temperature
+   public   Pressure, Temperature, TemperatureDeriv
    public   get_laminar_mu_kappa, SutherlandsLaw
    public   NSGradientVariables_STATE
    public   NSGradientVariables_ENTROPY
@@ -72,6 +72,28 @@ module VariableConversion_NSSA
 !! Compute the temperature from the state variables
 !---------------------------------------------------------------------
 !
+!
+!     Derivative of the temperature with respect to the conserved variables, dT/dq
+!     (the turbulence variable does not contribute)
+!     -----------------------------------------------------------------------------
+      pure function TemperatureDeriv (Q) result (dTdQ)
+         implicit none
+         real(kind=RP), intent(in) :: Q(NCONS)
+         real(kind=RP)             :: dTdQ(NCONS)
+         real(kind=RP) :: sRho
+
+         sRho = 1._RP / Q(IRHO)
+
+         dTdQ = 0._RP
+         dTdQ(IRHO:IRHOE) = [sRho * (-Q(IRHOE) + sRho * ( Q(IRHOU)**2 + Q(IRHOV)**2 + Q(IRHOW)**2) ), &
+                             -Q(IRHOU) * sRho, &
+                             -Q(IRHOV) * sRho, &
+                             -Q(IRHOW) * sRho, &
+                             1._RP]
+
+         dTdQ = dTdQ * thermodynamics % gammaMinus1 * dimensionless % gammaM2 * sRho
+
+      end function TemperatureDeriv
       PURE function Temperature(Q) RESULT(T)
 !
 !     ---------

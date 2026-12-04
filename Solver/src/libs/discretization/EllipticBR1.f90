@@ -25,7 +25,7 @@ module EllipticBR1
          procedure      :: LiftGradientsHO           => BR1_LiftGradientsHO
          ! procedure      :: ComputeInnerFluxes        => BR1_ComputeInnerFluxes
          procedure      :: RiemannSolver             => BR1_RiemannSolver
-#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
          procedure      :: RiemannSolver_Jacobians   => BR1_RiemannSolver_Jacobians
 #endif
          procedure      :: Describe                  => BR1_Describe
@@ -538,7 +538,7 @@ flux )
 !     The face gradients (U_x, U_y, U_z) are BR1's lifted gradients. Their dependence on the
 !     lifting is added in the analytical Jacobian (Local_AddBR1LiftingTerms).
 !     -----------------------------------------------------------------------------
-#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
       subroutine BR1_RiemannSolver_Jacobians( self, f)
          use FaceClass
          implicit none
