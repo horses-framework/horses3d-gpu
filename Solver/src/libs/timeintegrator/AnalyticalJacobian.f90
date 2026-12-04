@@ -32,12 +32,12 @@ module AnalyticalJacobian
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
    use RiemannSolvers_NS               , only: RiemannSolver_dFdQ !, RiemannSolver
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NS, only: dimensionless
 #elif defined(SPALARTALMARAS)
    use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
    use SpallartAlmarasTurbulence       , only: SAmodel, SA_SOURCE_JAC_FULL, SA_SOURCE_JAC_NEGATIVE, SA_SOURCE_JAC_NONE
@@ -77,6 +77,9 @@ module AnalyticalJacobian
 !     BR1 only: derivative of the lifted jump, unStar = (q̂ - Q⁺) J_f n, with respect to Q⁺
 !     (BCs(zone) % bc % FlowGradVars)
       real(kind=RP), allocatable :: dUnStar_dQ(:,:,:,:,:)  !  dunStar/dQ⁺      (NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2))
+!     Wall model only: derivative of the numerical flux (FStar, scaled with the face Jacobian) with
+!     respect to the state off the wall, Qwm (see WallGetFaceConnectedQ and ComputeWallModelJacobians)
+      real(kind=RP), allocatable :: dFwm_dQ   (:,:,:,:)    !  dF*/dQwm         (NCONS,NCONS,0:Nf(1),0:Nf(2))
 !     Work arrays (base states, NCONS,0:Nf(1),0:Nf(2))
       real(kind=RP), allocatable :: Qin(:,:,:)             ! Interior state
       real(kind=RP), allocatable :: Qex(:,:,:)             ! External state
@@ -97,6 +100,20 @@ module AnalyticalJacobian
       real(kind=RP), allocatable :: v(:,:)
    end type BR1NbFactor_t
    type(BR1NbFactor_t), allocatable :: BR1nbFactor(:)   ! One per face (only allocated on MPI faces)
+!
+!  Wall model ("wall model jacobian"): the modelled wall shear stress on a wall face depends on
+!  the state at the opposite face of the wall element, on the side of the next element off the
+!  wall (WallGetFaceConnectedQ):
+!     * exact (default): the term is added to the off-diagonal block (wall element, next element),
+!                        so it is not in the block-diagonal Jacobian (Block-Jacobi).
+!     * lumped:          the term is added to the diagonal block, with the trace of the wall
+!                        element itself on the opposite face (equal to the one of the next element
+!                        for a continuous solution). Not the exact Jacobian, but it keeps the wall
+!                        shear stress in a block-diagonal preconditioner.
+!     * none:            not added.
+!  ------------------------------------------------------------------------------------------------
+   integer, parameter :: WM_JAC_EXACT = 1, WM_JAC_LUMPED = 2, WM_JAC_NONE = 3
+   integer :: WallModelJacMode = WM_JAC_EXACT
 #endif
 #if defined(SPALARTALMARAS)
 !
@@ -123,11 +140,30 @@ contains
       type(FTValueDictionary)  , intent(in)    :: controlVariables
       !-local-variables-----------------------------------
       integer :: fID, eID
-#if defined(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
       character(len=LINE_LENGTH) :: keyword
 #endif
       !---------------------------------------------------
       
+#if defined(NAVIERSTOKES)
+!
+!     Wall model Jacobian
+!     -------------------
+      if ( controlVariables % containsKey("wall model jacobian") ) then
+         keyword = controlVariables % stringValueForKey("wall model jacobian", LINE_LENGTH)
+         select case ( trim(adjustl(keyword)) )
+         case ("exact")
+            WallModelJacMode = WM_JAC_EXACT
+         case ("lumped")
+            WallModelJacMode = WM_JAC_LUMPED
+         case ("none")
+            WallModelJacMode = WM_JAC_NONE
+         case default
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') 'ERROR: "wall model jacobian" must be "exact", "lumped" or "none"'
+            error stop
+         end select
+      end if
+#endif
 #if defined(SPALARTALMARAS)
 !
 !     Spalart-Allmaras source term Jacobian
@@ -440,6 +476,14 @@ contains
       end do
 !$omp end do
       nullify (e)
+!
+!     Wall model, lumped into the diagonal blocks
+!     -------------------------------------------
+      if ( flowIsNavierStokes .and. (WallModelJacMode == WM_JAC_LUMPED) ) then
+!$omp single
+         call AddWallModelBlocks(mesh, Matrix, lumped = .true.)
+!$omp end single
+      end if
    end subroutine AnalyticalJacobian_DiagonalBlocks   
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -508,6 +552,14 @@ contains
       end do
 !$omp end do
       nullify (f, e_plus)
+!
+!     Wall model: exact term, in the block (wall element, next element off the wall)
+!     ------------------------------------------------------------------------------
+      if ( flowIsNavierStokes .and. (WallModelJacMode == WM_JAC_EXACT) ) then
+!$omp single
+         call AddWallModelBlocks(mesh, Matrix, lumped = .false.)
+!$omp end single
+      end if
    end subroutine AnalyticalJacobian_OffDiagonalBlocks
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -577,6 +629,15 @@ contains
 !$omp end single
       end if
 #endif
+!
+!     Wall model: derivative of the modelled wall shear stress with respect to the state off
+!     the wall (it may be on an MPI face, so after the MPI faces have been received)
+!     ---------------------------------------------------------------------------------------
+      if ( flowIsNavierStokes ) then
+!$omp single
+         call ComputeWallModelJacobians(mesh)
+!$omp end single
+      end if
    end subroutine ComputeNumericalFluxJacobian
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -914,7 +975,7 @@ contains
       if ( allocated(self % dQext_dQ) ) then
          if ( (ubound(self % dQext_dQ, dim=3) == Nf(1)) .and. (ubound(self % dQext_dQ, dim=4) == Nf(2)) ) return
          deallocate(self % dQext_dQ, self % dFv_dQ, self % dFv_dGradQ, self % dUnStar_dQ, self % Qin, self % Qex, &
-                    self % FStar2, self % Fv, self % unStar1, self % unStarBase)
+                    self % FStar2, self % Fv, self % unStar1, self % unStarBase, self % dFwm_dQ)
       end if
 
       allocate( self % dQext_dQ  (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
@@ -927,10 +988,12 @@ contains
       allocate( self % Fv        (NCONS,           0:Nf(1),0:Nf(2)) )
       allocate( self % unStar1   (NCONS,NDIM,      0:Nf(1),0:Nf(2)) )
       allocate( self % unStarBase(NCONS,NDIM,      0:Nf(1),0:Nf(2)) )
+      allocate( self % dFwm_dQ   (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
       self % dQext_dQ   = 0.0_RP
       self % dFv_dQ     = 0.0_RP
       self % dFv_dGradQ = 0.0_RP
       self % dUnStar_dQ = 0.0_RP
+      self % dFwm_dQ    = 0.0_RP
 
    end subroutine AllocateBCJacobian
 !
@@ -1046,6 +1109,209 @@ contains
       end do
 
    end subroutine ZoneViscousFlux
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ComputeWallModelJacobians:
+!     On the faces with a wall model, the momentum components of the boundary viscous flux are the
+!     modelled wall shear stress (computeBoundaryFlux, WallViscousFlux), which depends on the state
+!     Qwm off the wall (WallGetFaceConnectedQ), through the velocity, the density and the laminar
+!     viscosity. The numerical flux is F* = (F^a - F^v) J_f, so
+!        dF*/dQwm = - J_f dFwm/dQwm,
+!        dFwm/dQwm = dFwm/dV dV/dQwm + dFwm/drho e_rho + dFwm/dmu dmu/dQwm,
+!     with the derivatives of WallViscousFlux_Jacobian. Stored in BCJacobians(fID) % dFwm_dQ.
+!  -----------------------------------------------------------------------------------------------
+   subroutine ComputeWallModelJacobians(mesh)
+      use WallFunctionConnectivity, only: wallFaceID, WallGetFaceConnectedQ, meanVelocity
+      use WallFunctionDefinitions , only: useAverageV
+      use WallFunctionBC          , only: WallViscousFlux_Jacobian
+      implicit none
+      type(HexMesh), intent(inout) :: mesh
+      !--------------------------------------------
+      integer       :: k, fID, i, j, m
+      real(kind=RP) :: Qwm(NCONS), xwm(NDIM), V(NDIM), Vavg(NDIM)
+      real(kind=RP) :: rho, muLam, kappaLam, dWall
+      real(kind=RP) :: dF_dU(NDIM,NDIM), dF_drho(NDIM), dF_dmu(NDIM)
+      real(kind=RP) :: dV_dQ(NDIM,NCONS), dmu_dQ(NCONS), dFwm(NCONS,NCONS)
+      !--------------------------------------------
+
+      if ( WallModelJacMode == WM_JAC_NONE ) return
+      if ( .not. allocated(wallFaceID) ) return        ! No wall model
+
+      do k = 1, size(wallFaceID)
+         fID = wallFaceID(k)
+         if ( .not. allocated(BCJacobians(fID) % dFwm_dQ) ) cycle
+         associate( f => mesh % faces(fID) )
+
+         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+            call WallGetFaceConnectedQ(mesh, f, Qwm, xwm, k, i, j)
+            rho = Qwm(IRHO)
+            V   = Qwm(IRHOU:IRHOW) / rho
+            call get_laminar_mu_kappa(Qwm, muLam, kappaLam)
+            dWall = norm2(xwm - f % geom % x(:,i,j))
+            if ( useAverageV ) then
+               Vavg = meanVelocity(:,k,i,j)
+            else
+               Vavg = 0.0_RP
+            end if
+
+            call WallViscousFlux_Jacobian(V, dWall, f % geom % normal(:,i,j), rho, muLam, Vavg, &
+                                          f % storage(1) % u_tau_NS(i,j), dF_dU, dF_drho, dF_dmu)
+
+            dV_dQ = 0.0_RP
+            dV_dQ(:,IRHO) = -V / rho
+            do m = 1, NDIM
+               dV_dQ(m,IRHOU+m-1) = 1.0_RP / rho
+            end do
+            dmu_dQ = LaminarViscosityDeriv(Qwm)
+
+            dFwm = 0.0_RP
+            dFwm(IRHOU:IRHOW,:) = matmul(dF_dU, dV_dQ)
+            dFwm(IRHOU:IRHOW,IRHO) = dFwm(IRHOU:IRHOW,IRHO) + dF_drho
+            do m = 1, NCONS
+               dFwm(IRHOU:IRHOW,m) = dFwm(IRHOU:IRHOW,m) + dF_dmu * dmu_dQ(m)
+            end do
+
+            BCJacobians(fID) % dFwm_dQ(:,:,i,j) = - dFwm * f % geom % jacobian(i,j)
+         end do              ; end do
+
+         end associate
+      end do
+
+   end subroutine ComputeWallModelJacobians
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  Derivative of the laminar viscosity (get_laminar_mu_kappa: mu = mu_ref * SutherlandsLaw(T)) with
+!  respect to the conserved variables
+!     mu(T) = mu_ref g(c T), c = TemperatureReNormalization_Sutherland -> dmu/dq = mu_ref c g'(c T) dT/dq
+!
+   pure function LaminarViscosityDeriv(Q) result(dMu_dQ)
+      implicit none
+      real(kind=RP), intent(in) :: Q(NCONS)
+      real(kind=RP)             :: dMu_dQ(NCONS)
+      real(kind=RP)             :: tildeT
+
+      tildeT = Temperature(Q) * TemperatureReNormalization_Sutherland
+      dMu_dQ = dimensionless % mu * TemperatureReNormalization_Sutherland                          &
+             * (1._RP + S_div_TRef_Sutherland) / (tildeT + S_div_TRef_Sutherland) * sqrt(tildeT) &
+             * (1.5_RP - tildeT / (tildeT + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
+
+   end function LaminarViscosityDeriv
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  AddWallModelBlocks:
+!     Adds the wall-model term, dF*/dQwm (BCJacobians % dFwm_dQ), to the Jacobian. As for any face
+!     flux, the flux at the wall face node (i,j) enters the equations of the nodes of the wall
+!     element on the line normal to the wall through it (weights b of the wall side), and Qwm at
+!     node (i,j) of the opposite face is the trace of an element there (weights v), which is
+!        * the next element off the wall (lumped = .false.): exact term, off-diagonal block;
+!        * the wall element itself (lumped = .true.): approximate term, diagonal block.
+!     The face node (i,j) of the opposite face is the same as in the time derivative (face frame);
+!     it is passed to the frame of the element with leftIndexes2Right if the element is on its
+!     right side. Only conforming opposite faces (no projection) are supported.
+!  -----------------------------------------------------------------------------------------------
+   subroutine AddWallModelBlocks(mesh, Matrix, lumped)
+      use WallFunctionConnectivity, only: wallFaceID, wallFaceOppositeID, wallSideID
+      implicit none
+      type(HexMesh)  , intent(in)    :: mesh
+      class(Matrix_t), intent(inout) :: Matrix
+      logical        , intent(in)    :: lumped
+      !--------------------------------------------
+      integer       :: k, fIDw, fIDo, sideN, sideC, elSideW, elSideC, elSideWo
+      integer       :: normAxW, normAxC, normSideW, normSideC, tanAxW(2), tanAxC(2)
+      integer       :: NW(NDIM), NC(NDIM), colGlobID
+      integer       :: i, j, ii, jj, r1, r2, eq1, eq2
+      integer       :: elIndR(NDIM), elIndC(NDIM), baseRow, baseCol
+      real(kind=RP) :: MatEntries(NCONS,NCONS)
+      logical, save :: warned = .false.
+      !--------------------------------------------
+
+      if ( .not. allocated(wallFaceID) ) return        ! No wall model
+
+      do k = 1, size(wallFaceID)
+         fIDw = wallFaceID(k)
+         fIDo = wallFaceOppositeID(k)
+         sideN = wallSideID(k)          ! Side of the opposite face where Qwm is taken (next element)
+         if ( .not. allocated(BCJacobians(fIDw) % dFwm_dQ) ) cycle
+
+         associate( fW => mesh % faces(fIDw), fO => mesh % faces(fIDo), &
+                    eW => mesh % elements( mesh % faces(fIDw) % elementIDs(1) ) )
+!
+!        Rows: wall element, normal line through the wall face node
+!        ----------------------------------------------------------
+         elSideW = fW % elementSide(1)
+         normAxW = normalAxis(elSideW)
+         normSideW = merge(LEFT, RIGHT, normAxW < 0)
+         normAxW = abs(normAxW)
+         tanAxW  = axisMap(:,elSideW)
+         NW      = eW % Nxyz
+!
+!        Columns: element on side sideC of the opposite face
+!        ---------------------------------------------------
+         elSideWo = fO % elementSide(other(sideN))     ! Side of the wall element on the opposite face
+         if ( lumped ) then
+            sideC     = other(sideN)
+            colGlobID = eW % GlobID
+            NC        = eW % Nxyz
+         else
+            sideC     = sideN
+            colGlobID = eW % Connection(elSideWo) % globID
+            NC        = eW % Connection(elSideWo) % Nxyz
+         end if
+
+         if ( fO % projectionType(sideC) /= 0 ) then
+            if ( .not. warned ) write(STD_OUT,'(A)') "WARNING: the wall-model Jacobian is only computed for "// &
+                                                     "conforming faces (it is skipped on the others)"
+            warned = .true.
+            cycle
+         end if
+
+         elSideC = fO % elementSide(sideC)
+         normAxC = normalAxis(elSideC)
+         normSideC = merge(LEFT, RIGHT, normAxC < 0)
+         normAxC = abs(normAxC)
+         tanAxC  = axisMap(:,elSideC)
+
+         do j = 0, fW % Nf(2) ; do i = 0, fW % Nf(1)
+            if ( sideC == 1 ) then
+               ii = i ; jj = j
+            else
+               call leftIndexes2Right(i, j, fO % NfRight(1), fO % NfRight(2), fO % rotation, ii, jj)
+            end if
+
+            do r1 = 0, NW(normAxW)
+               elIndR(tanAxW(1)) = i
+               elIndR(tanAxW(2)) = j
+               elIndR(normAxW)   = r1
+               baseRow = elIndR(1)*NCONS + elIndR(2)*NCONS*(NW(1)+1) + elIndR(3)*NCONS*(NW(1)+1)*(NW(2)+1)
+
+               do r2 = 0, NC(normAxC)
+                  elIndC(tanAxC(1)) = ii
+                  elIndC(tanAxC(2)) = jj
+                  elIndC(normAxC)   = r2
+                  baseCol = elIndC(1)*NCONS + elIndC(2)*NCONS*(NC(1)+1) + elIndC(3)*NCONS*(NC(1)+1)*(NC(2)+1)
+
+                  MatEntries = - BCJacobians(fIDw) % dFwm_dQ(:,:,i,j)                   &
+                               * NodalStorage(NW(normAxW)) % b(r1, normSideW)            &
+                               * NodalStorage(NC(normAxC)) % v(r2, normSideC)            &
+                               * eW % geom % invJacobian(elIndR(1), elIndR(2), elIndR(3))
+
+                  do eq2 = 1, NCONS ; do eq1 = IRHOU, IRHOW
+                     if ( MatEntries(eq1,eq2) == 0.0_RP ) cycle
+                     call Matrix % AddToBlockEntry(eW % GlobID, colGlobID, eq1 + baseRow, eq2 + baseCol, MatEntries(eq1,eq2))
+                  end do            ; end do
+               end do
+            end do
+         end do              ; end do
+
+         end associate
+      end do
+
+   end subroutine AddWallModelBlocks
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

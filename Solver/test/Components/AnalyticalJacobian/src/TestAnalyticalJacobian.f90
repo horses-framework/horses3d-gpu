@@ -257,6 +257,11 @@ program TestAnalyticalJacobian
    end if
 #endif
 
+   if ( .not. PointwiseChecksWallModel(sem) ) then
+      print*, "TestAnalyticalJacobian: FAILED (pointwise wall-model Jacobian)"
+      error stop 1
+   end if
+
    if ( blockDiagonal ) then
       write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
       success = ( errDiag / scale <= TOL )
@@ -535,6 +540,124 @@ contains
       end associate
       eqOf = ijkl(1)
    end function eqOf
+!
+!  --------------------------------------------------------------------------
+!  Wall model (only if active): pointwise checks of WallFunctionBC at the states
+!  used by the time derivative (Qwm of every wall-model face node), with the
+!  velocity scaled to cover the log layer, the buffer layer and the viscous
+!  sublayer of the Reichardt law (and the ABL law):
+!     * WallViscousFlux_Jacobian vs. central finite differences of WallViscousFlux
+!       with respect to the velocity, the density and the viscosity;
+!     * the flux does not depend on the seed of the Newton method (u_tau);
+!     * the flux is finite (zero) for a velocity normal to the wall.
+!  --------------------------------------------------------------------------
+   logical function PointwiseChecksWallModel(sem) result(ok)
+      use WallFunctionConnectivity , only: wallFaceID, WallGetFaceConnectedQ
+      use WallFunctionDefinitions  , only: wallFuncIndex, STD_WALL, ABL_WALL, y0, d, useAverageV
+      use WallFunctionBC           , only: WallViscousFlux, WallViscousFlux_Jacobian
+      use VariableConversion       , only: get_laminar_mu_kappa
+      implicit none
+      type(DGSem), intent(inout) :: sem
+      real(kind=RP), parameter :: TOL_PW = 1.0e-6_RP, TOL_SEED = 1.0e-12_RP
+      real(kind=RP), parameter :: SCALES(3) = [1.0_RP, 1.0e-2_RP, 1.0e-4_RP]
+      integer,       parameter :: NIN = NDIM + 2          ! Inputs: U(1:3), rho, mu
+      real(kind=RP) :: Qwm(NCONS), xwm(NDIM), nHat(NDIM), U(NDIM), Vavg(NDIM), rho, mu, kappaLam, dWall
+      real(kind=RP) :: x(NIN), xp(NIN), xm(NIN), h, Jan_wm(NDIM,NIN), Jfd(NDIM,NIN)
+      real(kind=RP) :: dF_dU(NDIM,NDIM), dF_drho(NDIM), dF_dmu(NDIM), Fp(NDIM), Fm(NDIM), F1(NDIM), F2(NDIM)
+      real(kind=RP) :: err, maxJ, errSeed, maxF, y0_save, utau, Fn(NCONS)
+      integer       :: k, fID, i, j, c, s, law, wallFuncIndex_save
+      logical       :: finite
+
+      ok = .true.
+      if ( .not. allocated(wallFaceID) ) return
+      if ( useAverageV ) return
+
+      wallFuncIndex_save = wallFuncIndex
+      y0_save            = y0
+      Vavg               = 0.0_RP
+
+      do law = 1, 2
+         if ( law == 1 ) then
+            wallFuncIndex = STD_WALL
+         else
+            wallFuncIndex = ABL_WALL
+            if ( y0 <= 0.0_RP ) y0 = 1.0e-3_RP
+         end if
+         err = 0.0_RP ; maxJ = 0.0_RP ; errSeed = 0.0_RP ; maxF = 0.0_RP ; finite = .true.
+
+         do k = 1, size(wallFaceID)
+            fID = wallFaceID(k)
+            associate( f => sem % mesh % faces(fID) )
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+               call WallGetFaceConnectedQ(sem % mesh, f, Qwm, xwm, k, i, j)
+               call get_laminar_mu_kappa(Qwm, mu, kappaLam)
+               dWall = norm2(xwm - f % geom % x(:,i,j))
+               nHat  = f % geom % normal(:,i,j)
+               rho   = Qwm(IRHO)
+
+               do s = 1, size(SCALES)
+                  if ( (law == 2) .and. (s > 1) ) exit
+                  U = SCALES(s) * Qwm(IRHOU:IRHOW) / rho
+                  x = [U, rho, mu]
+                  utau = 0.05_RP
+                  call WallViscousFlux_Jacobian(U, dWall, nHat, rho, mu, Vavg, utau, dF_dU, dF_drho, dF_dmu)
+                  Jan_wm(:,1:NDIM) = dF_dU ; Jan_wm(:,NDIM+1) = dF_drho ; Jan_wm(:,NDIM+2) = dF_dmu
+
+                  do c = 1, NIN
+                     if ( c <= NDIM ) then
+                        h = 1.0e-6_RP * maxval(abs(U))      ! (a velocity component may vanish)
+                     else
+                        h = 1.0e-6_RP * abs(x(c))           ! rho, mu
+                     end if
+                     xp = x ; xp(c) = xp(c) + h
+                     xm = x ; xm(c) = xm(c) - h
+                     Fp = WMFlux(xp, 0.05_RP, dWall, nHat) ; Fm = WMFlux(xm, 0.05_RP, dWall, nHat)
+                     Jfd(:,c) = (Fp - Fm) / (2.0_RP * h)
+                  end do
+                  err  = max(err,  maxval(abs(Jan_wm - Jfd)) / max(maxval(abs(Jfd)), tiny(1.0_RP)))
+                  maxJ = max(maxJ, maxval(abs(Jfd)))
+!
+!                 Seed independence
+                  F1 = WMFlux(x, 1.0e-3_RP, dWall, nHat)
+                  F2 = WMFlux(x, 1.0_RP, dWall, nHat)
+                  errSeed = max(errSeed, maxval(abs(F1 - F2)) / max(maxval(abs(F1)), tiny(1.0_RP)))
+               end do
+!
+!              Velocity normal to the wall: no parallel velocity
+               Fn = 0.0_RP ; utau = 0.05_RP
+               call WallViscousFlux(nHat, dWall, nHat, rho, mu, Vavg, Fn, utau)
+               if ( any(Fn /= Fn) .or. maxval(abs(Fn)) > 0.0_RP ) finite = .false.
+            end do              ; end do
+            end associate
+         end do
+
+         if ( law == 1 ) then
+            write(STD_OUT,'(A)')        "   Wall model (Reichardt) pointwise checks:"
+         else
+            write(STD_OUT,'(A)')        "   Wall model (ABL) pointwise checks:"
+         end if
+         write(STD_OUT,'(A,ES12.4)') "      dFwm/d(U,rho,mu) vs. central FD (relative)  : ", err
+         write(STD_OUT,'(A,ES12.4)') "      flux, seed 1e-3 vs. seed 1 (relative)       : ", errSeed
+         write(STD_OUT,'(A,L2)')     "      zero flux for a velocity normal to the wall :", finite
+         ok = ok .and. (err < TOL_PW) .and. (errSeed < TOL_SEED) .and. finite
+      end do
+
+      wallFuncIndex = wallFuncIndex_save
+      y0            = y0_save
+
+   end function PointwiseChecksWallModel
+!
+!  Wall-model flux (momentum components) for the inputs xx = [U, rho, mu], from the seed u_tau = seed
+   function WMFlux(xx, seed, dWall, nHat) result(F)
+      use WallFunctionBC, only: WallViscousFlux
+      implicit none
+      real(kind=RP), intent(in) :: xx(NDIM+2), seed, dWall, nHat(NDIM)
+      real(kind=RP)             :: F(NDIM)
+      real(kind=RP)             :: flux(NCONS), ut, Vavg(NDIM)
+      flux = 0.0_RP ; ut = seed ; Vavg = 0.0_RP
+      call WallViscousFlux(xx(1:NDIM), dWall, nHat, xx(NDIM+1), xx(NDIM+2), Vavg, flux, ut)
+      F = flux(IRHOU:IRHOW)
+   end function WMFlux
 #if defined(SPALARTALMARAS)
 !
 !  --------------------------------------------------------------------------

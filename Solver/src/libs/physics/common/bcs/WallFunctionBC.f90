@@ -22,7 +22,7 @@ MODULE WallFunctionBC
 !  ******************
 !
    PUBLIC WallViscousFlux, wall_shear, u_tau_f, u_tau_f_ABL, y_plus_f, u_plus_f
-   PUBLIC u_plus_deriv_f, wall_shear_ratio
+   PUBLIC u_plus_deriv_f, wall_shear_ratio, WallViscousFlux_Jacobian, wall_shear_ratio_deriv
 !
 !  Below this wall Reynolds number, u_II*y/nu, the (standard) wall model uses its viscous
 !  limit, u+ = y+ (tau_w = mu u_II/y). This only avoids the 0/0 at u_II = 0: at the
@@ -92,6 +92,120 @@ MODULE WallFunctionBC
       end if
 
    END SUBROUTINE
+!
+!------------------------------------------------------------------------------------------------------------------------
+!
+!  Derivatives of the wall-model flux of WallViscousFlux, F = visc_flux(IRHOU:IRHOW), with respect
+!  to its inputs (for the analytical Jacobian):
+!
+!     F = - r(u_II, rho, mu) w,   r = tau_w/u_II,   w = P U_inst,   P = I - n n^T
+!
+!  with u_II = |P U_inst| (or |P U_avg|, constant, with "wall function use average"):
+!
+!     dF/dU_inst = - w (dr/du_II) w^T/u_II - r P      (the first term only without the average)
+!     dF/drho    = - w dr/drho
+!     dF/dmu     = - w dr/dmu
+!
+!  dr/d(u_II, rho, mu) are obtained in wall_shear_ratio_deriv (implicit function theorem for the
+!  Reichardt law). u_tau is the seed of the Newton method, as in WallViscousFlux.
+!
+   SUBROUTINE WallViscousFlux_Jacobian (U_inst, dWall, nHat, rho, mu, U_avg, u_tau, dF_dU, dF_drho, dF_dmu)
+      !$acc routine seq
+      USE WallFunctionDefinitions, ONLY: useAverageV
+      IMPLICIT NONE
+
+      REAL(kind=RP) , INTENT(IN)     :: U_inst(NDIM)       ! Instantaneous velocity
+      REAL(kind=RP) , INTENT(IN)     :: dWall              ! Normal wall distance
+      REAL(kind=RP),  INTENT(IN)     :: nHat(NDIM)         ! Unitary vector normal to wall
+      REAL(kind=RP) , INTENT(IN)     :: rho                ! Density
+      REAL(kind=RP) , INTENT(IN)     :: mu                 ! Dynamic viscosity
+      REAL(kind=RP) , INTENT(IN)     :: U_avg(NDIM)        ! Mean (in time) velocity
+      REAL(kind=RP) , INTENT(IN)     :: u_tau              ! Friction velocity (seed)
+      REAL(kind=RP) , INTENT(OUT)    :: dF_dU(NDIM,NDIM)   ! dF/dU_inst
+      REAL(kind=RP) , INTENT(OUT)    :: dF_drho(NDIM)      ! dF/drho
+      REAL(kind=RP) , INTENT(OUT)    :: dF_dmu(NDIM)       ! dF/dmu
+
+      REAL(kind=RP), DIMENSION(NDIM) :: U_ref, w
+      REAL(kind=RP)                  :: P(NDIM,NDIM)
+      REAL(kind=RP)                  :: u_II, r, dr_du, dr_drho, dr_dmu
+      INTEGER                        :: k
+
+      P = 0.0_RP
+      do k = 1, NDIM
+         P(:,k) = - nHat * nHat(k)
+         P(k,k) = P(k,k) + 1.0_RP
+      end do
+
+      if (useAverageV) then
+          U_ref = U_avg
+      else
+          U_ref = U_inst
+      end if 
+
+      u_II = norm2( U_ref - (dot_product(U_ref, nHat) * nHat) )
+      w    = U_inst - (dot_product(U_inst, nHat) * nHat)
+
+      call wall_shear_ratio_deriv(u_II, dWall, rho, mu, u_tau, r, dr_du, dr_drho, dr_dmu)
+
+      dF_dU = - r * P
+      if ( (.not. useAverageV) .and. (u_II > 0.0_RP) ) then
+         do k = 1, NDIM
+            dF_dU(:,k) = dF_dU(:,k) - w * dr_du * w(k) / u_II
+         end do
+      end if
+      dF_drho = - w * dr_drho
+      dF_dmu  = - w * dr_dmu
+
+   END SUBROUTINE WallViscousFlux_Jacobian
+!
+!------------------------------------------------------------------------------------------------------------------------
+!
+!  r = tau_w/u_II (as in wall_shear_ratio) and its derivatives with respect to u_II, rho and mu.
+!     * Standard (Reichardt), r = rho u_tau²/u_II, with G(u_tau; u_II, nu) = u_II - u+(y u_tau/nu) u_tau = 0:
+!          Dfac = -dG/du_tau = u+ + y+ u+',  du_tau/du_II = 1/Dfac,  du_tau/dnu = u+' y+ u_tau/(nu Dfac),  nu = mu/rho
+!       Viscous limit: r = mu/y.
+!     * ABL: r = rho kappa² u_II / L², L = log((y-d)/y0).
+!
+   SUBROUTINE wall_shear_ratio_deriv(u_II, y, rho, mu, u_tau0, r, dr_du, dr_drho, dr_dmu)
+      !$acc routine seq
+      USE WallFunctionDefinitions, ONLY: wallFuncIndex, STD_WALL, ABL_WALL, kappa, y0, d
+      IMPLICIT NONE
+
+      REAL(kind=RP), INTENT(IN)     :: u_II, y, rho, mu
+      REAL(kind=RP), INTENT(IN)     :: u_tau0     ! Seed of the Newton method
+      REAL(kind=RP), INTENT(OUT)    :: r, dr_du, dr_drho, dr_dmu
+
+      REAL(kind=RP)                 :: u_tau, nu, yp, Dfac, dut_du, dut_dnu, logTerm
+
+      u_tau = u_tau0
+      call wall_shear_ratio(u_II, y, rho, mu, r, u_tau)
+      nu = mu / rho
+
+      select case (wallFuncIndex)
+          case (STD_WALL)
+              if ( u_II * y / nu < RE_Y_VISCOUS_LIMIT ) then
+                  dr_du   = 0.0_RP
+                  dr_drho = 0.0_RP
+                  dr_dmu  = 1.0_RP / y
+              else
+                  yp      = y_plus_f(y, u_tau, nu)
+                  Dfac    = u_plus_f(yp) + yp * u_plus_deriv_f(yp)
+                  dut_du  = 1.0_RP / Dfac
+                  dut_dnu = u_plus_deriv_f(yp) * yp * u_tau / (nu * Dfac)
+                  dr_du   = 2.0_RP * rho * u_tau / u_II * dut_du - r / u_II
+                  dr_drho = u_tau * u_tau / u_II - 2.0_RP * rho * u_tau / u_II * dut_dnu * nu / rho
+                  dr_dmu  = 2.0_RP * rho * u_tau / u_II * dut_dnu / rho
+              end if
+          case (ABL_WALL)
+              logTerm = log( (y-d) / y0 )
+              dr_du   = rho * kappa * kappa / (logTerm * logTerm)
+              dr_drho = kappa * kappa * u_II / (logTerm * logTerm)
+              dr_dmu  = 0.0_RP
+          case default
+              dr_du = 0.0_RP ; dr_drho = 0.0_RP ; dr_dmu = 0.0_RP
+      end select
+
+   END SUBROUTINE wall_shear_ratio_deriv
 !
 !------------------------------------------------------------------------------------------------------------------------
 !
