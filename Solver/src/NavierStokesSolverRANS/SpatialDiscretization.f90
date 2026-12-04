@@ -84,6 +84,16 @@ module SpatialDiscretization
          if (.not. sem % mesh % child) then ! If this is a child mesh, all these constructs were already initialized for the parent mesh
 
             call hnRange(sem % mesh, hnmin, hnmax)
+!
+!           Wall functions are not supported in the Spalart-Allmaras solver yet. The keyword
+!           is checked here (once, before the time loop) and not with the zones' useWallFunction
+!           flags, which Initialize_WallConnection sets later.
+!           -------------------------------------------------------------------------------
+            if ( controlVariables % containsKey("wall function") ) then
+               write(STD_OUT,'(A)') "Wall functions are not supported in the Spalart-Allmaras solver"
+               errorMessage(STD_OUT)
+               error stop
+            end if
 
             if ( MPI_Process % isRoot ) then
                write(STD_OUT,'(/)')
@@ -126,6 +136,18 @@ module SpatialDiscretization
                if ( controlVariables % ContainsKey(gradient_variables_key) ) then
                   gradient_variables = controlVariables % StringValueForKey(gradient_variables_key, LINE_LENGTH)
                   call toLower(gradient_variables)
+!
+!                 The Spalart-Allmaras viscous fluxes (Physics_NSSA) only define the diffusion of the
+!                 turbulence variable, F(IRHOTHETA,:), for the state gradient variables. Its gradient,
+!                 grad(theta) = (grad(rho*theta) - theta*grad(rho))/rho, needs grad(rho), which is not
+!                 available from the entropy or energy variables, so ViscousFlux_ENTROPY/_ENERGY leave
+!                 that component undefined. Stop here instead of running with an undefined flux.
+!                 -----------------------------------------------------------------------------------
+                  if ( trim(gradient_variables) /= "state" ) then
+                     write(STD_OUT,'(A)') 'The Spalart-Allmaras solver only supports "gradient variables = state"'
+                     errorMessage(STD_OUT)
+                     error stop
+                  end if
 
                   select case (trim(gradient_variables))
                   case ("state")
@@ -167,18 +189,6 @@ module SpatialDiscretization
 
                end if
 
-!
-!              The Spalart-Allmaras viscous fluxes (Physics_NSSA) only define the diffusion of the
-!              turbulence variable, F(IRHOTHETA,:), for the state gradient variables. Its gradient,
-!              grad(theta) = (grad(rho*theta) - theta*grad(rho))/rho, needs grad(rho), which is not
-!              available from the entropy or energy variables, so ViscousFlux_ENTROPY/_ENERGY leave
-!              that component undefined. Stop here instead of running with an undefined flux.
-!              -----------------------------------------------------------------------------------
-               if ( grad_vars /= GRADVARS_STATE ) then
-                  write(STD_OUT,'(A)') 'The Spalart-Allmaras solver only supports "gradient variables = state"'
-                  errorMessage(STD_OUT)
-                  error stop
-               end if
 
                if ( .not. controlVariables % ContainsKey(viscousDiscretizationKey) ) then
                   print*, "Input file is missing entry for keyword: viscous discretization"
@@ -1340,14 +1350,6 @@ module SpatialDiscretization
       real(kind=RP)                   :: fv_3d(NCONS,NDIM)
 
       do zoneID = 1, size(mesh % zones)
-!
-!        Wall functions are not supported in the Spalart-Allmaras solver yet
-!        -------------------------------------------------------------------
-         if ( mesh % zones(zoneID) % useWallFunction ) then
-            write(STD_OUT,'(A)') "Wall functions are not supported in the Spalart-Allmaras solver"
-            errorMessage(STD_OUT)
-            error stop
-         end if
 !
 !        Viscous normal flux
 !        -------------------
