@@ -1521,8 +1521,15 @@ module SpatialDiscretization
          
          integer       :: i, j, eq
 
-         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
-                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         if (flowIsNavierStokes) then
+            call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                            ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &
@@ -1595,6 +1602,12 @@ module SpatialDiscretization
 
          call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
                                          ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          call RiemannSolver_Selector(fc % Nf(1), &
                                      fc % Nf(2), &
