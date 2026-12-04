@@ -274,6 +274,8 @@ module ZoneClass
                self % zoneBCName = "noslipwall"
             case(FREESLIPWALL_BC)
                self % zoneBCName = "freeslipwall"
+            case(WALLMODEL_BC)
+               self % zoneBCName = "wallmodel"
             case(PERIODIC_BC)
                self % zoneBCName = "periodic"
                call self % getPeriodicPairZone()
