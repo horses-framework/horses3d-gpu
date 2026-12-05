@@ -5,6 +5,10 @@ Case: 2D zero-pressure-gradient flat plate (NASA TMR / Lodares et al. JCP 455 (2
 M = 0.2, Re = 5e6, DGSEM N = 4 (x, y), N = 1 (z), Gauss–Lobatto, BR1, Lax–Friedrichs.
 Wall-modeled (WallModel BC, Reichardt) and wall-resolved (no-slip) meshes.
 
+Practical note (cloud container): the container is reclaimed a few minutes after the agent session
+goes idle, killing every run (happened 2026-12-05 at ~18:45 and ~20:53 UTC). Long runs need
+`autosave interval = 20` and an active session; runs were relaunched from the newest autosave.
+
 Branch: `arr/wall_model_jacobians`. Times are wall-clock on 1 core (sequential build, 4 runs
 sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
