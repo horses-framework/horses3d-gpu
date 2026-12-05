@@ -1554,6 +1554,8 @@ module ShockCapturing
 
 
       ! TODO: Implement it also for region 2, but SVV does not seem very useful there...
+      ! It would also need a guarded second InitializeSVV call and the SCdev_isSVV(1) tests
+      ! of the device path (SC_FitToMesh, SC_UpdateHostArtificialDiss, the region-0 zeroing).
       if (region == 2) then
          write(STD_OUT,*) "ERROR. SVV viscosity can be used only in the first region of the sensor."
          error stop
@@ -1578,7 +1580,7 @@ module ShockCapturing
 !
 !     Start the SVV module
 !     --------------------
-!     (one module object for both regions; it also fills the device copy, SVVdev_*)
+!     (it also fills the device copy, SVVdev_*)
       call InitializeSVV(SVV, controlVariables, mesh)
 !
 !     Flat copy for the device kernels (see SCdev_*)

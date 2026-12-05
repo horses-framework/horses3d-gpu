@@ -281,8 +281,7 @@ module SpectralVanishingViscosity
          SVVdev_lowPass = (self % filterType == LPASS_FILTER)
          !$acc update device(SVVdev_kind, SVVdev_lowPass)
 !
-!        Sized for the start-up orders (SVV_FitDeviceData follows later changes). The
-!        deallocations make a second call harmless (both shock-capturing methods SVV).
+!        Sized for the start-up orders (SVV_FitDeviceData follows later changes).
          safedeallocate(SVVdev_mu)
          safedeallocate(SVVdev_diss)
          allocate(SVVdev_mu(1:2, 0:maxval(mesh % Nx), 0:maxval(mesh % Ny), 0:maxval(mesh % Nz), &
