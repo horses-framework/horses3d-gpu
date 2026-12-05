@@ -1,0 +1,57 @@
+/* Analytical (diagonal blocks) vs. numerical Jacobian, Spalart-Allmaras, BR1 and Gauss-Lobatto nodes: box whose elements change size from one element to the next (x and y), as in stretched boundary-layer meshes */
+Flow equations          = "NSSA"
+mesh file name          = "../../TestMeshes/BoxNonUniform.mesh"
+partitioning            = SFC   ! Only used with several MPI processes (mpirun -np 2)
+Polynomial order        = 2
+Discretization nodes    = Gauss-Lobatto
+Number of time steps    = 0
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+mach number             = 0.3d0
+Reynolds number         = 200.0d0
+Prandtl number          = 0.72d0
+AOA theta               = 0.0d0
+AOA phi                 = 0.0d0
+
+solution file name      = "RESULTS/AnalyticalJacobian_NSSA_BR1_NonUniform.hsol"
+save gradients with solution = .false.
+restart                 = .false.
+restart file name       = "RESULTS/AnalyticalJacobian_NSSA_BR1_NonUniform.hsol"
+
+inviscid discretization = "Standard"
+riemann solver          = "lax-friedrichs"
+viscous discretization  = "BR1"
+
+simulation type         = time-accurate
+time integration        = explicit
+dt                      = 1.d-3
+
+#define jacobian
+   type = 2
+   print info = .FALSE.
+   preallocate = .FALSE.
+#end
+
+#define boundary Front
+   type = FreeSlipWall
+#end
+
+#define boundary Back
+   type = FreeSlipWall
+#end
+
+#define boundary Inlet
+   type = Inflow
+#end
+
+#define boundary Outlet
+   type = Outflow
+#end
+
+#define boundary Top
+   type = Inflow
+#end
+
+#define boundary NoSlipAdiabaticWall
+   type = NoSlipWall
+#end

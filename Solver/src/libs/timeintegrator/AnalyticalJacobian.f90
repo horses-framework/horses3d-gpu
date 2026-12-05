@@ -592,6 +592,7 @@ contains
          select case (mesh % faces(fID) % faceType)
             case (HMESH_INTERIOR)
                call ComputeInterfaceFluxJacobian(mesh % faces(fID))
+               if (flowIsNavierStokes) call RightSideGradJacobianToOwnMetrics(mesh, mesh % faces(fID))
             case (HMESH_BOUNDARY)
                call ComputeBoundaryFluxJacobian(mesh % faces(fID),time)
          end select
@@ -778,6 +779,87 @@ contains
       if (flowIsNavierStokes) call ViscousDiscretization % RiemannSolver_Jacobians(f)
 
    end subroutine ComputeInterfaceFluxJacobian
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  RightSideGradJacobianToOwnMetrics:
+!     The viscous Riemann solver Jacobians (BR1 and IP) give, for each side, the derivative of the
+!     face flux with respect to the reference-space gradient of that side's element,
+!        S_c = Σ_n a_n G_c(n),   a_n = Σ_m dFv_m/d(∂_n q) n_m J_f / 2,
+!     with G_c (c = ξ,η,ζ) the contravariant vectors stored in the face geometry. On interior faces
+!     these are the left element's, so the right side is only correct when both elements have
+!     the same metrics (e.g. same size): the derivative is then scaled with the size ratio
+!     across the face. Here the right side is re-expressed with the right element's own
+!     contravariant vectors G'_d at the face node: S'_d = Σ_c [G' G⁻¹]_dc S_c.
+!     The right element's vectors are interpolated to the face as for the face geometry
+!     (Gauss and Gauss-Lobatto nodes, rotated and p-nonconforming faces).
+!  -----------------------------------------------------------------------------------------------
+   subroutine RightSideGradJacobianToOwnMetrics(mesh, f)
+      use MappedGeometryClass, only: MappedGeometryFace
+      use NodalStorageClass  , only: NodalStorage
+      implicit none
+      type(HexMesh), intent(in)    :: mesh
+      type(Face)   , intent(inout) :: f
+      !--------------------------------------------
+      integer       :: fi, fj, c, d, eID
+      real(kind=RP) :: Gf(NDIM,NDIM), Ge(NDIM,NDIM), GfInv(NDIM,NDIM), T(NDIM,NDIM), det
+      real(kind=RP) :: S(NCONS,NCONS,NDIM)
+      type(MappedGeometryFace) :: geomR
+      !--------------------------------------------
+
+      eID = f % elementIDs(RIGHT)
+      if ( eID <= 0 ) return
+!
+!     Contravariant vectors of the right element on the face (face indexing), computed as
+!     the face geometry is computed from the left element (and on MPI faces from the local one)
+!     ------------------------------------------------------------------------------------------
+      associate ( e => mesh % elements(eID) )
+      call geomR % construct(f % Nf, f % NfRight, f % NelRight, e % Nxyz, &
+                             NodalStorage(f % Nf), NodalStorage(e % Nxyz), &
+                             e % geom, e % hexMap, f % elementSide(RIGHT), &
+                             f % projectionType(RIGHT), RIGHT, f % rotation)
+      end associate
+
+      do fj = 0, f % Nf(2) ; do fi = 0, f % Nf(1)
+!
+!        Rows c = ξ,η,ζ: face (left element) and right element contravariant vectors
+!        ----------------------------------------------------------------------------
+         Gf(1,:) = f % geom % GradXi  (:,fi,fj)
+         Gf(2,:) = f % geom % GradEta (:,fi,fj)
+         Gf(3,:) = f % geom % GradZeta(:,fi,fj)
+         Ge(1,:) = geomR % GradXi  (:,fi,fj)
+         Ge(2,:) = geomR % GradEta (:,fi,fj)
+         Ge(3,:) = geomR % GradZeta(:,fi,fj)
+!
+!        S_c = Σ_n Gf(c,n) a_n  ->  a = Gf⁻¹ S  ->  S'_d = Σ_n Ge(d,n) a_n = [Ge Gf⁻¹]_dc S_c
+!        ---------------------------------------------------------------------------------
+         det = Gf(1,1)*(Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) - Gf(1,2)*(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) &
+             + Gf(1,3)*(Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1))
+         if ( abs(det) <= tiny(1.0_RP) ) cycle
+         GfInv(1,1) =  (Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) / det
+         GfInv(1,2) = -(Gf(1,2)*Gf(3,3) - Gf(1,3)*Gf(3,2)) / det
+         GfInv(1,3) =  (Gf(1,2)*Gf(2,3) - Gf(1,3)*Gf(2,2)) / det
+         GfInv(2,1) = -(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) / det
+         GfInv(2,2) =  (Gf(1,1)*Gf(3,3) - Gf(1,3)*Gf(3,1)) / det
+         GfInv(2,3) = -(Gf(1,1)*Gf(2,3) - Gf(1,3)*Gf(2,1)) / det
+         GfInv(3,1) =  (Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1)) / det
+         GfInv(3,2) = -(Gf(1,1)*Gf(3,2) - Gf(1,2)*Gf(3,1)) / det
+         GfInv(3,3) =  (Gf(1,1)*Gf(2,2) - Gf(1,2)*Gf(2,1)) / det
+         T = matmul(Ge, GfInv)
+
+         S = f % storage(RIGHT) % dFv_dGradQF(:,:,:,fi,fj)
+         do d = 1, NDIM
+            f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = 0.0_RP
+            do c = 1, NDIM
+               f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) + T(d,c) * S(:,:,c)
+            end do
+         end do
+      end do               ; end do
+
+      call geomR % destruct
+
+   end subroutine RightSideGradJacobianToOwnMetrics
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
