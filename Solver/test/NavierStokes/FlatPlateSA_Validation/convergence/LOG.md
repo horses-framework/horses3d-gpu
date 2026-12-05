@@ -10,6 +10,27 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 13. Two-level p-multigrid preconditioner and linear tolerance (commit de5c256)
+`preconditioner = "p-multigrid"`: fine Block-Jacobi smoothing, coarse N = 1 child sem with the
+analytical Jacobian incl. (approximate BR1) neighbour blocks, PETSc ILU(1) coarse solve.
+* The "# ksp iter" column of the Newton output is the number of GMRES iterations. With the default
+  tolerance (`linsolver tol factor` 0.5 × residual norm) the N = 1 solves take 1 iteration: the
+  N = 1 dt stall (dt ≈ 2e-4) is nonlinear (step rejections), not a linear-solver limit
+  (`linsolver rel tol` 1e-1/1e-2 change nothing at N = 1).
+* N = 2, 30 SER steps from the same state:
+
+| preconditioner | linear tol | final dt | residual | GMRES its/step | wall |
+|---|---|---|---|---|---|
+| Block-Jacobi | default | 1.4e-2 | 0.063 | 5–26 | 237 s |
+| p-multigrid (1 pre, 1 post) | default | 5.4e-3 | 0.16 | 1–11 | 138 s |
+| Block-Jacobi | rel 1e-2 | 1.1e-2 | 0.035 | 3–154 | 414 s |
+| p-multigrid (1 pre, 1 post) | rel 1e-2 | 1.2e-2 | 0.038 | 2–99 | 455 s |
+
+  With equal linear tolerance both reach the same state; p-multigrid needs ~2.5× fewer GMRES
+  iterations but each costs ~3 residual evaluations, so the wall time is similar at N = 2.
+  A tighter linear tolerance gives a better residual for the same number of steps.
+* N = 4 test (from an F1 state at dt 0.08): running.
+
 ### 12. Block-SGS with approximate BR1 neighbour blocks diverges at N = 4
 F2_M1_sgs (M1, N = 4, Block-SGS + `br1 off-diagonal blocks`, ft2, rmax 10) vs F1_M1_bj (same, Block-Jacobi):
 after 1800 s F1 has residual 1.1e-2 at dt 0.07; F2 after 4500 s has residual ~5 with dt 1e-4 and
