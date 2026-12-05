@@ -614,6 +614,7 @@ contains
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_BlockJacobi)
                   call this % PC_BlockJacobi_Ax(this%V(:,j),this%Z(:,j))
+                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_BlockSGS)
                   call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
