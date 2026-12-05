@@ -155,7 +155,7 @@ program TestAnalyticalJacobian
 !
 !  The analytical Jacobian with BR1 only has the diagonal blocks (block-Jacobi)
    viscousScheme = controlVariables % stringValueForKey(viscousDiscretizationKey, LINE_LENGTH)
-   blockDiagonal = ( trim(viscousScheme) == "BR1" )
+   blockDiagonal = ( trim(viscousScheme) == "BR1" ) .and. (.not. controlVariables % logicalValueForKey("br1 off-diagonal blocks"))
    if ( severalProcs .and. .not. blockDiagonal ) then
       if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: several processes only with BR1 (block-diagonal)"
       error stop 1

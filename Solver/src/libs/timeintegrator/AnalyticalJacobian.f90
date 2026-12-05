@@ -93,6 +93,11 @@ module AnalyticalJacobian
 !  BR1 (only diagonal blocks and Gauss-Lobatto nodes): the face gradients are the lifted ones
 !  -------------------------------------------------------------------------------------------
    logical :: isBR1 = .false.
+!  "br1 off-diagonal blocks" = .true.: with BR1, also compute the neighbour blocks with the compact
+!  (face) couplings only (inviscid flux, viscous flux average and BR1 jump), neglecting the
+!  neighbour-of-neighbour coupling through the lifting: an approximation, meant for preconditioners
+!  that use the off-diagonal blocks (e.g. Block-SGS)
+   logical :: br1OffDiagonal = .false.
 !
 !  BR1 on MPI faces: 1/J * 1/w_end of the neighbour (remote) element at each face node,
 !  exchanged once per Jacobian computation (geometry and polynomial order only)
@@ -168,6 +173,8 @@ contains
 !
 !     Spalart-Allmaras source term Jacobian
 !     -------------------------------------
+      br1OffDiagonal = controlVariables % logicalValueForKey("br1 off-diagonal blocks")
+
       if ( controlVariables % containsKey("sa source jacobian") ) then
          keyword = controlVariables % stringValueForKey("sa source jacobian", LINE_LENGTH)
          select case ( trim(adjustl(keyword)) )
@@ -277,8 +284,9 @@ contains
             if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 is only implemented for Gauss-Lobatto nodes"
             error stop
          end if
-         if (.not. BlockDiagonal) then
+         if ( (.not. BlockDiagonal) .and. (.not. br1OffDiagonal) ) then
             if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 only computes the diagonal blocks (block-Jacobi)"
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') '       (set "br1 off-diagonal blocks = .true." for the approximate neighbour blocks)'
             error stop
          end if
          call ExchangeBR1NeighbourFactors(sem % mesh)
