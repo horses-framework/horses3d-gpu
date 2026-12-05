@@ -10,6 +10,32 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 11. PETSc preconditioner (ILU(k), ASM, ...) inside the matrix-free GMRES (commit b102993)
+`preconditioner = "PETSc"`, `petsc options = "..."` (build `WITH_PETSC=YES PETSC_DIR=/usr/lib/petsc`;
+the Debian PETSc 3.19 works with the sequential build). Smoke tests on M1 from the same N = 1
+state, BR1 + GL with `br1 off-diagonal blocks`, 40 (N = 1) / 30 (N = 2) SER steps:
+
+| N | preconditioner | final dt | residual | rejections | wall | peak RSS |
+|---|---|---|---|---|---|---|
+| 1 | Block-Jacobi | 1.9e-4 | 0.80 | 9 | 106 s | 243 MB |
+| 1 | Block-SGS | 1.9e-4 | 0.67 | – | 148 s | 328 MB |
+| 1 | ILU(0) (any ordering: natural/rcm/nd/qmd) | 0.7–1.9e-3 | 2.5–3.2 | 1–2 | 135–188 s | 400 MB |
+| 1 | ILU(1) | 2.3e-2 | 0.39 | 0 | 188 s | 458 MB |
+| 1 | ILU(2) | 3.9e-2 | 0.41 | 0 | 266 s | 511 MB |
+| 2 | Block-Jacobi | 1.4e-2 | 0.063 | 2 | 237 s | 512 MB |
+| 2 | ILU(0) | 5.6e-4 | 1.7 | 3 | 216 s | 938 MB |
+| 2 | ILU(1) | 5.3e-3 | 0.12 | 1 | – | – |
+
+* At N = 1 ILU(k ≥ 1) removes the dt stall of Block-Jacobi; at N = 2 Block-Jacobi is better:
+  the approximate BR1 neighbour blocks are good enough for ILU at N = 1 but not at N = 2.
+  ILU(0) (= block ILU(0) for dense DG blocks) is poor at any ordering.
+* Memory: the full CSR Jacobian at N = 4 on M1 is ~3.6 GB; ILU(k) at N = 4 would need 2–4× more.
+  PETSc ILU is therefore a candidate only for the coarse (N = 1) level of a p-multigrid.
+* IP + Gauss at N = 2 collapses dt to 1e-6 with every preconditioner (Block-Jacobi, ILU(0), ILU(1)):
+  the IP path is not usable for RANS here.
+* E7_M1_ft2 (Block-Jacobi + ft2 + rmax 10) reached residual 3.6e-4 at dt ≈ 0.09 after 6000 s, then
+  was killed by the memory limit (leaky binary, no autosave): rerun as F1_M1_bj.
+
 ### 10. Memory leak in the analytical Jacobian (fixed, commit e1f634d)
 RSS grew by ~12.5 MB per SER step (N = 4, M1), independent of the GMRES iterations; long runs were
 killed by the 15 GB limit (A_M1 at 5.3 GB). valgrind: `RightSideGradJacobianToOwnMetrics`
