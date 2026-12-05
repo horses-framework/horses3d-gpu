@@ -94,6 +94,10 @@ MODULE BDFTimeIntegrator
    integer      , parameter   :: LIM_NEWTON_ITER = 12          ! If Newton converges but this limit is reached, jacobian matrix will be recomputed
    real(kind=RP), parameter   :: LINSOL_MAX_TOL  = 1.e-1_RP    ! Upper bound of the linear solver tolerance in the Newton loop
    logical                    :: PRINT_NEWTON_INFO
+!  "linsolver rel tol" (> 0): fixed relative tolerance of the linear solver in every Newton
+!  iteration, instead of norm * LinSolTolFactor**newtonit (which mixes an absolute residual norm
+!  with a relative tolerance and oversolves the linear systems as the steady residual decreases)
+   real(kind=RP)              :: LinSolRelTol = -1.0_RP
    
 contains
 !
@@ -146,6 +150,11 @@ contains
          this % NewtonFactor = controlVariables % doublePrecisionValueForKey("newton factor")
       else
          this % NewtonFactor = 1e-3_RP
+      end if
+
+      LinSolRelTol = -1.0_RP
+      if (controlVariables % containsKey("linsolver rel tol")) then
+         LinSolRelTol = controlVariables % doublePrecisionValueForKey("linsolver rel tol")
       end if
 
       if (controlVariables % containsKey("linsolver tol factor")) then
@@ -581,6 +590,7 @@ contains
          
          linsolver_tol = norm * ( LinSolTolFactor**(newtonit) )   ! Use another expression? 0.25?                   ! Nastase approach ("High-order discontinuous Galerkin methods using an hp-multigrid approach")
          linsolver_tol = min(linsolver_tol, LINSOL_MAX_TOL)       ! Iterative solvers use it as a relative tolerance: always reduce the residual
+         if ( LinSolRelTol > 0.0_RP ) linsolver_tol = LinSolRelTol
          ! linsolver_tol = 1e-12
          
          call ComputeRHS(sem, t, dt, linsolver, ComputeTimeDerivative )               ! Computes b (RHS) and stores it into linsolver
