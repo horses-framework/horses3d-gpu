@@ -332,6 +332,15 @@ module FASMultigridClass
          MGSweepsPost = getIntArrayFromString(tmpc)
       end if
 !
+!     The lists are reallocated on assignment: a list with fewer values than levels
+!     would leave the finer levels reading past the end of the arrays
+!     ------------------------------------------------------------------------------
+      if ( (size(MGSweepsPre) /= MGlevels) .or. (size(MGSweepsPost) /= MGlevels) ) then
+         if (MPI_Process % isRoot) write(STD_OUT,'(A,I0,A)') "FASMultigrid :: 'mg sweeps (pre/post) exact' must have one value per level (", &
+                                                            MGlevels, " levels, from the coarsest to the finest)."
+         error stop
+      end if
+!
 !     Select the smoother
 !     -------------------
       select case (controlVariables % StringValueForKey("mg smoother",LINE_LENGTH))
@@ -1458,6 +1467,14 @@ module FASMultigridClass
 
                   if(  this% p_sem% mesh% IBM% active ) call this% p_sem% mesh% IBM% SemiImplicitCorrection( this% p_sem% mesh% elements, smoother_dt )
                end do
+            ! Block-implicit RK5 with local time stepping: the element time steps are in the
+            ! shift of the Jacobian blocks (see FAS_ComputeAndFactorizeJacobian)
+            case (BIRK5_SMOOTHER)
+               if (DualTimeStepping) error stop "FASMultigrid :: BIRK5 with LTS is not available with dual time stepping."
+               call this % p_sem % mesh % storage % local2globalq (this % p_sem % mesh % storage % NDOF)
+               do sweep = 1, SmoothSweeps
+                  call TakeBIRK5Step ( this=this, t=t, deltaT=smoother_dt, ComputeTimeDerivative=ComputeTimeDerivative )
+               end do
             case default
                error stop "FASMultigrid :: No smoother defined for the multigrid."
          end select ! Smoother
@@ -1892,7 +1909,8 @@ module FASMultigridClass
       procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
       procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivativeIsolated
       !-------------------------------------------------------------
-      integer :: k
+      integer :: k, i
+      real(kind=RP) :: lts_dtmin
       !-------------------------------------------------------------
 
       if (this % computeA) then
@@ -1925,7 +1943,22 @@ module FASMultigridClass
          type is (DenseBlockDiagMatrix_t)
             call this % Jacobian % Compute (sem=this % p_sem, nEqn=NCONS, time=t, matrix=this % A, TimeDerivative=ComputeTimeDerivative, &
             TimeDerivativeIsolated=ComputeTimeDerivativeIsolated, BlockDiagonalized=.true.)
-            call Amat % shift(invdt)
+            if ( (Preconditioner == PRECONDIIONER_LTS) .and. (.not. DualTimeStepping) ) then
+!
+!              Local time stepping: each block is shifted with its own element's time step,
+!              A_e = dR/dQ_e - I/dt_e (the step is computed with the current cfl and dcfl)
+!              -----------------------------------------------------------------------------
+               call MaxTimeStep( self=this % p_sem, cfl=cfl, dcfl=dcfl, MaxDt=lts_dtmin, MaxDtVec=this % lts_dt)
+!$omp parallel do private(i) schedule(runtime)
+               do k = 1, nelem
+                  do i = 1, size(Amat % Blocks(k) % Matrix,1)
+                     Amat % Blocks(k) % Matrix(i,i) = Amat % Blocks(k) % Matrix(i,i) - 1.0_RP / this % lts_dt(k)
+                  end do
+               end do
+!$omp end parallel do
+            else
+               call Amat % shift(invdt)
+            end if
 
 !           Local LU factorization
 !           ----------------------
