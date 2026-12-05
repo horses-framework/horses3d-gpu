@@ -595,6 +595,7 @@ Sensor TE derivative & \textit{CHARACTER*}: Whether the face terms must be consi
         \item Isolated
     \end{itemize} & Isolated \\ \hline
 Sensor number of clusters & \textit{INTEGER}: Maximum number of clusters to use with the GMM sensor & 2 \\ \hline
+Sensor GMM seed & \textit{INTEGER}: Seed of the initial centroids of the GMM sensor, from 1 to 2147483646. Without it, a seed is drawn from the clock and printed, so that runs differ but can be repeated & -- \\ \hline
 Sensor min. steps & \textit{INTEGER}: Minimum number of time steps that an element will remain detected. The last positive value will be used if the sensor ``undetects'' an element too early & 1 \\ \hline
 \end{longtable}
 

@@ -147,6 +147,7 @@ module Clustering
    public :: GMM_t
    public :: standardize
    public :: rescale
+   public :: clustering_set_seed
 
    type :: kMeans_t
       logical               :: initialized = .false.
@@ -221,8 +222,8 @@ module Clustering
 !
 !  The generator: seed <- 16807 * seed mod (2^31 - 1), evaluated with
 !  Schrage's factorization (q = m / a, r = mod(m, a)), so that no intermediate
-!  overflows a 32-bit integer. The seed is module state: the sequence goes on
-!  from call to call in a run, and starts again at the same seed in every run.
+!  overflows a 32-bit integer. The seed is module state, set once by
+!  clustering_set_seed: the sequence goes on from call to call in a run.
 !
    subroutine clustering_random(x)
       implicit none
@@ -239,6 +240,24 @@ module Clustering
       end do                   ; end do
 
    end subroutine clustering_random
+!
+!  Seed of clustering_random. A seed <= 0 asks for one from the clock, so that
+!  runs differ, as with random_number; seed returns the value used, so that
+!  the run can be repeated. Valid seeds are 1 to 2^31 - 2.
+!
+   subroutine clustering_set_seed(seed)
+      use iso_fortran_env, only: int64
+      implicit none
+      integer, intent(inout) :: seed
+      integer(int64)         :: clock
+
+      if (seed <= 0) then
+         call system_clock(count=clock)
+         seed = 1 + int(mod(clock, 2147483646_int64))
+      end if
+      clustering_seed = seed
+
+   end subroutine clustering_set_seed
 !
    subroutine kMeans_init(self, ndims, nclusters, maxiters)
 !

@@ -7,7 +7,7 @@ module SCsensorClass
    use NodalStorageClass, only: NodalStorage, NodalStorage_t
    use ElementClass,      only: Element
    use Utilities,         only: toLower
-   use Clustering,        only: GMM_t, rescale
+   use Clustering,        only: GMM_t, rescale, clustering_set_seed
    use MPI_Process_Info,  only: MPI_Process
    use MPI_Utilities,     only: MPI_MinMax
 #ifdef _HAS_MPI_
@@ -45,6 +45,7 @@ module SCsensorClass
          integer  :: min_steps  !< Minimum number of steps before the sensor is deactivated
 
          type(GMM_t)           :: gmm          !< Gaussian mixture model
+         integer               :: gmm_seed = 0 !< Seed of the initial centroids
          real(RP), allocatable :: x(:,:)       !< Feature space for each point
 
          type(TruncationError_t), allocatable :: TEestim  !< Truncation error estimation
@@ -159,6 +160,17 @@ module SCsensorClass
          else
             nclusters = 2
          end if
+!
+!        Without a seed, one is drawn from the clock, so that runs differ.
+!        Only the root rank draws the centroids, so only its seed matters.
+         if (controlVariables % containsKey(SC_GMM_SEED_KEY)) then
+            sensor % gmm_seed = controlVariables % integerValueForKey(SC_GMM_SEED_KEY)
+            if (sensor % gmm_seed < 1 .or. sensor % gmm_seed > 2147483646) then
+               write(STD_OUT,*) "ERROR. '", SC_GMM_SEED_KEY, "' must be between 1 and 2147483646."
+               error stop
+            end if
+         end if
+         call clustering_set_seed(sensor % gmm_seed)
          call sensor % gmm % init(2, nclusters)
 
       case default
@@ -422,6 +434,7 @@ module SCsensorClass
 
       if (sensor % sens_type == SC_GMM_ID) then
          write(STD_OUT,"(30X,A,A30,I0)") "->", "Number of clusters: ", sensor % gmm % max_nclusters
+         write(STD_OUT,"(30X,A,A30,I0)") "->", "Seed of the centroids: ", sensor % gmm_seed
       else
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Minimum value: ", sensor % low
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Maximum value: ", sensor % high

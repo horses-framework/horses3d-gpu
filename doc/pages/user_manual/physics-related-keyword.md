@@ -66,6 +66,7 @@ All the methods implemented introduce artificial dissipation into the equations,
 | Sensor TE delta N    | Polynomial order difference between the solution mesh and its coarser representation                  | 1             |
 | Sensor TE derivative | *CHARACTER*: Whether the face terms must be considered in the estimation of the truncation error or not. Options are: <ul><li>Non-isolated</li><li>Isolated</li></ul> | Isolated      |
 | Sensor number of clusters | *INTEGER*: Maximum number of clusters to use with the GMM sensor                                       | 2             |
+| Sensor GMM seed | *INTEGER*: Seed of the initial centroids of the GMM sensor, from 1 to 2147483646. Without it, a seed is drawn from the clock and printed, so that runs differ but can be repeated | --            |
 | Sensor min. steps    | *INTEGER*: Minimum number of time steps that an element will remain detected. The last positive value will be used if the sensor "undetects" an element too early | 1             |
 
 
