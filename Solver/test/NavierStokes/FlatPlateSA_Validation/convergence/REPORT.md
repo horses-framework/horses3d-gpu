@@ -7,19 +7,21 @@ wall-modeled (Reichardt wall model) and wall-resolved.
 
 ---------------------------------------------------------------------------------------------------
 
-## 1. Recommendations at a glance (provisional)
+## 1. Recommendations at a glance
 
 | item | recommendation |
 |---|---|
 | SA model | `sa negative production = standard` (**mandatory**: the default `gn` branch stalls every implicit solver) |
-| SA kinks | `sa ft2 = .true.` (C¹ production at θ = 0), `sa rmax = 10` (standard SA), see Sec. 4 |
+| SA kinks | `sa ft2 = .true.` and `sa rmax = 10.0` (standard SA; C¹ production at θ = 0); equal or slightly better than without |
 | Flux | Lax–Friedrichs, unmodified (`riemann smoothing` tested and found harmful, Sec. 4) |
-| Wall treatment | Wall-modeled is ≈ 5–10× cheaper and converges further at Re = 5e6; resolved needs y⁺(first LGL node) ≤ 1 |
-| Mesh | Sec. 2: leading-edge refinement, streamwise growth ≤ 1.2 with dx_max ≈ 0.05–0.1 L, ≥ 6–8 elements across δ99 |
-| Start-up | N = 1, explicit RK + local time stepping (single-level FAS, CFL 0.9) for ~1000–3000 iterations |
-| Main solver | N = 4, BDF1 pseudo-transient Newton–Krylov with SER (`implicit ser = .true.`) and step rejection |
-| Linear solver | matrix-free GMRES; Block-Jacobi works up to dt ≈ 0.01–0.2; stronger preconditioners in Sec. 3.4 |
-| Do not use | FAS with RK smoothers at N = 4 (stalls), BIRK5 smoother, alternating FAS/JFNK, blind dt ramps |
+| Viscous scheme | BR1 + Gauss–Lobatto (IP diverges with GL nodes and collapses dt at N ≥ 2 with Gauss nodes) |
+| Wall treatment | wall-modeled: ~5 orders of residual drop in ~2 h (1 core, 672 elements, N = 4); resolved (AR_w ≈ 4000) stalls with Block-Jacobi |
+| Mesh | Sec. 2: dx_LE ≈ 1e-3 L, streamwise growth ≤ 1.2 capped at dx ≈ 0.1 L, 6–8 elements across δ99, modeled h_w⁺ ≈ 100 |
+| Start-up | N = 1, explicit RK + local time stepping (CFL 0.9), ~3000 iterations (the N = 1 implicit solver stalls at dt ~ 2e-4) |
+| Main solver | N = 4, BDF1 pseudo-transient, 1 Newton iteration, SER with step rejection (`implicit ser = .true.`, `ser min growth = 1.25`), initial dt 1e-3 |
+| Linear solver | matrix-free GMRES (restart 30, max 300) + Block-Jacobi (analytical diagonal blocks), default tolerance |
+| Robustness | `autosave interval = 20` (restartable), one run per ~3 GB of memory |
+| Do not use | FAS with RK smoothers at N = 4, BIRK5, alternating FAS/JFNK, blind dt ramps, Block-SGS/ILU on the approximate BR1 neighbour blocks at N ≥ 2 |
 
 ## 2. Meshing for DG RANS
 
@@ -115,13 +117,29 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
   compare 500 vs 3000 iterations.
 * **p-sequencing through N = 2 with SER:** did not help (dt collapsed at N = 2).
 
-### 3.4 Linear solver / preconditioning (provisional)
-* **Block-Jacobi** (analytical diagonal blocks, BR1) limits dt.
-* **Block symmetric Gauss–Seidel** (`preconditioner = "Block-SGS"`, `sgs sweeps = n`): new. It
-  uses the full analytical Jacobian, including the neighbour blocks, so it needs the IP viscous
-  scheme (`viscous discretization = "IP"`). The analytical Jacobian has only diagonal blocks for
-  BR1.
-* **PETSc** (ILU, ASM, GAMG on the assembled IP Jacobian): next step.
+### 3.4 Linear solver / preconditioning
+* **Block-Jacobi** (analytical diagonal blocks, BR1) is, so far, the best option at N = 4. At dt ≈ 0.05–0.1
+  (modeled) GMRES needs 40–290 iterations, which is the cost bottleneck.
+* **Linear tolerance:** the default (`linsolver tol factor` = 0.5: reduce the linear residual to half of
+  the nonlinear residual) is very loose. It works with Block-Jacobi, whose first iterations remove
+  the local stiff error. `linsolver rel tol = 1e-2` gives better steps but costs more iterations.
+* **Block symmetric Gauss–Seidel** (`preconditioner = "Block-SGS"`) and **PETSc ILU(k)/ASM**
+  (`preconditioner = "PETSc"`, `petsc options = "..."`) on the full Jacobian: with BR1 they need
+  `br1 off-diagonal blocks = .true.` (compact approximation of the neighbour blocks). This
+  approximation is good at N = 1 (ILU(1–2) removes the N = 1 dt stall of Block-Jacobi) but too
+  inaccurate at N ≥ 2: Block-SGS diverges at N = 4 and ILU is worse than Block-Jacobi at N = 2.
+  The full CSR Jacobian also costs ~3.6 GB at N = 4 on 672 elements (ILU(k) 2–4× more).
+* **Two-level p-multigrid** (`preconditioner = "p-multigrid"`): Block-Jacobi smoothing at N = 4,
+  N = 1 coarse level with the analytical Jacobian and PETSc ILU(1). It cuts GMRES iterations by
+  2–3×, but needs `linsolver rel tol = 1e-2` (with the loose default its steps are poor). Whether
+  it pays off in wall time is being measured (LOG finding 13).
+* Build with PETSc: `make ... WITH_PETSC=YES PETSC_DIR=/usr/lib/petsc PETSC_ARCH=` (system PETSc 3.19).
+
+### 3.5 Measured cost (provisional)
+`figs/residuals_F.png`: from the N = 1 start-up, the M1 modeled case (672 elements, N = 4, 201 600
+dofs) reduces the x-momentum residual from 1e3 to 1e-2 and the turbulence residual from 1e5 to 1 in
+about 2.1 h on one core (BDF1 + SER, Block-Jacobi). M2 (1008 elements) is ~40 % slower. The resolved
+R1 (1152 elements, AR_w ≈ 4000) stalls at x-momentum ≈ 10 with dt ≈ 1e-2.
 
 ## 4. Non-smooth terms (kinks) and what was changed
 | term | issue | action |
@@ -139,7 +157,9 @@ All options are off by default (backward compatible). Their analytical Jacobians
 against finite differences (unit test `Components/AnalyticalJacobian`).
 
 ## 5. Open items
-* Results of the kink options and of Block-SGS/IP on M1 (E7, running).
-* PETSc ILU/GAMG for the coarse p-level / as preconditioner.
-* IP + Gauss–Lobatto analytical Jacobian unit test fails for one diagonal entry (1e-2, corner
-  element); investigate.
+* Long comparison p-multigrid (rel tol 1e-2) vs Block-Jacobi at N = 4 (running).
+* Resolved meshes: Block-Jacobi stalls; needs a preconditioner that couples the thin wall elements
+  (accurate BR1 neighbour blocks, or line-implicit/p-multigrid with an exact coarse operator).
+* Accurate BR1 off-diagonal Jacobian blocks (the compact approximation is the limiting factor for
+  all coupled preconditioners at N ≥ 2).
+* GPU path: Block-Jacobi + matrix-free GMRES maps directly to horses3d-gpu; PETSc pieces are CPU only.
