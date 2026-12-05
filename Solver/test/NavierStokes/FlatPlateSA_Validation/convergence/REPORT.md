@@ -13,7 +13,7 @@ wall-modeled (Reichardt wall model) and wall-resolved.
 |---|---|
 | SA model | `sa negative production = standard` (**mandatory**: the default `gn` branch stalls every implicit solver) |
 | SA kinks | `sa ft2 = .true.` (C¹ production at θ = 0), `sa rmax = 10` (standard SA), see Sec. 4 |
-| Flux | Lax–Friedrichs; `riemann smoothing = 0.01–0.05` removes the |·| and max switches (Sec. 4) |
+| Flux | Lax–Friedrichs, unmodified (`riemann smoothing` tested and found harmful, Sec. 4) |
 | Wall treatment | Wall-modeled is ≈ 5–10× cheaper and converges further at Re = 5e6; resolved needs y⁺(first LGL node) ≤ 1 |
 | Mesh | Sec. 2: leading-edge refinement, streamwise growth ≤ 1.2 with dx_max ≈ 0.05–0.1 L, ≥ 6–8 elements across δ99 |
 | Start-up | N = 1, explicit RK + local time stepping (single-level FAS, CFL 0.9) for ~1000–3000 iterations |
@@ -129,8 +129,8 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 | SA-neg production (θ<0) `gn` | ~5000× the standard production, very nonlinear: stall | `sa negative production = standard` (Lodares et al. eq. 16) |
 | SA production slope at θ = 0 (no ft2) | dP/dθ jumps from cb1 Ω to −0.2 cb1 Ω | `sa ft2 = .true.` makes it continuous |
 | r = min(·, rmax) | kink at r = rmax = 2 (standard 10) | `sa rmax = 10` |
-| LxF λ = max(\|vnL\|+aL, \|vnR\|+aR) | switches where vn ≈ 0 (wall-normal faces) | `riemann smoothing = δ` |
-| SA upwinding by sign of the mass flux | switches at zero mass flux (wall-normal faces in the BL) | `riemann smoothing = δ` |
+| LxF λ = max(\|vnL\|+aL, \|vnR\|+aR) | switches where vn ≈ 0 (wall-normal faces) | `riemann smoothing = δ` available, **harmful** at δ = 0.02: leave off |
+| SA upwinding by sign of the mass flux | switches at zero mass flux (wall-normal faces in the BL) | same option; leave off |
 | S̃ limiter (cv2, cv3) | C¹ by design | none |
 | \|ω\| at ω = 0 | freestream only | none |
 | wall-function Newton tolerance 1e-10 | noise in FD Jacobian-vector products | consider 1e-14 |

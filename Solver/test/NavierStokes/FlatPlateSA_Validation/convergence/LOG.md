@@ -10,6 +10,23 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 10. Memory leak in the analytical Jacobian (fixed, commit e1f634d)
+RSS grew by ~12.5 MB per SER step (N = 4, M1), independent of the GMRES iterations; long runs were
+killed by the 15 GB limit (A_M1 at 5.3 GB). valgrind: `RightSideGradJacobianToOwnMetrics`
+(finding 2) rebuilt the right element's face geometry at every Jacobian evaluation and the
+temporaries were never freed. The transform T = G_R G_L⁻¹ is now computed once per face and cached;
+residual histories are bit-identical. (A one-off leak of ~10 MB in the face-geometry construction
+at start-up remains; harmless.)
+
+### 9. Kink options: results on M1 (N = 4, from A_M1's N = 1 start-up)
+* `riemann smoothing = 0.02` (with ft2, rmax 10): **harmful**. dt collapsed to 3e-4 and the
+  residual stayed at ~2 (vs 5e-3 for the baseline at the same wall time). The smoothed |·| and
+  max add dissipation where vn ≈ 0 and λ ≈ a, which changes the solution (the smoothing is not a
+  small perturbation in the boundary layer: δ·ā ≈ 0.02 a is comparable to the wall-normal velocity)
+  and the Jacobian conditioning. Keep it off.
+* `sa ft2 = .true.`, `sa rmax = 10` (Block-Jacobi, BR1): equal or slightly better than the
+  baseline: dt 0.06–0.09 and residual 2e-3 after 4600 s (A_M1 baseline: 5e-3 at 4400 s). Recommended.
+
 ### 8. IP for RANS: penalty bug fixed, but IP is unstable with Gauss–Lobatto nodes
 * The SA build defines NAVIERSTOKES, so the IP penalty used the reference (laminar) viscosity 1/Re
   for all equations: ~1e3 times too small in the boundary layer. Fixed: total viscosity mu + mu_t
@@ -80,6 +97,12 @@ non-uniform-mesh unit tests added. Validated on affine (straight-sided) elements
 | dc8e063 | Analytical Jacobian: right-side viscous face derivatives with own metrics + tests |
 | 1fde654 | BDF: SER pseudo-transient continuation with step rejection (`implicit ser`) |
 | fc14add | SA: `sa negative production = standard` (Lodares eq. 16) |
+| 0592029 | SA `sa ft2`, `sa rmax`; LxF `riemann smoothing` (kink removal), Jacobians vs FD |
+| e70afbf | IP penalty with total viscosity (RANS) |
+| 606e440, 1d3dced | Block-SGS preconditioner (matrix-free GMRES), anisotropic restart order; Block-Jacobi fix |
+| ca07a91 | `linsolver rel tol` |
+| 84f9d6c | `br1 off-diagonal blocks` (approximate BR1 neighbour blocks, for Block-SGS) |
+| e1f634d | memory leak in the analytical Jacobian fixed |
 
 ## Tools (`tools/`)
 * `stages.sh`: chain of restarted runs (`rk`, `fas`, `jfnk`, `ser` stages, per-stage polynomial order).
@@ -120,3 +143,8 @@ Results:
 * E7_M1_ipG_sgs: IP (SIPG, Gauss nodes), Block-SGS
 * E7_M1_ipG_bj: IP (Gauss), Block-Jacobi (to run when memory allows)
 * smoke tests (N = 1, 40 SER steps, from B's N = 1 state): see finding 8.
+
+### F/G/H: leak-free runs (2026-12-05 evening), all with ft2 + rmax 10 + SA-neg standard
+* F2_M1_sgs: M1, Block-SGS + `br1 off-diagonal blocks` (compare with E7_M1_ft2, Block-Jacobi)
+* G_M2_bj: M2 (8 elements across δ99), Block-Jacobi
+* H_R1_bj: R1 resolved, Block-Jacobi (queued)
