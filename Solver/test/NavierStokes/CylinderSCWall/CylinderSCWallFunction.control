@@ -1,0 +1,66 @@
+Flow equations        = "NS"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 30
+Output Interval       = 10
+Number of plot points = 5
+Convergence tolerance = 1.d-10
+cfl                   = 0.3
+dcfl                  = 0.3
+mach number           = 0.3
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderSCWallFunction.hsol"
+save gradients with solution = .true.
+restart               = .false.
+restart file name     = "RESULTS/CylinderSCWallFunction.hsol"
+riemann solver        = roe
+inviscid discretization = standard
+gradient variables    = energy
+viscous discretization = BR1
+
+!  Wall function on the cylinder: the viscous flux and the AV are added
+!  before the wall model replaces the momentum rows of the wall flux.
+wall function         = standard
+wall function boundaries = "[innercylinder]"
+wall function use average = .false.
+
+!  Shock capturing everywhere ('ones'), so that its AV acts in the volume
+!  (standard DG), on interior and MPI faces, and on the isothermal wall,
+!  where it survives in the energy row of the boundary flux.
+enable shock-capturing = .true.
+shock sensor           = ones
+sensor lower limit     = 0.0
+sensor higher limit    = 2.0
+shock first method     = non-filtered
+shock second method    = none
+shock viscous flux 1   = physical
+shock update strategy  = constant
+shock mu 1             = 0.05
+shock alpha 1          = 0.0
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+  wall type (adiabatic/isothermal) = isothermal
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+#define boundary back__left__front
+  type = Inflow
+#end
+
+#define boundary right
+  type = Outflow
+#end
+
+#define surface monitor 1
+   Name = cyl-drag
+   Marker = innercylinder
+   Variable = drag
+   Direction = [0.0,0.0,1.0]
+   Reference surface = 1.0
+#end

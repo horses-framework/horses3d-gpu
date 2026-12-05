@@ -1024,6 +1024,24 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/CylinderGMM
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMM mpirun -np 2 --bind-to none ./horses3d.ns CylinderGMM.control
         if: '!cancelled()'
+#
+# 54) Cylinder with shock-capturing AV on wall boundaries (standard DG)
+# ---------------------------------------------------------------------
+      - name: Build NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWall mpirun -np 2 --bind-to none ./horses3d.ns CylinderSCWall.control
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWallFunction
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWallFunction mpirun -np 2 --bind-to none ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################

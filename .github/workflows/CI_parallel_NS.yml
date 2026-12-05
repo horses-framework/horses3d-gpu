@@ -1100,6 +1100,30 @@ jobs:
         if: '!cancelled()'
 
 #
+# 27b) Cylinder with shock-capturing AV on wall boundaries (standard DG)
+# ---------------------------------------------------------------------
+      - name: Build CylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run CylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderSCWall.control
+        if: '!cancelled()'
+
+      - name: Run CylinderSCWallFunction
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
+
+#
 # 28) Cylinder with Reinforcement Learning p-adaptation
 # --------------------------------------------
 # GPU
