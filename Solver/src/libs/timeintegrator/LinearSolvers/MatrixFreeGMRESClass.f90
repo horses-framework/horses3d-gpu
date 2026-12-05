@@ -8,7 +8,7 @@ module MatrixFreeGMRESClass
    use SMConstants            , only: RP, STD_OUT, LINE_LENGTH
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
    use FTValueDictionaryClass , only: FTValueDictionary
-   use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t
+   use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t, csrMat_t
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
    use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
    use Utilities              , only: AlmostEqual
@@ -66,6 +66,10 @@ module MatrixFreeGMRESClass
       class(Matrix_t), allocatable           :: BlockPreco        ! LU factorized Block-diagonal Jacobian matrix for BlockJacobi preconditioner (in each block Matrix = L+U, Indexes = LU-pivots)
       ! GMRES:
       type(MatFreeGMRES_t), pointer, private :: PCsolver          ! Inner GMRES solver for preconditioning
+      ! Block-SGS (BlockA is the full CSR Jacobian, BlockD its diagonal blocks, BlockPreco their LU):
+      type(DenseBlockDiagMatrix_t)           :: BlockD
+      type(DenseBlockDiagMatrix_t)           :: BlockDLU
+      integer                                :: sgsSweeps = 1     ! Symmetric (forward + backward) sweeps per application
       
 !     Krylov subspace variables
 !     -------------------------
@@ -107,6 +111,8 @@ module MatrixFreeGMRESClass
          ! Preconditioner action procedures
          procedure :: PC_GMRES_Ax         ! P⁻¹x for GMRES recursive preconditioning
          procedure :: PC_BlockJacobi_Ax   ! P⁻¹x for Block-Jacobi preconditioning
+         procedure :: PC_BlockSGS_Ax      ! P⁻¹x for block symmetric Gauss-Seidel preconditioning
+         procedure :: FactorizeDiagonalBlocks
    end type MatFreeGMRES_t
 
 !
@@ -117,6 +123,7 @@ module MatrixFreeGMRESClass
    integer, parameter :: PC_NONE        = 0
    integer, parameter :: PC_GMRES       = 1
    integer, parameter :: PC_BlockJacobi = 2
+   integer, parameter :: PC_BlockSGS    = 3
    
 contains
 !
@@ -218,6 +225,34 @@ contains
                   deallocate ( ndofelm )
                   
                   this % Preconditioner = PC_BlockJacobi
+!
+!              Block symmetric Gauss-Seidel preconditioner (full Jacobian with off-diagonal blocks:
+!              needs a Jacobian with the neighbour couplings, e.g. the analytical one with IP)
+!              --------------------------------------------------------------------------------
+               case('Block-SGS')
+                  if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "Block-SGS" preconditioner'
+                  if ( this % withMPI ) error stop 'MatFreeGMRES: "Block-SGS" preconditioner is not implemented with MPI'
+                  allocate(csrMat_t :: this % BlockA)
+                  call this % BlockA % construct (num_of_Rows = DimPrb)
+
+                  nelem = sem % mesh % no_of_elements
+                  call this % BlockD     % construct (num_of_Blocks = nelem)
+                  call this % BlockDLU   % construct (num_of_Blocks = nelem)
+                  allocate ( ndofelm(nelem) )
+                  do k = 1, nelem
+                     Nx = sem % mesh % elements(k) % Nxyz(1)
+                     Ny = sem % mesh % elements(k) % Nxyz(2)
+                     Nz = sem % mesh % elements(k) % Nxyz(3)
+                     ndofelm(k) = NCONS*(Nx+1)*(Ny+1)*(Nz+1)
+                  end do
+                  call this % BlockD     % PreAllocate(nnzs = ndofelm)
+                  call this % BlockDLU   % PreAllocate(nnzs = ndofelm)
+                  deallocate ( ndofelm )
+
+                  if ( controlVariables % containsKey("sgs sweeps") ) then
+                     this % sgsSweeps = controlVariables % integerValueForKey("sgs sweeps")
+                  end if
+                  this % Preconditioner = PC_BlockSGS
 !                 
 !              No preconditioner
 !              -----------------
@@ -231,7 +266,7 @@ contains
             this % Preconditioner = PC_NONE
          end if
          
-         if ( present(sem) .and. this % Preconditioner == PC_BlockJacobi ) then
+         if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS)) ) then
             call this % Jacobian % Configure (sem % mesh, nEqn, this % BlockA)
          end if
          
@@ -434,6 +469,10 @@ contains
             case (PC_BlockJacobi)
                call this % BlockA % destruct
                call this % BlockPreco % destruct
+            case (PC_BlockSGS)
+               call this % BlockA % destruct
+               call this % BlockD % destruct
+               call this % BlockDLU % destruct
          end select
          
          this % UserDef_Ax        = .FALSE.
@@ -461,6 +500,12 @@ contains
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
+         else if (this % Preconditioner == PC_BlockSGS) then
+            shift = MatrixShift(dt)
+            call this % BlockA % shift( shift )
+            call this % FactorizeDiagonalBlocks
+            this % Ashift      = shift
+            this % BlockAReady = .TRUE.
          end if
          
       END SUBROUTINE SetOperatorDt
@@ -485,6 +530,12 @@ contains
             if ( AlmostEqual(shift, this % Ashift) ) return
             call this % BlockA % shift( shift - this % Ashift )
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            this % Ashift = shift
+         else if ( (this % Preconditioner == PC_BlockSGS) .and. this % BlockAReady ) then
+            shift = MatrixShift(dt)
+            if ( AlmostEqual(shift, this % Ashift) ) return
+            call this % BlockA % shift( shift - this % Ashift )
+            call this % FactorizeDiagonalBlocks
             this % Ashift = shift
          end if
          
@@ -563,6 +614,8 @@ contains
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_BlockJacobi)
                   call this % PC_BlockJacobi_Ax(this%V(:,j),this%Z(:,j))
+               case (PC_BlockSGS)
+                  call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case default ! PC_NONE
                   call this % MatrixAction(this%V(:,j),this%W, ComputeTimeDerivative)
@@ -706,6 +759,19 @@ contains
                   call this % SetOperatorDt(dt) ! the matrix is factorized inside
                   
                end if
+            case (PC_BlockSGS)
+               if ( present(ComputeA) ) then
+                  if (ComputeA) then
+                     call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
+                     call this % SetOperatorDt(dt)
+                     ComputeA = .FALSE.
+                  else
+                     call this % ReSetOperatorDt(dt)
+                  end if
+               else
+                  call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
+                  call this % SetOperatorDt(dt)
+               end if
             case (PC_GMRES)
                if (.not. this % UserDef_Ax) then
                   this % PCsolver % Ur     = this % Ur
@@ -794,6 +860,97 @@ contains
          call this % BlockPreco % SolveBlocks_LU(Pv,v)
          
       end subroutine PC_BlockJacobi_Ax
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ------------------------------------------------------------------------------------------
+!     Copies the diagonal blocks of the (shifted) CSR Jacobian BlockA into BlockD and factorizes
+!     them (LU) into BlockPreco
+!     ------------------------------------------------------------------------------------------
+      subroutine FactorizeDiagonalBlocks(this)
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         integer :: k, ii, l, RC0, RCf
+
+         select type (A => this % BlockA)
+         type is (csrMat_t)
+            do k = 1, this % BlockD % num_of_Blocks
+               RC0 = A % BlockIdx(k)
+               RCf = A % BlockIdx(k+1) - 1
+               this % BlockD % Blocks(k) % Matrix = 0.0_RP
+               do ii = RC0, RCf
+                  do l = A % Rows(ii), A % Rows(ii+1) - 1
+                     if ( (A % Cols(l) >= RC0) .and. (A % Cols(l) <= RCf) ) then
+                        this % BlockD % Blocks(k) % Matrix(ii-RC0+1, A % Cols(l)-RC0+1) = A % Values(l)
+                     end if
+                  end do
+               end do
+            end do
+         class default
+            error stop 'FactorizeDiagonalBlocks: the Block-SGS preconditioner needs a CSR matrix'
+         end select
+         call this % BlockD % FactorizeBlocks_LU(this % BlockDLU)
+
+      end subroutine FactorizeDiagonalBlocks
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ------------------------------------------------------------------------------------------
+!     Returns Pv = P⁻¹ v for the block symmetric Gauss-Seidel preconditioner: sgsSweeps forward
+!     + backward block Gauss-Seidel sweeps for A z = v, starting from z = 0, with the element
+!     blocks in the mesh order (the first forward sweep is the block lower-triangular solve)
+!     ------------------------------------------------------------------------------------------
+      subroutine PC_BlockSGS_Ax(this, v, Pv)
+         use DenseMatUtilities, only: SolveLU
+         implicit none
+         !---------------------------------------------------------
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP)        , intent(in)    :: v(:)
+         real(kind=RP)        , intent(out)   :: Pv(:)
+         !---------------------------------------------------------
+         integer :: sweep, k, nb
+         !---------------------------------------------------------
+
+         Pv = 0.0_RP
+         nb = this % BlockD % num_of_Blocks
+         select type (A => this % BlockA)
+         type is (csrMat_t)
+            do sweep = 1, this % sgsSweeps
+               do k = 1, nb
+                  call BlockUpdate(A, k)
+               end do
+               do k = nb, 1, -1
+                  call BlockUpdate(A, k)
+               end do
+            end do
+         end select
+
+      contains
+
+         subroutine BlockUpdate(A, k)
+            implicit none
+            type(csrMat_t), intent(in) :: A
+            integer       , intent(in) :: k
+            integer       :: ii, l, RC0, RCf
+            real(kind=RP) :: r(A % BlockIdx(k+1) - A % BlockIdx(k))
+
+            RC0 = A % BlockIdx(k)
+            RCf = A % BlockIdx(k+1) - 1
+            do ii = RC0, RCf
+               r(ii-RC0+1) = v(ii)
+               do l = A % Rows(ii), A % Rows(ii+1) - 1
+                  if ( (A % Cols(l) < RC0) .or. (A % Cols(l) > RCf) ) then
+                     r(ii-RC0+1) = r(ii-RC0+1) - A % Values(l) * Pv(A % Cols(l))
+                  end if
+               end do
+            end do
+            call SolveLU(ALU      = this % BlockDLU % Blocks(k) % Matrix, &
+                         LUpivots = this % BlockDLU % Blocks(k) % Indexes, &
+                         x        = Pv(RC0:RCf), &
+                         b        = r)
+         end subroutine BlockUpdate
+
+      end subroutine PC_BlockSGS_Ax
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

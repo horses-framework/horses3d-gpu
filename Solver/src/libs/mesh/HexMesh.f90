@@ -4065,6 +4065,9 @@ slavecoord:             DO l = 1, 4
                Nx = controlVariables % integerValueForKey ("restart polorder")
                Ny = Nx
                Nz = Nx
+!              Anisotropic orders (e.g. 2D cases with one element and N = 1 in z)
+               if ( controlVariables % containsKey("restart polorder j") ) Ny = controlVariables % integerValueForKey ("restart polorder j")
+               if ( controlVariables % containsKey("restart polorder k") ) Nz = controlVariables % integerValueForKey ("restart polorder k")
             elseif ( controlVariables % containsKey("restart polorder file") ) then
                orderFileName = controlVariables % stringValueForKey("restart polorder file",requestedLength = LINE_LENGTH)
                call ReadOrderFile(trim(orderFileName), Nx, Ny, Nz)
