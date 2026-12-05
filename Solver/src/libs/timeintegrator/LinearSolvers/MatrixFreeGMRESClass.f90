@@ -3,7 +3,13 @@
 !      Class for solving linear systems using a matrix free GMRES
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+#ifdef HAS_PETSC
+#include "petsc/finclude/petsc.h"
+#endif
 module MatrixFreeGMRESClass
+#ifdef HAS_PETSC
+   use petsc
+#endif
    use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift
    use SMConstants            , only: RP, STD_OUT, LINE_LENGTH
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
@@ -70,6 +76,16 @@ module MatrixFreeGMRESClass
       type(DenseBlockDiagMatrix_t)           :: BlockD
       type(DenseBlockDiagMatrix_t)           :: BlockDLU
       integer                                :: sgsSweeps = 1     ! Symmetric (forward + backward) sweeps per application
+      ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
+      ! with the options given in "petsc options", default "-ksp_type preonly -pc_type ilu"):
+      integer, allocatable                   :: pcRows(:), pcCols(:), pcPerm(:)
+      real(kind=RP), allocatable             :: pcVals(:)
+      logical                                :: pcPetscReady = .FALSE.
+#ifdef HAS_PETSC
+      Mat                                    :: pcA
+      KSP                                    :: pcKsp
+      Vec                                    :: pcB, pcX
+#endif
       
 !     Krylov subspace variables
 !     -------------------------
@@ -124,6 +140,7 @@ module MatrixFreeGMRESClass
    integer, parameter :: PC_GMRES       = 1
    integer, parameter :: PC_BlockJacobi = 2
    integer, parameter :: PC_BlockSGS    = 3
+   integer, parameter :: PC_PETSc       = 4
    
 contains
 !
@@ -253,6 +270,21 @@ contains
                      this % sgsSweeps = controlVariables % integerValueForKey("sgs sweeps")
                   end if
                   this % Preconditioner = PC_BlockSGS
+!
+!              PETSc preconditioner on the full assembled (analytical) Jacobian, sequential:
+!              ILU(k), ASM, GAMG, ... selected with "petsc options"
+!              -----------------------------------------------------------------------------
+               case('PETSc')
+#ifdef HAS_PETSC
+                  if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "PETSc" preconditioner'
+                  if ( this % withMPI ) error stop 'MatFreeGMRES: "PETSc" preconditioner is not implemented with MPI'
+                  allocate(csrMat_t :: this % BlockA)
+                  call this % BlockA % construct (num_of_Rows = DimPrb)
+                  call PETScPC_Init(this, controlVariables)
+                  this % Preconditioner = PC_PETSc
+#else
+                  error stop 'MatFreeGMRES: "PETSc" preconditioner needs a build with WITH_PETSC=YES'
+#endif
 !                 
 !              No preconditioner
 !              -----------------
@@ -266,7 +298,8 @@ contains
             this % Preconditioner = PC_NONE
          end if
          
-         if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS)) ) then
+         if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS) &
+                                  .or. (this % Preconditioner == PC_PETSc)) ) then
             call this % Jacobian % Configure (sem % mesh, nEqn, this % BlockA)
          end if
          
@@ -473,6 +506,9 @@ contains
                call this % BlockA % destruct
                call this % BlockD % destruct
                call this % BlockDLU % destruct
+            case (PC_PETSc)
+               call this % BlockA % destruct
+               call PETScPC_Destroy(this)
          end select
          
          this % UserDef_Ax        = .FALSE.
@@ -506,6 +542,12 @@ contains
             call this % FactorizeDiagonalBlocks
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
+         else if (this % Preconditioner == PC_PETSc) then
+            shift = MatrixShift(dt)
+            call this % BlockA % shift( shift )
+            call PETScPC_Update(this, newPattern = .TRUE.)
+            this % Ashift      = shift
+            this % BlockAReady = .TRUE.
          end if
          
       END SUBROUTINE SetOperatorDt
@@ -536,6 +578,12 @@ contains
             if ( AlmostEqual(shift, this % Ashift) ) return
             call this % BlockA % shift( shift - this % Ashift )
             call this % FactorizeDiagonalBlocks
+            this % Ashift = shift
+         else if ( (this % Preconditioner == PC_PETSc) .and. this % BlockAReady ) then
+            shift = MatrixShift(dt)
+            if ( AlmostEqual(shift, this % Ashift) ) return
+            call this % BlockA % shift( shift - this % Ashift )
+            call PETScPC_Update(this, newPattern = .FALSE.)
             this % Ashift = shift
          end if
          
@@ -617,6 +665,9 @@ contains
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_BlockSGS)
                   call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
+                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+               case (PC_PETSc)
+                  call PETScPC_Apply(this, this%V(:,j), this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case default ! PC_NONE
                   call this % MatrixAction(this%V(:,j),this%W, ComputeTimeDerivative)
@@ -760,7 +811,7 @@ contains
                   call this % SetOperatorDt(dt) ! the matrix is factorized inside
                   
                end if
-            case (PC_BlockSGS)
+            case (PC_BlockSGS, PC_PETSc)
                if ( present(ComputeA) ) then
                   if (ComputeA) then
                      call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
@@ -1038,4 +1089,169 @@ contains
          
       end subroutine GMRES_SetMatrixAction
 
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ----------------------------------------------------------------------------------------------
+!     PETSc preconditioner (sequential): the shifted CSR Jacobian BlockA is copied (0-based, sorted
+!     columns) into a PETSc SeqAIJ matrix, and P⁻¹v is one KSPSolve configured with the PETSc options
+!     of the control-file key "petsc options" (default "-ksp_type preonly -pc_type ilu"), e.g.
+!        petsc options = "-pc_type ilu -pc_factor_levels 1"
+!        petsc options = "-pc_type asm -pc_asm_overlap 1 -sub_pc_type ilu"
+!        petsc options = "-pc_type gamg"   or   "-ksp_type gmres -ksp_max_it 10 -pc_type ilu"
+!     ----------------------------------------------------------------------------------------------
+      subroutine PETScPC_Init(this, controlVariables)
+         implicit none
+         class(MatFreeGMRES_t)  , intent(inout) :: this
+         type(FTValueDictionary), intent(in)    :: controlVariables
+#ifdef HAS_PETSC
+         character(len=LINE_LENGTH) :: opts
+         PetscErrorCode             :: ierr
+         PetscBool                  :: isInit
+
+         call PetscInitialized(isInit, ierr)
+         if ( .not. isInit ) then
+            call PetscInitialize(PETSC_NULL_CHARACTER, ierr)
+            if ( ierr /= 0 ) error stop 'PETScPC: PetscInitialize failed'
+         end if
+         opts = "-ksp_type preonly -pc_type ilu"
+         if ( controlVariables % containsKey("petsc options") ) then
+            opts = controlVariables % stringValueForKey("petsc options", LINE_LENGTH)
+         end if
+         write(STD_OUT,'(A,A)') '   PETSc preconditioner options: ', trim(opts)
+         call PetscOptionsInsertString(PETSC_NULL_OPTIONS, "-ksp_type preonly", ierr)
+         call PetscOptionsInsertString(PETSC_NULL_OPTIONS, trim(opts), ierr)
+         if ( ierr /= 0 ) error stop 'PETScPC: wrong petsc options'
+         this % pcPetscReady = .FALSE.
+#else
+         error stop 'PETScPC: build with WITH_PETSC=YES'
+#endif
+      end subroutine PETScPC_Init
+
+      subroutine PETScPC_Update(this, newPattern)
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         logical              , intent(in)    :: newPattern
+#ifdef HAS_PETSC
+         PetscErrorCode :: ierr
+         PetscInt       :: n
+         integer        :: i, k, k0, k1, nnz
+         logical        :: sorted
+         integer, allocatable :: idx(:)
+
+         select type (A => this % BlockA)
+         type is (csrMat_t)
+            n   = A % num_of_Rows
+            nnz = A % Rows(n+1) - 1
+            if ( newPattern .or. (.not. this % pcPetscReady) ) then
+!              (Re)build the pattern: 0-based rows/cols, columns sorted inside each row. If the CSR
+!              rows are already sorted, PETSc uses the CSR values in place (no copy)
+               if ( this % pcPetscReady ) call PETScPC_Destroy(this)
+               allocate( this % pcRows(n+1), this % pcCols(nnz) )
+               this % pcRows = A % Rows(1:n+1) - 1
+               sorted = .TRUE.
+               do i = 1, n
+                  do k = A % Rows(i), A % Rows(i+1) - 2
+                     if ( A % Cols(k+1) <= A % Cols(k) ) then
+                        sorted = .FALSE. ; exit
+                     end if
+                  end do
+                  if ( .not. sorted ) exit
+               end do
+               if ( sorted ) then
+                  this % pcCols = A % Cols(1:nnz) - 1
+                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, this % pcRows, this % pcCols, A % Values, this % pcA, ierr)
+               else
+                  allocate( this % pcPerm(nnz), this % pcVals(nnz) )
+                  do i = 1, n
+                     k0 = A % Rows(i) ; k1 = A % Rows(i+1) - 1
+                     if ( k1 < k0 ) cycle
+                     allocate( idx(k1-k0+1) )
+                     call SortIndex(A % Cols(k0:k1), idx)
+                     do k = k0, k1
+                        this % pcPerm(k) = k0 - 1 + idx(k-k0+1)
+                        this % pcCols(k) = A % Cols(this % pcPerm(k)) - 1
+                     end do
+                     deallocate( idx )
+                  end do
+                  this % pcVals = A % Values(this % pcPerm)
+                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, this % pcRows, this % pcCols, this % pcVals, this % pcA, ierr)
+               end if
+               if ( ierr /= 0 ) error stop 'PETScPC: MatCreateSeqAIJWithArrays failed'
+               call MatCreateVecs(this % pcA, this % pcX, this % pcB, ierr)
+               call KSPCreate(PETSC_COMM_SELF, this % pcKsp, ierr)
+               call KSPSetOperators(this % pcKsp, this % pcA, this % pcA, ierr)
+               call KSPSetFromOptions(this % pcKsp, ierr)
+               call KSPSetUp(this % pcKsp, ierr)
+               if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed'
+               this % pcPetscReady = .TRUE.
+            else
+!              Same pattern, new values (e.g. a new shift): refactorize
+               if ( allocated(this % pcPerm) ) this % pcVals = A % Values(this % pcPerm)
+               call MatAssemblyBegin(this % pcA, MAT_FINAL_ASSEMBLY, ierr)
+               call MatAssemblyEnd  (this % pcA, MAT_FINAL_ASSEMBLY, ierr)
+               call KSPSetOperators(this % pcKsp, this % pcA, this % pcA, ierr)
+               call KSPSetUp(this % pcKsp, ierr)
+               if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed'
+            end if
+         class default
+            error stop 'PETScPC: needs a CSR matrix'
+         end select
+#endif
+      end subroutine PETScPC_Update
+
+      subroutine PETScPC_Apply(this, v, Pv)
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP)        , intent(in)    :: v (this % DimPrb)
+         real(kind=RP)        , intent(out)   :: Pv(this % DimPrb)
+#ifdef HAS_PETSC
+         PetscErrorCode       :: ierr
+         PetscScalar, pointer :: p(:)
+
+         call VecGetArrayF90(this % pcB, p, ierr) ; p = v ; call VecRestoreArrayF90(this % pcB, p, ierr)
+         call KSPSolve(this % pcKsp, this % pcB, this % pcX, ierr)
+         if ( ierr /= 0 ) error stop 'PETScPC: KSPSolve failed'
+         call VecGetArrayReadF90(this % pcX, p, ierr) ; Pv = p ; call VecRestoreArrayReadF90(this % pcX, p, ierr)
+#else
+         Pv = v
+#endif
+      end subroutine PETScPC_Apply
+
+      subroutine PETScPC_Destroy(this)
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+#ifdef HAS_PETSC
+         PetscErrorCode :: ierr
+         if ( this % pcPetscReady ) then
+            call KSPDestroy(this % pcKsp, ierr)
+            call VecDestroy(this % pcB, ierr)
+            call VecDestroy(this % pcX, ierr)
+            call MatDestroy(this % pcA, ierr)
+         end if
+#endif
+         if ( allocated(this % pcRows) ) deallocate( this % pcRows )
+         if ( allocated(this % pcCols) ) deallocate( this % pcCols )
+         if ( allocated(this % pcPerm) ) deallocate( this % pcPerm )
+         if ( allocated(this % pcVals) ) deallocate( this % pcVals )
+         this % pcPetscReady = .FALSE.
+      end subroutine PETScPC_Destroy
+!
+!     Insertion sort of a short integer array: idx such that a(idx) is ascending
+!
+      subroutine SortIndex(a, idx)
+         implicit none
+         integer, intent(in)  :: a(:)
+         integer, intent(out) :: idx(:)
+         integer :: i, j, t
+         do i = 1, size(a) ; idx(i) = i ; end do
+         do i = 2, size(a)
+            t = idx(i) ; j = i - 1
+            do while ( j >= 1 )
+               if ( a(idx(j)) <= a(t) ) exit
+               idx(j+1) = idx(j) ; j = j - 1
+            end do
+            idx(j+1) = t
+         end do
+      end subroutine SortIndex
 end module MatrixFreeGMRESClass
