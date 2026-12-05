@@ -790,7 +790,23 @@ module EllipticIP
          integer           :: i, j, eq
          real(kind=RP)     :: penalty
 
-#ifdef NAVIERSTOKES
+#if defined(SPALARTALMARAS)
+!        RANS: total viscosity mu_NS(1) for the flow equations, SA diffusivity mu_NS(3) for IRHOTHETA
+         penalty = IP_PenaltyParameter_acc(f, sigma)
+
+         do j = 0, f % Nf(2) ;  do i = 0, f % Nf(1) ; do eq = 1, nEqn
+               flux (eq,i,j) = 0.5_RP * (f % storage(1) % unStar(eq,IX,i,j) + f % storage(2) % unStar(eq,IX,i,j)) * f % geom % normal(IX,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IY,i,j) + f % storage(2) % unStar(eq,IY,i,j)) * f % geom % normal(IY,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + f % storage(2) % unStar(eq,IZ,i,j)) * f % geom % normal(IZ,i,j)
+               if ( eq == IRHOTHETA ) then
+                  flux(eq,i,j) = flux(eq,i,j) - penalty * 0.5_RP * (f % storage(1) % mu_NS(3,i,j) + f % storage(2) % mu_NS(3,i,j)) &
+                                                        * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+               else
+                  flux(eq,i,j) = flux(eq,i,j) - penalty * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) &
+                                                        * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+               end if
+         enddo ; enddo ; enddo
+#elif defined(NAVIERSTOKES)
          penalty = IP_PenaltyParameter_acc(f, sigma) * dimensionless % mu
 
          !$acc loop vector collapse(3)
@@ -866,7 +882,15 @@ flux )
 
          flux_vec = 0.5_RP * (flux_vecL + flux_vecR)
 
-#ifdef NAVIERSTOKES
+#if defined(SPALARTALMARAS)
+!        RANS: penalty with the local total viscosity (mu + mu_t) for the flow equations and the SA
+!        diffusivity (eta) for the turbulence variable. With the reference (laminar) viscosity the
+!        penalty is ~1e3 times too small inside the boundary layer and SIPG is unstable.
+         mu = 0.5_RP*(mu_left(1) + mu_right(1))
+         flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * mu * (QLeft - QRight)
+         flux(IRHOTHETA) = flux(IRHOTHETA) + self % PenaltyParameter(f) * (mu - 0.5_RP*(mu_left(2) + mu_right(2))) &
+                                                                       * (QLeft(IRHOTHETA) - QRight(IRHOTHETA))
+#elif defined(NAVIERSTOKES)
          flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * dimensionless % mu * (QLeft - QRight)
 #else
          mu = 0.5_RP*(mu_left(1) + mu_right(1))
@@ -961,9 +985,20 @@ flux )
 !              Penalty contribution (shifts dFStar_dq matrix)
 !              ----------------------------------------------
             
+#if defined(SPALARTALMARAS)
+!              RANS: penalty with the local viscosities (frozen: their dependence on q is neglected)
+               sigma = self % PenaltyParameter(f) * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j))
                do n = 1, NCONS
                   dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
                end do
+               dFStar_dq(IRHOTHETA,IRHOTHETA) = dFStar_dq(IRHOTHETA,IRHOTHETA) + SideSign(side) * f % geom % jacobian(i,j) &
+                    * self % PenaltyParameter(f) * ( 0.5_RP * (f % storage(1) % mu_NS(3,i,j) + f % storage(2) % mu_NS(3,i,j)) &
+                                                   - 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) )
+#else
+               do n = 1, NCONS
+                  dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
+               end do
+#endif
                end associate
                
             end do              ; end do

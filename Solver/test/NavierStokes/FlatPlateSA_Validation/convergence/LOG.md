@@ -10,6 +10,26 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 8. IP for RANS: penalty bug fixed, but IP is unstable with Gauss–Lobatto nodes
+* The SA build defines NAVIERSTOKES, so the IP penalty used the reference (laminar) viscosity 1/Re
+  for all equations: ~1e3 times too small in the boundary layer. Fixed: total viscosity mu + mu_t
+  for the flow equations and the SA diffusivity eta for the turbulence variable (residual, device
+  kernel and analytical Jacobian, the latter with frozen viscosities).
+* Even with the fix, IP + Gauss–Lobatto diverges on the flat plate, also explicitly (RK+LTS at
+  N = 1: turbulence residual 1e4 -> NaN in ~500 iterations), while IP + Gauss nodes is stable
+  (same behaviour as BR1). The IP + GL analytical-Jacobian unit test also fails (one diagonal
+  entry, 1e-2): IP + GL is not usable; use IP with Gauss nodes.
+* At N = 1, IP + Gauss with SER grows dt to 1e-2 (BR1 + GL stalls at dt ~2e-4).
+
+### 7. Block-SGS preconditioner (needs the full Jacobian -> IP)
+`preconditioner = "Block-SGS"` in the matrix-free GMRES: symmetric block Gauss–Seidel with the
+analytical CSR Jacobian (diagonal blocks LU). The analytical Jacobian has neighbour blocks only for
+IP. Memory at N = 4 on M1 (672 elements, 300 dofs/element): ~3.8 GB (CSR with 5 dense blocks per
+block row) vs ~2.5 GB for Block-Jacobi.
+
+### 6. Kink removal options (commit 0592029)
+`riemann smoothing`, `sa ft2`, `sa rmax` (see REPORT.md Sec. 4); Jacobians verified vs FD.
+
 ### 5. Remaining plateau after the SA-neg fix: coarse streamwise elements at the outlet
 With the SA-neg fix (item 4) the modeled case converges further but plateaus with dt ≈ 4e-3–1e-2.
 Saving every 5 iterations and differencing showed that the oscillation lives in the last column of
@@ -88,4 +108,15 @@ Runs (all `sa negative production = standard`, `ser min growth = 1.25`):
   (first attempt: SER JFNK from the uniform flow at N=1 failed — GMRES never converged)
 * C_R1: rk N=1 3000 it → SER N=4
 * D_M2: rk N=1 3000 it → SER N=4
-Results: pending.
+Results:
+* B_M1_pseq: the N = 1 SER stage stalled at dt ~1e-4 (residual ~1); at N = 2 the residual first
+  dropped to 0.09 and then drifted up to 5 with dt collapsing to 2e-6 (slow divergence accepted
+  step by step); the N = 4 restart failed (restart polorder applies to z too -> added
+  `restart polorder j/k`). p-sequencing through N = 2 with BR1 is not useful.
+* A_M1, C_R1, D_M2: running.
+
+### E7: kink options and IP/Block-SGS on M1 (from A_M1's N = 1 start-up), 2026-12-05
+* E7_M1_smooth: BR1, Block-Jacobi + `riemann smoothing = 0.02`, `sa ft2`, `sa rmax = 10`
+* E7_M1_ipG_sgs: IP (SIPG, Gauss nodes), Block-SGS
+* E7_M1_ipG_bj: IP (Gauss), Block-Jacobi (to run when memory allows)
+* smoke tests (N = 1, 40 SER steps, from B's N = 1 state): see finding 8.
