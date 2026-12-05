@@ -5089,6 +5089,7 @@ slavecoord:             DO l = 1, 4
 !     runs only (the storage constructor does not see the control file). Its allocation
 !     status is the "shock capturing on" flag of the data code (device data, storage
 !     copy/reset, pAdapt). The small face AviscFlux is always allocated.
+!     The literal is SC_KEY of ShockCapturingKeywords: keep the two in sync.
       if ( controlVariables % containsKey("enable shock-capturing") ) then
          if ( controlVariables % logicalValueForKey("enable shock-capturing") ) then
             do eID = 1, size(self % elements)

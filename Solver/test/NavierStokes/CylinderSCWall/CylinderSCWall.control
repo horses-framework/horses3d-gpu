@@ -21,8 +21,9 @@ gradient variables    = energy
 viscous discretization = BR1
 
 !  Shock capturing everywhere ('ones'), so that its AV acts in the volume
-!  (standard DG), on interior and MPI faces, and on the isothermal wall,
-!  where it survives in the energy row of the boundary flux.
+!  (standard DG), on interior and MPI faces, and on the no-slip wall, where
+!  FlowNeumann zeroes only the mass row: the AV stays in the momentum and
+!  energy rows of the boundary flux.
 enable shock-capturing = .true.
 shock sensor           = ones
 sensor lower limit     = 0.0

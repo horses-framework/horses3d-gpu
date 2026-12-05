@@ -27,8 +27,9 @@ wall function boundaries = "[innercylinder]"
 wall function use average = .false.
 
 !  Shock capturing everywhere ('ones'), so that its AV acts in the volume
-!  (standard DG), on interior and MPI faces, and on the isothermal wall,
-!  where it survives in the energy row of the boundary flux.
+!  (standard DG), on interior and MPI faces, and on the wall, where only its
+!  energy row survives the wall model: the wall must stay isothermal, or the
+!  AV of the wall-function faces has no effect.
 enable shock-capturing = .true.
 shock sensor           = ones
 sensor lower limit     = 0.0
