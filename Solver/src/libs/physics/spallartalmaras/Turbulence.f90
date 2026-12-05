@@ -37,6 +37,13 @@ module SpallartAlmarasTurbulence
       real(kind=RP)              :: sigma_sa = 2.0_RP/3.0_RP
       real(kind=RP)              :: rmax  = 2.0_RP
       real(kind=RP)              :: cw1
+      real(kind=RP)              :: ct3   = 1.2_RP
+!
+!     Production for theta < 0 ("sa negative production"):
+!        .false. ("gn", default): P = cb1 Omega rho theta gn(chi), gn = 1 - 1000 chi²/(1+chi²)
+!        .true.  ("standard"):    P = cb1 (1 - ct3) Omega rho theta    (SA-neg, Allmaras, Johnson
+!                                 & Spalart 2012; Lodares et al., JCP 455 (2022), eq. 16)
+      logical                    :: standardNegativeProduction = .false.
 
       contains
 !        procedure         :: Destruct          => Class_Destruct
@@ -94,7 +101,23 @@ module SpallartAlmarasTurbulence
          class(Spalart_Almaras_t)              :: self
          class(FTValueDictionary),  intent(in) :: controlVariables
 
+         character(len=LINE_LENGTH) :: negProd
+
          self % cw1  = self % cb1 / POW2(self % kappa)  + (1.0_RP + self % cb2)/ self % sigma_sa
+
+         self % standardNegativeProduction = .false.
+         if ( controlVariables % containsKey("sa negative production") ) then
+            negProd = controlVariables % stringValueForKey("sa negative production", LINE_LENGTH)
+            call toLower(negProd)
+            select case (trim(negProd))
+            case ("standard")
+               self % standardNegativeProduction = .true.
+            case ("gn")
+               self % standardNegativeProduction = .false.
+            case default
+               error stop 'SA :: "sa negative production" must be "gn" or "standard"'
+            end select
+         end if
 
       end subroutine SAmodel_Initialize
 !
@@ -202,6 +225,7 @@ module SpallartAlmarasTurbulence
 !
 !           S6 = P - D + K,
 !           P  = cb1 Stilde q6               (theta >= 0)    P = cb1 Omega q6 gn(chi)   (theta < 0)
+!                                                            (gn = 1 - ct3 with "sa negative production = standard")
 !           D  = mu_ref cw1 fw q6 theta/d²   (theta >= 0)    D = -mu_ref cw1 q6 theta/d² (theta < 0)
 !           K  = mu_ref cb2 rho |∇theta|²/sigma
 !
@@ -384,8 +408,13 @@ module SpallartAlmarasTurbulence
 !
 !              Negative SA
 !              -----------
-               gn  = 1.0_RP - (1000.0_RP*POW2(chi))/(1.0_RP + POW2(chi))
-               dgn = -2000.0_RP * chi / (1.0_RP + chi*chi)**2 * dchi
+               if ( self % standardNegativeProduction ) then
+                  gn  = 1.0_RP - self % ct3
+                  dgn = 0.0_RP
+               else
+                  gn  = 1.0_RP - (1000.0_RP*POW2(chi))/(1.0_RP + POW2(chi))
+                  dgn = -2000.0_RP * chi / (1.0_RP + chi*chi)**2 * dchi
+               end if
                dP  = self % cb1 * (dOmega * q6 * gn + Omega * (e6 * gn + q6 * dgn))
                dD  = - c * self % cw1 * (e6 * theta + q6 * dtheta) / POW2(dwall)
             end if
@@ -476,8 +505,12 @@ module SpallartAlmarasTurbulence
             production_G = self % cb1 * stilda * rho * theta
             
          else
-            gn = Compute_gn(self, chi)
-            production_G = self % cb1 * vort * rho * theta * gn 
+            if ( self % standardNegativeProduction ) then
+               production_G = self % cb1 * (1.0_RP - self % ct3) * vort * rho * theta
+            else
+               gn = Compute_gn(self, chi)
+               production_G = self % cb1 * vort * rho * theta * gn 
+            end if
             
          end if 
 
