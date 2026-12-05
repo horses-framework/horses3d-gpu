@@ -965,7 +965,7 @@ module Clustering
 !
 !        Sort clusters
 !        -------------
-         call sort_clusters(self % ndims, self % nclusters, self % centroids(:,1:self % nclusters))
+         call GMM_sort_clusters(self % ndims, self % nclusters, self % g)
          info_ = iter
 
       end if
@@ -1242,6 +1242,47 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
+   subroutine GMM_sort_clusters(ndims, nclusters, g)
+!
+!     Sort the clusters as sort_clusters does, and move the weight and the
+!     covariance of each cluster with its centroid: GMM_predict reads them by
+!     the same index.
+!
+!     ---------
+!     Interface
+!     ---------
+      integer,              intent(in)    :: ndims
+      integer,              intent(in)    :: nclusters
+      type(GaussianList_t), intent(inout) :: g
+!
+!     ---------------
+!     Local variables
+!     ---------------
+      integer  :: i
+      integer  :: clustermap(nclusters)
+      real(RP) :: logtau(nclusters)
+      real(RP) :: cov(ndims, ndims, nclusters)
+      real(RP) :: covinv(ndims, ndims, nclusters)
+      real(RP) :: logdet(nclusters)
+
+
+      call sort_clusters(ndims, nclusters, g % mu(:,1:nclusters), clustermap=clustermap)
+
+      logtau = g % logtau(1:nclusters)
+      cov    = g % cov(:,:,1:nclusters)
+      covinv = g % covinv(:,:,1:nclusters)
+      logdet = g % logdet(1:nclusters)
+      do i = 1, nclusters
+         g % logtau(clustermap(i))     = logtau(i)
+         g % cov(:,:,clustermap(i))    = cov(:,:,i)
+         g % covinv(:,:,clustermap(i)) = covinv(:,:,i)
+         g % logdet(clustermap(i))     = logdet(i)
+      end do
+
+   end subroutine GMM_sort_clusters
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
    subroutine GMM_adapt_clusters(ndims, nclusters, g, mudiff, info)
 !
 !     ---------
@@ -1272,7 +1313,7 @@ module Clustering
 
             deleteit = .false.
             do l = 1, k-1
-               if (all(g % mu(:,k) - g % mu(:,l) < mudiff)) then
+               if (all(abs(g % mu(:,k) - g % mu(:,l)) < mudiff)) then
                   deleteit = .true.
                   exit
                end if
@@ -1318,8 +1359,8 @@ module Clustering
 !     ---------
       integer,           intent(in)  :: ndims
       integer,           intent(in)  :: nclusters
-      real(RP),          intent(out) :: xavg(ndims, nclusters)
-      integer, optional, intent(out) :: clustermap(nclusters)
+      real(RP),          intent(inout) :: xavg(ndims, nclusters)
+      integer, optional, intent(out)   :: clustermap(nclusters)
 !
 !     ---------------
 !     Local variables
