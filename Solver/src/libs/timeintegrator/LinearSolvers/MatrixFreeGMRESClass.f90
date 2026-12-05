@@ -15,6 +15,7 @@ module MatrixFreeGMRESClass
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
    use FTValueDictionaryClass , only: FTValueDictionary
    use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t, csrMat_t
+   use AnalyticalJacobian     , only: AnJacobian_t
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
    use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
    use Utilities              , only: AlmostEqual
@@ -34,6 +35,18 @@ module MatrixFreeGMRESClass
 !  ***********************
 !  Matrix-Free GMRES class
 !  ***********************
+   type PetscPC_t
+      integer, allocatable       :: rows(:), cols(:), perm(:)
+      real(kind=RP), allocatable :: vals(:)
+      logical                    :: ready = .FALSE.
+      character(len=32)          :: prefix = ""
+#ifdef HAS_PETSC
+      Mat                        :: A
+      KSP                        :: ksp
+      Vec                        :: b, x
+#endif
+   end type PetscPC_t
+
    type, extends(GenericLinSolver_t) :: MatFreeGMRES_t
       integer                              :: m = 30            ! Number of GMRES iterations before restart (PETSc default)
       integer                              :: maxiter = 500
@@ -78,14 +91,19 @@ module MatrixFreeGMRESClass
       integer                                :: sgsSweeps = 1     ! Symmetric (forward + backward) sweeps per application
       ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
       ! with the options given in "petsc options", default "-ksp_type preonly -pc_type ilu"):
-      integer, allocatable                   :: pcRows(:), pcCols(:), pcPerm(:)
-      real(kind=RP), allocatable             :: pcVals(:)
-      logical                                :: pcPetscReady = .FALSE.
-#ifdef HAS_PETSC
-      Mat                                    :: pcA
-      KSP                                    :: pcKsp
-      Vec                                    :: pcB, pcX
-#endif
+      type(PetscPC_t)                        :: petscPC
+      ! p-multigrid (two levels): Block-Jacobi smoothing on the fine level (BlockA/BlockPreco)
+      ! and a coarse level of order "pmg coarse order" (child sem, full analytical Jacobian,
+      ! solved with PETSc, options "pmg coarse petsc options")
+      type(DGSem), pointer                   :: pmgSem => null()
+      type(AnJacobian_t)                     :: pmgJac
+      type(csrMat_t)                         :: pmgA
+      type(PetscPC_t)                        :: pmgPC
+      integer                                :: pmgPre = 1, pmgPost = 1
+      real(kind=RP)                          :: pmgAshift = 0.0_RP
+      logical                                :: pmgAReady = .FALSE.
+      integer, allocatable                   :: pmgFoff(:), pmgCoff(:)
+      integer                                :: pmgDimC = 0
       
 !     Krylov subspace variables
 !     -------------------------
@@ -141,6 +159,7 @@ module MatrixFreeGMRESClass
    integer, parameter :: PC_BlockJacobi = 2
    integer, parameter :: PC_BlockSGS    = 3
    integer, parameter :: PC_PETSc       = 4
+   integer, parameter :: PC_PMG         = 5
    
 contains
 !
@@ -280,12 +299,45 @@ contains
                   if ( this % withMPI ) error stop 'MatFreeGMRES: "PETSc" preconditioner is not implemented with MPI'
                   allocate(csrMat_t :: this % BlockA)
                   call this % BlockA % construct (num_of_Rows = DimPrb)
-                  call PETScPC_Init(this, controlVariables)
+                  call PETScPC_Init(this % petscPC, controlVariables, "petsc options", &
+                                    "-ksp_type preonly -pc_type ilu", "")
                   this % Preconditioner = PC_PETSc
 #else
                   error stop 'MatFreeGMRES: "PETSc" preconditioner needs a build with WITH_PETSC=YES'
 #endif
 !                 
+!
+!              Two-level p-multigrid: fine Block-Jacobi smoothing + coarse-order correction (PETSc)
+!              ------------------------------------------------------------------------------------
+               case('p-multigrid')
+#ifdef HAS_PETSC
+                  if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "p-multigrid" preconditioner'
+                  if ( this % withMPI ) error stop 'MatFreeGMRES: "p-multigrid" preconditioner is not implemented with MPI'
+                  allocate(DenseBlockDiagMatrix_t :: this % BlockA)
+                  allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
+                  nelem = sem % mesh % no_of_elements
+                  call this % BlockA     % construct (num_of_Blocks = nelem)
+                  call this % BlockPreco % construct (num_of_Blocks = nelem)
+                  allocate ( ndofelm(nelem) )
+                  do k = 1, nelem
+                     Nx = sem % mesh % elements(k) % Nxyz(1)
+                     Ny = sem % mesh % elements(k) % Nxyz(2)
+                     Nz = sem % mesh % elements(k) % Nxyz(3)
+                     ndofelm(k) = NCONS*(Nx+1)*(Ny+1)*(Nz+1)
+                  end do
+                  call this % BlockA     % PreAllocate(nnzs = ndofelm)
+                  call this % BlockPreco % PreAllocate(nnzs = ndofelm)
+                  deallocate ( ndofelm )
+                  if ( controlVariables % containsKey("pmg pre smooths") ) &
+                     this % pmgPre  = controlVariables % integerValueForKey("pmg pre smooths")
+                  if ( controlVariables % containsKey("pmg post smooths") ) &
+                     this % pmgPost = controlVariables % integerValueForKey("pmg post smooths")
+                  call PMG_ConstructCoarse(this, controlVariables, nEqn)
+                  this % Preconditioner = PC_PMG
+#else
+                  error stop 'MatFreeGMRES: "p-multigrid" preconditioner needs a build with WITH_PETSC=YES'
+#endif
+!
 !              No preconditioner
 !              -----------------
                case ('none','')
@@ -299,7 +351,7 @@ contains
          end if
          
          if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS) &
-                                  .or. (this % Preconditioner == PC_PETSc)) ) then
+                                  .or. (this % Preconditioner == PC_PETSc) .or. (this % Preconditioner == PC_PMG)) ) then
             call this % Jacobian % Configure (sem % mesh, nEqn, this % BlockA)
          end if
          
@@ -508,7 +560,11 @@ contains
                call this % BlockDLU % destruct
             case (PC_PETSc)
                call this % BlockA % destruct
-               call PETScPC_Destroy(this)
+               call PETScPC_Destroy(this % petscPC)
+            case (PC_PMG)
+               call this % BlockA % destruct
+               call this % BlockPreco % destruct
+               call PETScPC_Destroy(this % pmgPC)
          end select
          
          this % UserDef_Ax        = .FALSE.
@@ -545,9 +601,19 @@ contains
          else if (this % Preconditioner == PC_PETSc) then
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
-            call PETScPC_Update(this, newPattern = .TRUE.)
+            call PETScPC_Update(this % petscPC, this % BlockA, newPattern = .TRUE.)
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
+         else if (this % Preconditioner == PC_PMG) then
+            shift = MatrixShift(dt)
+            call this % BlockA % shift( shift )
+            call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            this % Ashift      = shift
+            this % BlockAReady = .TRUE.
+            call this % pmgA % shift( shift )
+            call PETScPC_Update(this % pmgPC, this % pmgA, newPattern = .TRUE.)
+            this % pmgAshift = shift
+            this % pmgAReady = .TRUE.
          end if
          
       END SUBROUTINE SetOperatorDt
@@ -583,8 +649,17 @@ contains
             shift = MatrixShift(dt)
             if ( AlmostEqual(shift, this % Ashift) ) return
             call this % BlockA % shift( shift - this % Ashift )
-            call PETScPC_Update(this, newPattern = .FALSE.)
+            call PETScPC_Update(this % petscPC, this % BlockA, newPattern = .FALSE.)
             this % Ashift = shift
+         else if ( (this % Preconditioner == PC_PMG) .and. this % BlockAReady ) then
+            shift = MatrixShift(dt)
+            if ( AlmostEqual(shift, this % Ashift) ) return
+            call this % BlockA % shift( shift - this % Ashift )
+            call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            this % Ashift = shift
+            call this % pmgA % shift( shift - this % pmgAshift )
+            call PETScPC_Update(this % pmgPC, this % pmgA, newPattern = .FALSE.)
+            this % pmgAshift = shift
          end if
          
       END SUBROUTINE ReSetOperatorDt
@@ -667,7 +742,10 @@ contains
                   call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_PETSc)
-                  call PETScPC_Apply(this, this%V(:,j), this%Z(:,j))
+                  call PETScPC_Apply(this % petscPC, this%V(:,j), this%Z(:,j))
+                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+               case (PC_PMG)
+                  call PMG_Apply(this, this%V(:,j), this%Z(:,j), ComputeTimeDerivative)
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case default ! PC_NONE
                   call this % MatrixAction(this%V(:,j),this%W, ComputeTimeDerivative)
@@ -810,6 +888,21 @@ contains
                   call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
                   call this % SetOperatorDt(dt) ! the matrix is factorized inside
                   
+               end if
+            case (PC_PMG)
+               if ( present(ComputeA) ) then
+                  if (ComputeA) then
+                     call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
+                     call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
+                     call this % SetOperatorDt(dt)
+                     ComputeA = .FALSE.
+                  else
+                     call this % ReSetOperatorDt(dt)
+                  end if
+               else
+                  call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
+                  call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
+                  call this % SetOperatorDt(dt)
                end if
             case (PC_BlockSGS, PC_PETSc)
                if ( present(ComputeA) ) then
@@ -1100,38 +1193,69 @@ contains
 !        petsc options = "-pc_type asm -pc_asm_overlap 1 -sub_pc_type ilu"
 !        petsc options = "-pc_type gamg"   or   "-ksp_type gmres -ksp_max_it 10 -pc_type ilu"
 !     ----------------------------------------------------------------------------------------------
-      subroutine PETScPC_Init(this, controlVariables)
+      subroutine PETScPC_Init(pc, controlVariables, key, defaultOpts, prefix)
+!
+!        Reads the PETSc options of the control-file key (default defaultOpts), adds the options
+!        prefix to every option name (so that several PETSc preconditioners can coexist) and inserts
+!        them in the PETSc options database.
+!
          implicit none
-         class(MatFreeGMRES_t)  , intent(inout) :: this
+         type(PetscPC_t)        , intent(inout) :: pc
          type(FTValueDictionary), intent(in)    :: controlVariables
+         character(len=*)       , intent(in)    :: key, defaultOpts, prefix
 #ifdef HAS_PETSC
          character(len=LINE_LENGTH) :: opts
+         character(len=2*LINE_LENGTH) :: popts
          PetscErrorCode             :: ierr
          PetscBool                  :: isInit
+         integer                    :: i, j
+         character(len=LINE_LENGTH) :: tok
 
          call PetscInitialized(isInit, ierr)
          if ( .not. isInit ) then
             call PetscInitialize(PETSC_NULL_CHARACTER, ierr)
             if ( ierr /= 0 ) error stop 'PETScPC: PetscInitialize failed'
          end if
-         opts = "-ksp_type preonly -pc_type ilu"
-         if ( controlVariables % containsKey("petsc options") ) then
-            opts = controlVariables % stringValueForKey("petsc options", LINE_LENGTH)
-         end if
-         write(STD_OUT,'(A,A)') '   PETSc preconditioner options: ', trim(opts)
-         call PetscOptionsInsertString(PETSC_NULL_OPTIONS, "-ksp_type preonly", ierr)
-         call PetscOptionsInsertString(PETSC_NULL_OPTIONS, trim(opts), ierr)
+         opts = defaultOpts
+         if ( controlVariables % containsKey(key) ) opts = controlVariables % stringValueForKey(key, LINE_LENGTH)
+         pc % prefix = prefix
+!
+!        "-name value" -> "-<prefix>name value" (an option starts with '-' followed by a letter)
+!
+         popts = "-" // trim(prefix) // "ksp_type preonly"
+         i = 1
+         do while ( i <= len_trim(opts) )
+            if ( opts(i:i) == ' ' ) then
+               i = i + 1 ; cycle
+            end if
+            j = index(opts(i:), ' ') ; if ( j == 0 ) j = len_trim(opts(i:)) + 1
+            tok = opts(i:i+j-2)
+            if ( len_trim(tok) >= 2 .and. tok(1:1) == '-' .and. &
+                 verify(tok(2:2), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ') == 0 ) then
+               popts = trim(popts) // " -" // trim(prefix) // trim(tok(2:))
+            else
+               popts = trim(popts) // " " // trim(tok)
+            end if
+            i = i + j
+         end do
+         write(STD_OUT,'(A,A)') '   PETSc preconditioner options: ', trim(popts)
+         call PetscOptionsInsertString(PETSC_NULL_OPTIONS, trim(popts), ierr)
          if ( ierr /= 0 ) error stop 'PETScPC: wrong petsc options'
-         this % pcPetscReady = .FALSE.
+         pc % ready = .FALSE.
 #else
          error stop 'PETScPC: build with WITH_PETSC=YES'
 #endif
       end subroutine PETScPC_Init
 
-      subroutine PETScPC_Update(this, newPattern)
+      subroutine PETScPC_Update(pc, Ain, newPattern)
+!
+!        Copies the CSR matrix into the PETSc SeqAIJ matrix (0-based, sorted columns; the CSR values
+!        are used in place when the rows are already sorted) and sets up the KSP/PC
+!
          implicit none
-         class(MatFreeGMRES_t), intent(inout) :: this
-         logical              , intent(in)    :: newPattern
+         type(PetscPC_t), intent(inout) :: pc
+         class(Matrix_t), intent(in)    :: Ain
+         logical        , intent(in)    :: newPattern
 #ifdef HAS_PETSC
          PetscErrorCode :: ierr
          PetscInt       :: n
@@ -1139,16 +1263,14 @@ contains
          logical        :: sorted
          integer, allocatable :: idx(:)
 
-         select type (A => this % BlockA)
+         select type (A => Ain)
          type is (csrMat_t)
             n   = A % num_of_Rows
             nnz = A % Rows(n+1) - 1
-            if ( newPattern .or. (.not. this % pcPetscReady) ) then
-!              (Re)build the pattern: 0-based rows/cols, columns sorted inside each row. If the CSR
-!              rows are already sorted, PETSc uses the CSR values in place (no copy)
-               if ( this % pcPetscReady ) call PETScPC_Destroy(this)
-               allocate( this % pcRows(n+1), this % pcCols(nnz) )
-               this % pcRows = A % Rows(1:n+1) - 1
+            if ( newPattern .or. (.not. pc % ready) ) then
+               if ( pc % ready ) call PETScPC_Destroy(pc)
+               allocate( pc % rows(n+1), pc % cols(nnz) )
+               pc % rows = A % Rows(1:n+1) - 1
                sorted = .TRUE.
                do i = 1, n
                   do k = A % Rows(i), A % Rows(i+1) - 2
@@ -1159,39 +1281,40 @@ contains
                   if ( .not. sorted ) exit
                end do
                if ( sorted ) then
-                  this % pcCols = A % Cols(1:nnz) - 1
-                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, this % pcRows, this % pcCols, A % Values, this % pcA, ierr)
+                  pc % cols = A % Cols(1:nnz) - 1
+                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, pc % rows, pc % cols, A % Values, pc % A, ierr)
                else
-                  allocate( this % pcPerm(nnz), this % pcVals(nnz) )
+                  allocate( pc % perm(nnz), pc % vals(nnz) )
                   do i = 1, n
                      k0 = A % Rows(i) ; k1 = A % Rows(i+1) - 1
                      if ( k1 < k0 ) cycle
                      allocate( idx(k1-k0+1) )
                      call SortIndex(A % Cols(k0:k1), idx)
                      do k = k0, k1
-                        this % pcPerm(k) = k0 - 1 + idx(k-k0+1)
-                        this % pcCols(k) = A % Cols(this % pcPerm(k)) - 1
+                        pc % perm(k) = k0 - 1 + idx(k-k0+1)
+                        pc % cols(k) = A % Cols(pc % perm(k)) - 1
                      end do
                      deallocate( idx )
                   end do
-                  this % pcVals = A % Values(this % pcPerm)
-                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, this % pcRows, this % pcCols, this % pcVals, this % pcA, ierr)
+                  pc % vals = A % Values(pc % perm)
+                  call MatCreateSeqAIJWithArrays(PETSC_COMM_SELF, n, n, pc % rows, pc % cols, pc % vals, pc % A, ierr)
                end if
                if ( ierr /= 0 ) error stop 'PETScPC: MatCreateSeqAIJWithArrays failed'
-               call MatCreateVecs(this % pcA, this % pcX, this % pcB, ierr)
-               call KSPCreate(PETSC_COMM_SELF, this % pcKsp, ierr)
-               call KSPSetOperators(this % pcKsp, this % pcA, this % pcA, ierr)
-               call KSPSetFromOptions(this % pcKsp, ierr)
-               call KSPSetUp(this % pcKsp, ierr)
+               call MatCreateVecs(pc % A, pc % x, pc % b, ierr)
+               call KSPCreate(PETSC_COMM_SELF, pc % ksp, ierr)
+               if ( len_trim(pc % prefix) > 0 ) call KSPSetOptionsPrefix(pc % ksp, trim(pc % prefix), ierr)
+               call KSPSetOperators(pc % ksp, pc % A, pc % A, ierr)
+               call KSPSetFromOptions(pc % ksp, ierr)
+               call KSPSetUp(pc % ksp, ierr)
                if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed'
-               this % pcPetscReady = .TRUE.
+               pc % ready = .TRUE.
             else
 !              Same pattern, new values (e.g. a new shift): refactorize
-               if ( allocated(this % pcPerm) ) this % pcVals = A % Values(this % pcPerm)
-               call MatAssemblyBegin(this % pcA, MAT_FINAL_ASSEMBLY, ierr)
-               call MatAssemblyEnd  (this % pcA, MAT_FINAL_ASSEMBLY, ierr)
-               call KSPSetOperators(this % pcKsp, this % pcA, this % pcA, ierr)
-               call KSPSetUp(this % pcKsp, ierr)
+               if ( allocated(pc % perm) ) pc % vals = A % Values(pc % perm)
+               call MatAssemblyBegin(pc % A, MAT_FINAL_ASSEMBLY, ierr)
+               call MatAssemblyEnd  (pc % A, MAT_FINAL_ASSEMBLY, ierr)
+               call KSPSetOperators(pc % ksp, pc % A, pc % A, ierr)
+               call KSPSetUp(pc % ksp, ierr)
                if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed'
             end if
          class default
@@ -1200,42 +1323,198 @@ contains
 #endif
       end subroutine PETScPC_Update
 
-      subroutine PETScPC_Apply(this, v, Pv)
+      subroutine PETScPC_Apply(pc, v, Pv)
          implicit none
-         class(MatFreeGMRES_t), intent(inout) :: this
-         real(kind=RP)        , intent(in)    :: v (this % DimPrb)
-         real(kind=RP)        , intent(out)   :: Pv(this % DimPrb)
+         type(PetscPC_t), intent(inout) :: pc
+         real(kind=RP)  , intent(in)    :: v (:)
+         real(kind=RP)  , intent(out)   :: Pv(:)
 #ifdef HAS_PETSC
          PetscErrorCode       :: ierr
          PetscScalar, pointer :: p(:)
 
-         call VecGetArrayF90(this % pcB, p, ierr) ; p = v ; call VecRestoreArrayF90(this % pcB, p, ierr)
-         call KSPSolve(this % pcKsp, this % pcB, this % pcX, ierr)
+         call VecGetArrayF90(pc % b, p, ierr) ; p = v ; call VecRestoreArrayF90(pc % b, p, ierr)
+         call KSPSolve(pc % ksp, pc % b, pc % x, ierr)
          if ( ierr /= 0 ) error stop 'PETScPC: KSPSolve failed'
-         call VecGetArrayReadF90(this % pcX, p, ierr) ; Pv = p ; call VecRestoreArrayReadF90(this % pcX, p, ierr)
+         call VecGetArrayReadF90(pc % x, p, ierr) ; Pv = p ; call VecRestoreArrayReadF90(pc % x, p, ierr)
 #else
          Pv = v
 #endif
       end subroutine PETScPC_Apply
 
-      subroutine PETScPC_Destroy(this)
+      subroutine PETScPC_Destroy(pc)
          implicit none
-         class(MatFreeGMRES_t), intent(inout) :: this
+         type(PetscPC_t), intent(inout) :: pc
 #ifdef HAS_PETSC
          PetscErrorCode :: ierr
-         if ( this % pcPetscReady ) then
-            call KSPDestroy(this % pcKsp, ierr)
-            call VecDestroy(this % pcB, ierr)
-            call VecDestroy(this % pcX, ierr)
-            call MatDestroy(this % pcA, ierr)
+         if ( pc % ready ) then
+            call KSPDestroy(pc % ksp, ierr)
+            call VecDestroy(pc % b, ierr)
+            call VecDestroy(pc % x, ierr)
+            call MatDestroy(pc % A, ierr)
          end if
 #endif
-         if ( allocated(this % pcRows) ) deallocate( this % pcRows )
-         if ( allocated(this % pcCols) ) deallocate( this % pcCols )
-         if ( allocated(this % pcPerm) ) deallocate( this % pcPerm )
-         if ( allocated(this % pcVals) ) deallocate( this % pcVals )
-         this % pcPetscReady = .FALSE.
+         if ( allocated(pc % rows) ) deallocate( pc % rows )
+         if ( allocated(pc % cols) ) deallocate( pc % cols )
+         if ( allocated(pc % perm) ) deallocate( pc % perm )
+         if ( allocated(pc % vals) ) deallocate( pc % vals )
+         pc % ready = .FALSE.
       end subroutine PETScPC_Destroy
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     -----------------------------------------------------------------------------------------------
+!     Two-level p-multigrid preconditioner
+!        coarse level: child DGSem of order "pmg coarse order" (default 1) in the directions where the
+!        fine order is larger, the analytical Jacobian with neighbour blocks (BR1 needs
+!        "br1 off-diagonal blocks = .true."), solved with PETSc ("pmg coarse petsc options", default
+!        "-pc_type ilu -pc_factor_levels 1")
+!        V-cycle: z = S v (pre), r = v - A z, z += P Ac⁻¹ R r, then post-smoothing z += S (v - A z),
+!        with S the fine Block-Jacobi and A the matrix-free fine Jacobian
+!     -----------------------------------------------------------------------------------------------
+      subroutine PMG_ConstructCoarse(this, controlVariables, nEqn)
+         use InterpolationMatrices, only: Tset
+         use NodalStorageClass    , only: NodalStorage
+         implicit none
+         class(MatFreeGMRES_t)  , intent(inout) :: this
+         type(FTValueDictionary), intent(in)    :: controlVariables
+         integer                , intent(in)    :: nEqn
+         !------------------------------------------
+         integer :: Nc, k, nelem, d, zID, Nf(3), Ncel(3), nmaxG
+         integer, allocatable :: Ncx(:), Ncy(:), Ncz(:)
+         logical :: success
+         !------------------------------------------
+         associate( mesh => this % p_sem % mesh )
+         Nc = 1
+         if ( controlVariables % containsKey("pmg coarse order") ) Nc = controlVariables % integerValueForKey("pmg coarse order")
+         nelem = mesh % no_of_elements
+         nmaxG = maxval(mesh % elements(:) % globID)
+         allocate( Ncx(nmaxG), Ncy(nmaxG), Ncz(nmaxG) )
+         Ncx = Nc ; Ncy = Nc ; Ncz = Nc
+         allocate( this % pmgFoff(nelem+1), this % pmgCoff(nelem+1) )
+         this % pmgFoff(1) = 0 ; this % pmgCoff(1) = 0
+         do k = 1, nelem
+            Nf = mesh % elements(k) % Nxyz
+            Ncel = min(Nf, Nc)
+            Ncx(mesh % elements(k) % globID) = Ncel(1)
+            Ncy(mesh % elements(k) % globID) = Ncel(2)
+            Ncz(mesh % elements(k) % globID) = Ncel(3)
+            do d = 1, 3
+               call NodalStorage(Ncel(d)) % construct(this % p_sem % nodes, Ncel(d))
+               if ( .not. Tset(Nf(d), Ncel(d)) % Constructed ) call Tset(Nf(d), Ncel(d)) % construct(Nf(d), Ncel(d))
+               if ( .not. Tset(Ncel(d), Nf(d)) % Constructed ) call Tset(Ncel(d), Nf(d)) % construct(Ncel(d), Nf(d))
+            end do
+            this % pmgFoff(k+1) = this % pmgFoff(k) + NCONS*product(Nf+1)
+            this % pmgCoff(k+1) = this % pmgCoff(k) + NCONS*product(Ncel+1)
+         end do
+         this % pmgDimC = this % pmgCoff(nelem+1)
+
+         allocate( this % pmgSem )
+         call this % pmgSem % construct(controlVariables = controlVariables, Nx_ = Ncx, Ny_ = Ncy, Nz_ = Ncz, &
+                                        success = success, ChildSem = .TRUE.)
+         if ( .not. success ) error stop 'p-multigrid: problem creating the coarse sem'
+         do zID = 1, size(mesh % zones)
+            this % pmgSem % mesh % zones(zID) % useWallFunction = mesh % zones(zID) % useWallFunction
+         end do
+         end associate
+
+         call this % pmgJac % construct(this % pmgSem % mesh, nEqn, controlVariables)
+         call this % pmgA % construct(num_of_Rows = this % pmgDimC)
+         call this % pmgJac % Configure(this % pmgSem % mesh, nEqn, this % pmgA)
+         call PETScPC_Init(this % pmgPC, controlVariables, "pmg coarse petsc options", &
+                           "-pc_type ilu -pc_factor_levels 1", "pmgc_")
+         write(STD_OUT,'(A,I0,A,I0)') '   p-multigrid: coarse order ', Nc, ', coarse dofs ', this % pmgDimC
+
+      end subroutine PMG_ConstructCoarse
+
+      subroutine PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
+         use InterpolationMatrices, only: Interp3DArrays
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         integer              , intent(in)    :: nEqn
+         real(kind=RP)        , intent(in)    :: time
+         procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+         integer :: k
+!
+!        Coarse state = projection of the fine state
+!
+         do k = 1, this % p_sem % mesh % no_of_elements
+            associate( ef => this % p_sem % mesh % elements(k), ec => this % pmgSem % mesh % elements(k) )
+            call Interp3DArrays(NCONS, ef % Nxyz, ef % storage % Q, ec % Nxyz, ec % storage % Q)
+            end associate
+         end do
+         call this % pmgJac % Compute(this % pmgSem, nEqn, time, this % pmgA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
+
+      end subroutine PMG_ComputeCoarseJacobian
+
+      subroutine PMG_Apply(this, v, z, ComputeTimeDerivative)
+         use InterpolationMatrices, only: Interp3DArrays
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP)        , intent(in)    :: v(this % DimPrb)
+         real(kind=RP)        , intent(out)   :: z(this % DimPrb)
+         procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+         !------------------------------------------
+         real(kind=RP) :: r(this % DimPrb), e(this % DimPrb), Az(this % DimPrb)
+         real(kind=RP) :: rc(this % pmgDimC), ec(this % pmgDimC)
+         integer       :: k, it
+         !------------------------------------------
+!
+!        Pre-smoothing (z0 = 0)
+!
+         z = 0.0_RP
+         do it = 1, this % pmgPre
+            if ( it == 1 ) then
+               r = v
+            else
+               call this % MatrixAction(z, Az, ComputeTimeDerivative)
+               r = v - Az
+            end if
+            call this % PC_BlockJacobi_Ax(r, e)
+            z = z + e
+         end do
+!
+!        Coarse correction
+!
+         if ( this % pmgPre > 0 ) then
+            call this % MatrixAction(z, Az, ComputeTimeDerivative)
+            r = v - Az
+         else
+            r = v
+         end if
+         do k = 1, this % p_sem % mesh % no_of_elements
+            associate( ef => this % p_sem % mesh % elements(k), ecl => this % pmgSem % mesh % elements(k) )
+            call PMG_Interp(ef % Nxyz, r(this % pmgFoff(k)+1:this % pmgFoff(k+1)), &
+                                       ecl % Nxyz, rc(this % pmgCoff(k)+1:this % pmgCoff(k+1)))
+            end associate
+         end do
+         call PETScPC_Apply(this % pmgPC, rc, ec)
+         do k = 1, this % p_sem % mesh % no_of_elements
+            associate( ef => this % p_sem % mesh % elements(k), ecl => this % pmgSem % mesh % elements(k) )
+            call PMG_Interp(ecl % Nxyz, ec(this % pmgCoff(k)+1:this % pmgCoff(k+1)), &
+                                       ef % Nxyz, e(this % pmgFoff(k)+1:this % pmgFoff(k+1)))
+            end associate
+         end do
+         z = z + e
+!
+!        Post-smoothing
+!
+         do it = 1, this % pmgPost
+            call this % MatrixAction(z, Az, ComputeTimeDerivative)
+            r = v - Az
+            call this % PC_BlockJacobi_Ax(r, e)
+            z = z + e
+         end do
+
+      end subroutine PMG_Apply
+
+      subroutine PMG_Interp(Nin, a, Nout, b)
+         use InterpolationMatrices, only: Interp3DArrays
+         implicit none
+         integer      , intent(in)  :: Nin(3), Nout(3)
+         real(kind=RP), intent(in)  :: a(NCONS, 0:Nin(1), 0:Nin(2), 0:Nin(3))
+         real(kind=RP), intent(out) :: b(NCONS, 0:Nout(1), 0:Nout(2), 0:Nout(3))
+         call Interp3DArrays(NCONS, Nin, a, Nout, b)
+      end subroutine PMG_Interp
 !
 !     Insertion sort of a short integer array: idx such that a(idx) is ascending
 !

@@ -50,7 +50,7 @@ module AnalyticalJacobian
    type RightMetricsT_t
       real(kind=RP), allocatable :: T(:,:,:,:)   ! T(d,c,i,j) = [G_R G_L^-1](d,c) at face node (i,j)
    end type RightMetricsT_t
-   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:)
+   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:,:)   ! (face, slot): two slots, e.g. fine and p-multigrid coarse meshes
    
    private
    public AnJacobian_t
@@ -824,19 +824,35 @@ contains
       real(kind=RP) :: S(NCONS,NCONS,NDIM)
       type(MappedGeometryFace) :: geomR
       logical       :: rebuild
+      integer       :: slot, sl
       !--------------------------------------------
 
       eID = f % elementIDs(RIGHT)
       if ( eID <= 0 ) return
 
       if ( .not. allocated(RightMetricsT) ) then
-         allocate( RightMetricsT(size(mesh % faces)) )
-      else if ( size(RightMetricsT) < size(mesh % faces) ) then
+         allocate( RightMetricsT(size(mesh % faces), 2) )
+      else if ( size(RightMetricsT,1) < size(mesh % faces) ) then
          deallocate( RightMetricsT )
-         allocate( RightMetricsT(size(mesh % faces)) )
+         allocate( RightMetricsT(size(mesh % faces), 2) )
+      end if
+!
+!     Slot holding this face order (else the first empty one, else slot 2)
+!
+      slot = 0
+      do sl = 1, 2
+         if ( allocated(RightMetricsT(f % ID, sl) % T) ) then
+            if ( all(ubound(RightMetricsT(f % ID, sl) % T) == [NDIM, NDIM, f % Nf(1), f % Nf(2)]) ) then
+               slot = sl ; exit
+            end if
+         end if
+      end do
+      if ( slot == 0 ) then
+         slot = 2
+         if ( .not. allocated(RightMetricsT(f % ID, 1) % T) ) slot = 1
       end if
 
-      associate ( TC => RightMetricsT(f % ID) )
+      associate ( TC => RightMetricsT(f % ID, slot) )
       rebuild = .not. allocated(TC % T)
       if ( .not. rebuild ) rebuild = any(ubound(TC % T) /= [NDIM, NDIM, f % Nf(1), f % Nf(2)])
 
