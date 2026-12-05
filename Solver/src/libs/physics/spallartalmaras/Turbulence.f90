@@ -38,6 +38,13 @@ module SpallartAlmarasTurbulence
       real(kind=RP)              :: rmax  = 2.0_RP
       real(kind=RP)              :: cw1
       real(kind=RP)              :: ct3   = 1.2_RP
+      real(kind=RP)              :: ct4   = 0.5_RP
+!
+!     Trip term ft2 = ct3 exp(-ct4 chi²) in the positive branch ("sa ft2", default .false. = SA-noft2):
+!        P = cb1 (1 - ft2) Stilde rho theta,   D = mu_ref (cw1 fw - cb1 ft2/kappa²) rho theta²/d²
+!     With ft2 (and "sa negative production = standard") dP/dtheta is continuous at theta = 0:
+!     cb1 (1 - ct3) Omega on both sides (without ft2 it jumps from cb1 Omega to cb1 (1 - ct3) Omega).
+      logical                    :: useFt2 = .false.
 !
 !     Production for theta < 0 ("sa negative production"):
 !        .false. ("gn", default): P = cb1 Omega rho theta gn(chi), gn = 1 - 1000 chi²/(1+chi²)
@@ -55,6 +62,7 @@ module SpallartAlmarasTurbulence
          procedure, private ::      Compute_sbar
          procedure, private ::      Compute_modifiedvorticity
          procedure, private ::      Compute_gn
+         procedure, private ::      Compute_ft2
          procedure, private ::      Compute_g
          procedure, private ::      Compute_fw
          procedure, private ::      Compute_ProductionTerm
@@ -104,6 +112,11 @@ module SpallartAlmarasTurbulence
          character(len=LINE_LENGTH) :: negProd
 
          self % cw1  = self % cb1 / POW2(self % kappa)  + (1.0_RP + self % cb2)/ self % sigma_sa
+
+         self % useFt2 = controlVariables % logicalValueForKey("sa ft2")
+         if ( controlVariables % containsKey("sa rmax") ) then
+            self % rmax = controlVariables % doublePrecisionValueForKey("sa rmax")
+         end if
 
          self % standardNegativeProduction = .false.
          if ( controlVariables % containsKey("sa negative production") ) then
@@ -267,7 +280,8 @@ module SpallartAlmarasTurbulence
          real(kind=RP) :: c, kd2, cv13, cw36, a_lim, x6
          real(kind=RP) :: gradQ(NCONS,NDIM), u(NDIM), Gu(NDIM,NDIM), vortVec(NDIM), gradTheta(NDIM)
          real(kind=RP), dimension(NV) :: e1, e6, dtheta, dS_, dchi, dfv1, dfv2, dsbar, dstilde, dOmega
-         real(kind=RP), dimension(NV) :: dr, dg, dfw, dgn, dP, dD, dK
+         real(kind=RP), dimension(NV) :: dr, dg, dfw, dgn, dP, dD, dK, dft2
+         real(kind=RP) :: ft2
          real(kind=RP) :: dGu(NDIM,NDIM), dvort(NDIM), dgradTheta(NDIM)
          integer       :: cc, j, k, gc, gd
          !-----------------------------------------------------------
@@ -380,6 +394,11 @@ module SpallartAlmarasTurbulence
                end if
 
                dP = self % cb1 * (dstilde * q6 + stilde * e6)
+               if ( self % useFt2 ) then
+                  ft2  = self % ct3 * exp(- self % ct4 * chi*chi)
+                  dft2 = - 2.0_RP * self % ct4 * chi * ft2 * dchi
+                  dP   = dP * (1.0_RP - ft2) - self % cb1 * stilde * q6 * dft2
+               end if
 !
 !              Destruction: D = c cw1 fw q6 theta / d²
 !              ---------------------------------------
@@ -403,6 +422,10 @@ module SpallartAlmarasTurbulence
                dfw  = A * cw36 / (g**6 + cw36) * dg
 
                dD = c * self % cw1 * (dfw * q6 * theta + fw * (e6 * theta + q6 * dtheta)) / POW2(dwall)
+               if ( self % useFt2 ) then
+                  dD = dD - c * self % cb1 / POW2(self % kappa) &
+                          * (dft2 * q6 * theta + ft2 * (e6 * theta + q6 * dtheta)) / POW2(dwall)
+               end if
 
             else
 !
@@ -503,6 +526,7 @@ module SpallartAlmarasTurbulence
             sbar   =  Compute_sbar(self, theta, dwall, fv2)
             stilda =  Compute_modifiedvorticity(self, vort, sbar)
             production_G = self % cb1 * stilda * rho * theta
+            if ( self % useFt2 ) production_G = production_G * (1.0_RP - Compute_ft2(self, chi))
             
          else
             if ( self % standardNegativeProduction ) then
@@ -553,6 +577,16 @@ module SpallartAlmarasTurbulence
          END IF     
       end function Compute_modifiedvorticity
 
+      function Compute_ft2(self, chi) result (ft2)
+         implicit none
+         class(Spalart_Almaras_t), intent(in) :: self
+         real(kind=RP), intent(in)            :: chi
+         real(kind=RP)                        :: ft2
+
+         ft2 = self % ct3 * exp(- self % ct4 * POW2(chi))
+
+      end function Compute_ft2
+
       function Compute_gn(self, chi) result (gn)
          implicit none
          class(Spalart_Almaras_t), intent(inout) :: self
@@ -589,6 +623,10 @@ module SpallartAlmarasTurbulence
             g  = Compute_g(self, theta, dwall, stilda)
             fw = Compute_fw(self, g)
             destruction_Y =    dimensionless % mu * self % cw1 * fw * (rho*POW2(theta))/(POW2(dwall))          
+            if ( self % useFt2 ) then
+               destruction_Y = destruction_Y - dimensionless % mu * self % cb1 * Compute_ft2(self, chi) &
+                                             / POW2(self % kappa) * (rho*POW2(theta))/(POW2(dwall))
+            end if
          else
             destruction_Y =  - dimensionless % mu * self % cw1 * (rho*POW2(theta))/(POW2(dwall)) 
          end if 

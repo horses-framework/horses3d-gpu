@@ -19,6 +19,8 @@ dir=$1; mesh=$2; bin=$3; tmax=$4; stages=$5; shift 5; extra=("$@")
 cd $dir || exit 1; mkdir -p RESULTS
 ln -sfn ${CASE_MESH:-$S/fpv/MESH} MESH; ln -sfn ${CASE_SETUP:-$S/fpv/SETUP} SETUP
 export GFORTRAN_UNBUFFERED_PRECONNECTED=y
+# private copy of the problem-file library (the solver tree may be rebuilt while runs are going)
+[ -d $S/bin2/lib ] && export LD_LIBRARY_PATH=$S/bin2/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 SERARGS=(); [ -n "$SERARGS_STR" ] && IFS=";" read -ra SERARGS <<< "$SERARGS_STR"
 t0=$(date +%s); prev=start; prevN=${START_N:-1}; k=0
 {
