@@ -557,11 +557,6 @@ end module ProblemFileFunctions
 !           fix (same mesh/order/Re/Mach as Solver/test/NavierStokes/Cylinder). The three
 !           gradient-variable choices (state/entropy/energy) are expected to be close but
 !           not bit-identical -- see the branch history for why.
-!           What this guards: each choice now goes through its own conversion in every
-!           place (local gradients, BR1 face jumps, wall BCs, viscous flux, LES), so the
-!           three are different discretizations of the viscous terms and their values
-!           differ by more than round-off. A change that made one choice silently fall
-!           back to another (e.g. a hard-coded NSGradientVariables_STATE) fails here.
 !           ------------------------------------------------------------------------------
 !
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]

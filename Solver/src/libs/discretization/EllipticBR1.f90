@@ -111,10 +111,6 @@ module EllipticBR1
 !        Compute local gradients
 !        ***********************
 !
-!        Of the equation's gradient variables (self % GradientVariables()); the
-!        solvers used to do this before ComputeGradient, always in the state.
-!        The lifting below corrects them with the jumps of the same variables.
-!
       call self % ComputeLocalGradients(nEqn, nGradEqn, mesh)
 !
 !        **************
@@ -161,13 +157,7 @@ module EllipticBR1
          integer                :: i, j, k
          integer                :: eID , fID , dimID , eqID, fIDs(6), iFace, iEl, nZones, zoneID
          integer                :: gradVars
-!
-!        Asked once here, outside the kernels, and passed down: a type-bound
-!        function cannot be called inside the device loops. The face routines
-!        convert both sides with GradientVariables_Selector(gradVars, ...), the
-!        same conversion as the local gradients, which the NS solver used to do
-!        with NSGradientVariables_STATE whatever the gradient variables were.
-!
+
          gradVars = self % GradientVariables()
 !
 !        *******************************************
@@ -323,10 +313,7 @@ module EllipticBR1
 #endif
 
             jacobian = f % geom % jacobian(i,j)
-!
-!           Jump of the gradient variables: nGradEqn of them (it was nEqn). UL and
-!           UR hold nGradEqn values, and unStar is a jump of gradient variables.
-!
+
             !$acc loop seq
             do eq =1, nGradEqn
                uStar = 0.5_RP * (UR(eq) - UL(eq)) * jacobian

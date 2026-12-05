@@ -280,8 +280,6 @@ module GenericBoundaryConditionClass
                call iNSGradientVariables(NCONS, NGRAD, Q    , u_int)
                call iNSGradientVariables(NCONS, NGRAD, Q_aux, u_star)
 #else
-!              Jump between the BC state and the interior in the gradient variables, the
-!              same conversion as the local gradients (it was NSGradientVariables_STATE)
                call GradientVariables_Selector(grad_vars, NCONS, NGRAD, Q    , u_int , 0.0_RP, 0.0_RP)
                call GradientVariables_Selector(grad_vars, NCONS, NGRAD, Q_aux, u_star, 0.0_RP, 0.0_RP)
 #endif

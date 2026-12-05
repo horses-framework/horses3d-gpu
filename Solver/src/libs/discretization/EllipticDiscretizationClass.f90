@@ -147,14 +147,7 @@ module EllipticDiscretizationClass
          real(kind=RP),        intent(in) :: time
          procedure(GetGradientValues_f)   :: GetGradients
          logical, intent(in), optional    :: HO_Elements
-!
-!        The base class has no lifting: its gradient is the local one. This used to
-!        be an empty loop (the call inside was commented out), and every solver
-!        computed the local gradients itself, of the state, before ComputeGradient
-!        (HexMesh_ComputeLocalGradientNS & co.). Now ComputeGradient of every scheme
-!        (base, BR1, BR2, IP) starts with ComputeLocalGradients, in the gradient
-!        variables of the equation, and the solvers no longer call it.
-!
+
          call self % ComputeLocalGradients(nEqn, nGradEqn, mesh)
 
       end subroutine BaseClass_ComputeGradient
@@ -184,11 +177,6 @@ module EllipticDiscretizationClass
 !           physics (grad_vars), the Cahn-Hilliard equation always uses the
 !           state (concentration and chemical potential).
 !        *******************************************************************
-!
-!        This replaces the "select case (self % eqName)" that each face
-!        routine of BR1/BR2/IP had: they now ask for gradVars once, outside
-!        their kernels, and pass it to GradientVariables_Selector, so the
-!        element and face conversions cannot disagree.
 !
          implicit none
          class(EllipticDiscretization_t), intent(in) :: self

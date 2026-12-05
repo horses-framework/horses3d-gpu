@@ -159,10 +159,6 @@ module EllipticBR2
             HOElements = .false.
          end if
 
-!
-!        gradVars: see BR1_LiftGradients. The local gradients, of the same
-!        variables, are now computed here instead of in the solvers.
-!
          gradVars = self % GradientVariables()
 !
 !        ***********************
@@ -652,12 +648,7 @@ module EllipticBR2
 !           ---------------------------------------------
 !           Gradient variables of the interior and the BC
 !           ---------------------------------------------
-!
-!           storage(2) % Q is the boundary state set by the BCs' FlowState at the
-!           start of the time derivative. The jump used to be taken on the state
-!           itself (Q(1) - Q(2), with the gradient-variable version commented out);
-!           it is now the jump of the gradient variables, as on interior faces.
-!
+!   
 #ifdef MULTIPHASE
 !           The chemical potential is taken from the interior (no jump at the boundary)
             call GradientVariables_Selector(gradVars, nEqn, nGradEqn, f % storage(1) % Q(:,i,j), UL, f % storage(1) % rho(i,j), f % storage(1) % mu(1,i,j))
