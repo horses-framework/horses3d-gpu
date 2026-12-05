@@ -46,6 +46,11 @@ module AnalyticalJacobian
    use mpi
 #endif
    implicit none
+
+   type RightMetricsT_t
+      real(kind=RP), allocatable :: T(:,:,:,:)   ! T(d,c,i,j) = [G_R G_L^-1](d,c) at face node (i,j)
+   end type RightMetricsT_t
+   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:)
    
    private
    public AnJacobian_t
@@ -804,6 +809,10 @@ contains
 !     (Gauss and Gauss-Lobatto nodes, rotated and p-nonconforming faces).
 !  -----------------------------------------------------------------------------------------------
    subroutine RightSideGradJacobianToOwnMetrics(mesh, f)
+!
+!     The transformation T = G_R G_L^-1 depends only on the geometry: it is computed once per face
+!     and cached (rebuilding the face geometry at every Jacobian evaluation leaked memory).
+!
       use MappedGeometryClass, only: MappedGeometryFace
       use NodalStorageClass  , only: NodalStorage
       implicit none
@@ -811,61 +820,92 @@ contains
       type(Face)   , intent(inout) :: f
       !--------------------------------------------
       integer       :: fi, fj, c, d, eID
-      real(kind=RP) :: Gf(NDIM,NDIM), Ge(NDIM,NDIM), GfInv(NDIM,NDIM), T(NDIM,NDIM), det
+      real(kind=RP) :: Gf(NDIM,NDIM), Ge(NDIM,NDIM), GfInv(NDIM,NDIM), det
       real(kind=RP) :: S(NCONS,NCONS,NDIM)
       type(MappedGeometryFace) :: geomR
+      logical       :: rebuild
       !--------------------------------------------
 
       eID = f % elementIDs(RIGHT)
       if ( eID <= 0 ) return
+
+      if ( .not. allocated(RightMetricsT) ) then
+         allocate( RightMetricsT(size(mesh % faces)) )
+      else if ( size(RightMetricsT) < size(mesh % faces) ) then
+         deallocate( RightMetricsT )
+         allocate( RightMetricsT(size(mesh % faces)) )
+      end if
+
+      associate ( TC => RightMetricsT(f % ID) )
+      rebuild = .not. allocated(TC % T)
+      if ( .not. rebuild ) rebuild = any(ubound(TC % T) /= [NDIM, NDIM, f % Nf(1), f % Nf(2)])
+
+      if ( rebuild ) then
+         if ( allocated(TC % T) ) deallocate( TC % T )
+         allocate( TC % T(NDIM, NDIM, 0:f % Nf(1), 0:f % Nf(2)) )
+         TC % T = 0.0_RP
 !
-!     Contravariant vectors of the right element on the face (face indexing), computed as
-!     the face geometry is computed from the left element (and on MPI faces from the local one)
-!     ------------------------------------------------------------------------------------------
-      associate ( e => mesh % elements(eID) )
-      call geomR % construct(f % Nf, f % NfRight, f % NelRight, e % Nxyz, &
-                             NodalStorage(f % Nf), NodalStorage(e % Nxyz), &
-                             e % geom, e % hexMap, f % elementSide(RIGHT), &
-                             f % projectionType(RIGHT), RIGHT, f % rotation)
-      end associate
+!        Contravariant vectors of the right element on the face (face indexing), computed as
+!        the face geometry is computed from the left element (and on MPI faces from the local one)
+!        ------------------------------------------------------------------------------------------
+         associate ( e => mesh % elements(eID) )
+         call geomR % construct(f % Nf, f % NfRight, f % NelRight, e % Nxyz, &
+                                NodalStorage(f % Nf), NodalStorage(e % Nxyz), &
+                                e % geom, e % hexMap, f % elementSide(RIGHT), &
+                                f % projectionType(RIGHT), RIGHT, f % rotation)
+         end associate
+
+         do fj = 0, f % Nf(2) ; do fi = 0, f % Nf(1)
+            Gf(1,:) = f % geom % GradXi  (:,fi,fj)
+            Gf(2,:) = f % geom % GradEta (:,fi,fj)
+            Gf(3,:) = f % geom % GradZeta(:,fi,fj)
+            Ge(1,:) = geomR % GradXi  (:,fi,fj)
+            Ge(2,:) = geomR % GradEta (:,fi,fj)
+            Ge(3,:) = geomR % GradZeta(:,fi,fj)
+!
+!           S_c = Σ_n Gf(c,n) a_n  ->  a = Gf⁻¹ S  ->  S'_d = Σ_n Ge(d,n) a_n = [Ge Gf⁻¹]_dc S_c
+!           ---------------------------------------------------------------------------------
+            det = Gf(1,1)*(Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) - Gf(1,2)*(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) &
+                + Gf(1,3)*(Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1))
+            if ( abs(det) <= tiny(1.0_RP) ) then
+               do d = 1, NDIM ; TC % T(d,d,fi,fj) = 1.0_RP ; end do
+               cycle
+            end if
+            GfInv(1,1) =  (Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) / det
+            GfInv(1,2) = -(Gf(1,2)*Gf(3,3) - Gf(1,3)*Gf(3,2)) / det
+            GfInv(1,3) =  (Gf(1,2)*Gf(2,3) - Gf(1,3)*Gf(2,2)) / det
+            GfInv(2,1) = -(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) / det
+            GfInv(2,2) =  (Gf(1,1)*Gf(3,3) - Gf(1,3)*Gf(3,1)) / det
+            GfInv(2,3) = -(Gf(1,1)*Gf(2,3) - Gf(1,3)*Gf(2,1)) / det
+            GfInv(3,1) =  (Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1)) / det
+            GfInv(3,2) = -(Gf(1,1)*Gf(3,2) - Gf(1,2)*Gf(3,1)) / det
+            GfInv(3,3) =  (Gf(1,1)*Gf(2,2) - Gf(1,2)*Gf(2,1)) / det
+            TC % T(:,:,fi,fj) = matmul(Ge, GfInv)
+         end do               ; end do
+
+         call geomR % destruct
+         if ( allocated(geomR % x       ) ) deallocate(geomR % x       )
+         if ( allocated(geomR % jacobian) ) deallocate(geomR % jacobian)
+         if ( allocated(geomR % GradXi  ) ) deallocate(geomR % GradXi  )
+         if ( allocated(geomR % GradEta ) ) deallocate(geomR % GradEta )
+         if ( allocated(geomR % GradZeta) ) deallocate(geomR % GradZeta)
+         if ( allocated(geomR % normal  ) ) deallocate(geomR % normal  )
+         if ( allocated(geomR % t1      ) ) deallocate(geomR % t1      )
+         if ( allocated(geomR % t2      ) ) deallocate(geomR % t2      )
+         if ( allocated(geomR % dWall   ) ) deallocate(geomR % dWall   )
+      end if
 
       do fj = 0, f % Nf(2) ; do fi = 0, f % Nf(1)
-!
-!        Rows c = ξ,η,ζ: face (left element) and right element contravariant vectors
-!        ----------------------------------------------------------------------------
-         Gf(1,:) = f % geom % GradXi  (:,fi,fj)
-         Gf(2,:) = f % geom % GradEta (:,fi,fj)
-         Gf(3,:) = f % geom % GradZeta(:,fi,fj)
-         Ge(1,:) = geomR % GradXi  (:,fi,fj)
-         Ge(2,:) = geomR % GradEta (:,fi,fj)
-         Ge(3,:) = geomR % GradZeta(:,fi,fj)
-!
-!        S_c = Σ_n Gf(c,n) a_n  ->  a = Gf⁻¹ S  ->  S'_d = Σ_n Ge(d,n) a_n = [Ge Gf⁻¹]_dc S_c
-!        ---------------------------------------------------------------------------------
-         det = Gf(1,1)*(Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) - Gf(1,2)*(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) &
-             + Gf(1,3)*(Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1))
-         if ( abs(det) <= tiny(1.0_RP) ) cycle
-         GfInv(1,1) =  (Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) / det
-         GfInv(1,2) = -(Gf(1,2)*Gf(3,3) - Gf(1,3)*Gf(3,2)) / det
-         GfInv(1,3) =  (Gf(1,2)*Gf(2,3) - Gf(1,3)*Gf(2,2)) / det
-         GfInv(2,1) = -(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) / det
-         GfInv(2,2) =  (Gf(1,1)*Gf(3,3) - Gf(1,3)*Gf(3,1)) / det
-         GfInv(2,3) = -(Gf(1,1)*Gf(2,3) - Gf(1,3)*Gf(2,1)) / det
-         GfInv(3,1) =  (Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1)) / det
-         GfInv(3,2) = -(Gf(1,1)*Gf(3,2) - Gf(1,2)*Gf(3,1)) / det
-         GfInv(3,3) =  (Gf(1,1)*Gf(2,2) - Gf(1,2)*Gf(2,1)) / det
-         T = matmul(Ge, GfInv)
-
          S = f % storage(RIGHT) % dFv_dGradQF(:,:,:,fi,fj)
          do d = 1, NDIM
             f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = 0.0_RP
             do c = 1, NDIM
-               f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) + T(d,c) * S(:,:,c)
+               f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) &
+                                                             + TC % T(d,c,fi,fj) * S(:,:,c)
             end do
          end do
       end do               ; end do
-
-      call geomR % destruct
+      end associate
 
    end subroutine RightSideGradJacobianToOwnMetrics
 !
