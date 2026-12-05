@@ -78,30 +78,16 @@ module SpectralVanishingViscosity
 
    type(SVV_t), protected :: SVV
 !
-!  Device copy of SVV (procedure pointers and per-order filters cannot be used
-!  in OpenACC compute regions), filled by InitializeSVV. The kernel is
-!  SC_ComputeElementSVVFlux, in ShockCapturing.f90.
-!     SVVdev_kind, SVVdev_lowPass : Compute_Hflux/Compute_SVV and filterType
-!     SVVdev_filter(:,:,N)        : filters(N) % Q
-!     SVVdev_mu                   : per-element scratch
-!     SVVdev_diss                 : dissipation of each element, for the monitors
-!
-!  Why each one exists:
-!   * SVVdev_kind replaces the Compute_Hflux / Compute_SVV procedure pointers:
-!     SVV_Hflux_0D and SVV_Flux_0D select the same routine with a select case.
-!   * SVVdev_filter replaces self % filters(N) % Q, an array of derived types
-!     with allocatable components (one per order), by one dense array: filter
-!     of order N in SVVdev_filter(0:N, 0:N, N). It is (Nmax+1)^3 reals, 74 KB.
-!   * The filter passes need two element-sized buffers. They use the element's
-!     own storage % AviscContravariantFlux and storage % contravariantFlux
-!     (see SC_ComputeElementSVVFlux); there is no module scratch for them.
-!   * SVVdev_mu keeps sqrt(mu) and sqrt(alpha) of each node between the first
-!     and the last pass of the kernel.
-!   * SVVdev_diss: see SC_UpdateHostArtificialDiss.
-!
-!  "declare create" on allocatable module arrays: every allocate/deallocate on
-!  the host also allocates/frees the device copy, so the allocations below need
-!  no data directives of their own.
+!  Device copy of SVV for SC_ComputeElementSVVFlux (ShockCapturing.f90), filled by
+!  InitializeSVV: procedure pointers and arrays of derived types cannot be used in
+!  OpenACC compute regions.
+!     SVVdev_kind           : replaces the Compute_Hflux / Compute_SVV pointers
+!     SVVdev_lowPass        : filterType == LPASS_FILTER
+!     SVVdev_filter(:,:,N)  : filters(N) % Q, as one dense array ((Nmax+1)^3 reals)
+!     SVVdev_mu             : sqrt(mu), sqrt(alpha) of each node, kept between kernel passes
+!     SVVdev_diss           : dissipation of each element, for the monitors
+!  "declare create" on the allocatables: every host allocate/deallocate also does the
+!  device copy, so the allocations need no data directives.
 !
    integer, parameter :: SVV_PHYS_ENERGY  = 1   !< Physical dissipation, energy gradient variables
    integer, parameter :: SVV_PHYS_ENTROPY = 2   !< Physical dissipation, entropy gradient variables
@@ -279,11 +265,8 @@ module SpectralVanishingViscosity
 !
 !        Device copy
 !        -----------
-!        The same choice as the pointers above. The selects above have already
-!        stopped for the unsupported pairs (state gradient variables; Guermond-
-!        Popov without entropy variables), so "not entropy" below means energy.
-!        The filters were copied by UpdateFilters, called earlier.
-!
+!        The same choice as the pointers above, which have already stopped for the
+!        unsupported pairs: "not entropy" below means energy.
          select case (self % diss_type)
          case (GUERMOND_DISS)
             SVVdev_kind = SVV_GP_ENTROPY
@@ -298,12 +281,8 @@ module SpectralVanishingViscosity
          SVVdev_lowPass = (self % filterType == LPASS_FILTER)
          !$acc update device(SVVdev_kind, SVVdev_lowPass)
 !
-!        Sized for the orders at start-up; SVV_FitDeviceData follows a change
-!        of order during the run
-!
-!        (The deallocations make a second call harmless, e.g. when both
-!        shock-capturing methods are SVV and each initializes the module.)
-!
+!        Sized for the start-up orders (SVV_FitDeviceData follows later changes). The
+!        deallocations make a second call harmless (both shock-capturing methods SVV).
          safedeallocate(SVVdev_mu)
          safedeallocate(SVVdev_diss)
          allocate(SVVdev_mu(1:2, 0:maxval(mesh % Nx), 0:maxval(mesh % Ny), 0:maxval(mesh % Nz), &
@@ -370,10 +349,7 @@ module SpectralVanishingViscosity
 !
 !        Device copy of every constructed filter
 !        ---------------------------------------
-!        All constructed orders, not only this mesh's: the sensor's coarse mesh
-!        calls this a second time (Construct_TEsensor), and the filters of the
-!        fine mesh must stay on the device.
-!
+!        Not only this mesh's: the truncation-error sensor's coarse mesh calls this again.
          do N = 0, Nmax
             if ( self % filters(N) % constructed ) SVVdev_filter(0:N, 0:N, N) = self % filters(N) % Q
          end do
@@ -385,11 +361,11 @@ module SpectralVanishingViscosity
 !
       subroutine SVV_FitDeviceData(self, mesh)
 !
-!        Fit the device data to the orders of mesh, which p-adaptation changes,
-!        and which are lower on the truncation-error sensor's coarse mesh and
-!        on the multigrid levels: filters of new orders, and per-element scratch
-!        for the largest orders and number of elements seen so far. Cheap enough
-!        for every call: three maxval and a loop over the orders.
+!        Device data for the orders of mesh: filters of new orders, and per-element
+!        scratch for the largest orders and element count so far. Called before each
+!        use (SC_FitToMesh); cheap when nothing changed. Without it, an order with no
+!        filter reads a zero matrix (SVV on all modes or none, silently), and a larger
+!        order or element count indexes SVVdev_mu out of bounds.
 !
          use HexMeshClass, only: HexMesh
          implicit none
@@ -403,23 +379,12 @@ module SpectralVanishingViscosity
          integer :: N, nEl, Nmx(NDIM)
          logical :: newFilter
 
-!        Who calls it: SC_FitToMesh, before each artificial-viscosity computation
-!        and before the isolated time derivative. Without it, an element whose
-!        order has no filter would read a zero filter matrix (the default of
-!        SVVdev_filter), and an order or element count above the start-up size
-!        would index SVVdev_mu out of bounds. The host path needs the filters too:
-!        SVV_ComputeInnerFluxes reads self % filters(N) % Q unconditionally.
-!
          nEl = size(mesh % elements)
          Nmx = [maxval(mesh % Nx), maxval(mesh % Ny), maxval(mesh % Nz)]
 !
-!        Filters of every order that has nodal storage (the elements' orders have it)
-!        ----------------------------------------------------------------------------
-!        Every order up to the largest one is checked, rather than the orders of
-!        each element, to keep this a short loop. ConstructFilter needs the
-!        nodal storage of its order, hence the Constructed test. The wait: the
-!        filters may still be read by kernels queued on queue 1.
-!
+!        Filters of every order with nodal storage (ConstructFilter needs it)
+!        --------------------------------------------------------------------
+!        The wait: kernels queued on queue 1 may still read the filters.
          newFilter = .false.
          do N = 0, min(maxval(Nmx), Nmax, ubound(NodalStorage, 1))
             if ( NodalStorage(N) % Constructed .and. .not. self % filters(N) % constructed ) then
@@ -437,13 +402,10 @@ module SpectralVanishingViscosity
          if (       Nmx(1) <= ubound(SVVdev_mu, 2) .and. Nmx(2) <= ubound(SVVdev_mu, 3) &
               .and. Nmx(3) <= ubound(SVVdev_mu, 4) .and. nEl    <= ubound(SVVdev_mu, 5) ) return
 !
-!        Larger scratch: its values need not be kept, each element call fills them
-!        -------------------------------------------------------------------------
-!        It only grows (max with the current bounds), so that alternating
-!        between a fine and a coarse mesh (multigrid, truncation-error sensor)
-!        does not reallocate at every call. SVVdev_diss keeps its values unless
-!        it has to grow, since the monitors read it.
-!
+!        Larger scratch, whose values need not be kept
+!        ---------------------------------------------
+!        It only grows, so that alternating fine and coarse meshes does not reallocate
+!        at every call. SVVdev_diss keeps its values (the monitors read it) unless it grows.
          Nmx = max(Nmx, [ubound(SVVdev_mu, 2), ubound(SVVdev_mu, 3), ubound(SVVdev_mu, 4)])
          nEl = max(nEl, ubound(SVVdev_mu, 5))
          !$acc wait(1)
@@ -786,11 +748,8 @@ module SpectralVanishingViscosity
          sqrt_alpha_rho = sqrt_alpha*sqrt(Q(IRHO))
          sqrt_mu_p      = sqrt_mu*sqrt(p_div_rho*Q(IRHO))
 !
-!        Q . grad(W) = grad(rho) for entropy variables W. Was invRho*sum(Q*Ux): the
-!        product Q*Ux is an array temporary, which device code avoids. Written for
-!        the 5 Navier-Stokes variables (SVV is Navier-Stokes only), summed in the
-!        same order.
-!
+!        Q . grad(W) = grad(rho) for entropy variables W, written out for the 5 NS
+!        variables (no array temporary in device code)
          Hx(IRHO)  = invRho*(Q(1)*Ux(1) + Q(2)*Ux(2) + Q(3)*Ux(3) + Q(4)*Ux(4) + Q(5)*Ux(5))
          Hx(IRHOU) = Ux(IRHOU) + u*Ux(IRHOE)
          Hx(IRHOV) = Ux(IRHOV) + v*Ux(IRHOE) + Uy(IRHOU) + u*Uy(IRHOE)
@@ -1091,16 +1050,8 @@ module SpectralVanishingViscosity
 !//////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !        Device versions of the Compute_Hflux and Compute_SVV pointers
-!
-!        InitializeSVV points self % Compute_Hflux / Compute_SVV at one of the
-!        three pairs above, and sets SVVdev_kind to the same pair. A procedure
-!        pointer cannot be called on the device, so these two routines select
-!        the routine with a select case on SVVdev_kind instead. The six routines
-!        above are marked "acc routine seq" for this, and their array
-!        constructors (Hx = Hx*[a, b, ...]) were written out component by
-!        component, since a constructor makes an array temporary.
-!        On CPU builds the normal time derivative calls these two as well; only
-!        the isolated time derivative (host path) still uses the pointers.
+!        Same choice as the pointers, from SVVdev_kind: a procedure pointer cannot be
+!        called on the device. The isolated time derivative still uses the pointers.
 !
       subroutine SVV_Hflux_0D(Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
          !$acc routine seq

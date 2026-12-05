@@ -83,10 +83,8 @@ module StorageClass
       real(kind=RP),           allocatable :: S_NSP(:,:,:,:)       ! NSE Particles source term
       real(kind=RP),           allocatable :: Q_grad(:,:,:,:)      ! Gradient variables U(Q) to calculate the gradient (not used for GRADVARS_STATE)
 #ifdef NAVIERSTOKES
-!     Shock-capturing artificial viscous flux of the element, in contravariant form
-!     (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM), written by SC_ComputeElementAviscFlux and read by
-!     the volume integrals and SC_ProlongAviscFluxToFaces. Allocated by
-!     HexMesh_AllocateStorage in shock-capturing runs only (not by Construct below).
+!     (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM), contravariant. Allocated by HexMesh_AllocateStorage
+!     in shock-capturing runs only, not by Construct.
       real(kind=RP), dimension(:,:,:,:,:), allocatable :: AviscContravariantFlux ! Shock-capturing artificial viscous flux
 #endif
 #ifndef ACOUSTIC
@@ -833,9 +831,6 @@ module StorageClass
             ALLOCATE( self % U_xNS (NGRAD,0:Nx,0:Ny,0:Nz) )
             ALLOCATE( self % U_yNS (NGRAD,0:Nx,0:Ny,0:Nz) )
             ALLOCATE( self % U_zNS (NGRAD,0:Nx,0:Ny,0:Nz) )
-!           Scratch of HexMesh_ComputeLocalGradient_GradVars (the gradient variables
-!           of each node, before differentiation); one array for every flow solver,
-!           replacing the multiphase Q_grad_mu. Unused with state gradient variables.
             ALLOCATE( self % Q_grad(NGRAD,0:Nx,0:Ny,0:Nz) )
          end if
 

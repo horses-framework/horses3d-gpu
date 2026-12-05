@@ -525,9 +525,8 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=29)                  :: testName = "Forward Facing Step (SVV)"
             type(FTAssertionsManager), pointer :: sharedManager
-!           Reference SVV dissipation: legacy HORSES3D (horses-framework/horses3d at 18486ec)
-!           gives 3.2662914953011928e-5 (gfortran 13, serial), 2e-16 from this value. Legacy's own
-!           test still has 7.56510e-8, which its absolute 1e-3 check cannot tell apart.
+!           Reference SVV dissipation: legacy HORSES3D (18486ec, gfortran 13, serial) agrees to 2e-16;
+!           its own test still has an older value.
             real(kind=RP), parameter           :: SVVdiss = 3.2662914953011934e-5_RP
             real(kind=RP), parameter           :: res(5) = [ 3593.8000_RP, &
                                                              870.3135_RP, &
@@ -563,10 +562,8 @@ end module ProblemFileFunctions
                                tol           = 1.0e-3_RP, &
                                msg           = "Energy residual")
 
-!           As a ratio: FTAssertEqual compares absolutely below the tolerance
-!           (|actual - expected| <= tol when expected <= tol). The old check, expected = SVVdiss ~ 1e-8
-!           with tol = 1e-3, passed for any value below 1e-3, zero included, so it could not tell that
-!           the artificial viscosity was off. The ratio makes it a relative check at 1e-7.
+!           As a ratio: FTAssertEqual compares absolutely when expected <= tol, so a zero
+!           dissipation (AV off) would pass. The ratio makes it a relative check at 1e-7.
             call FTAssertEqual(expectedValue = 1.0_RP, &
                                actualValue   = monitors % volumeMonitors(1) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &

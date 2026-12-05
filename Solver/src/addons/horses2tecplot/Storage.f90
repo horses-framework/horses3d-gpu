@@ -331,13 +331,7 @@ module Storage
 !
 !        gamma and R for Pressure(Q) in the gradient-variable conversions
 !        ----------------------------------------------------------------
-!        horses2plt never constructs the NS physics, so thermodynamics was never
-!        set (its fields have no default value) and Pressure(Q) did not use the
-!        run's gamma: converting entropy-variable gradients, which divide by p,
-!        gave NaN. The NS solver saves gamma and R in the reference values of
-!        every solution file. Files that hold no gamma (saved as 0) skip this
-!        and keep the old behaviour.
-!
+!        (horses2plt does not construct the NS physics; files without gamma skip this)
          if (self % refs(GAMMA_REF) > 1.0_RP) call SetThermodynamicsFromRefs(self % refs)
 !
 !        Read coordinates
@@ -669,13 +663,8 @@ module Storage
 !        solution file: "state", "entropy" or "energy".
 !        **********************************************************
 !
-!        The single place where horses2plt reads a gradient-variables
-!        name, from the .h2t control file or from --gradient-variables.
-!        It sets both settings that depend on it, so that they cannot
-!        disagree: gradVarsOfSolution (what the saved gradients are; it
-!        selects the getVelocityGradients routine) and the physics
-!        grad_vars (read by the physics routines that select on it).
-!        An unknown name stops with one error message.
+!        Sets both gradVarsOfSolution and the physics grad_vars, so that they cannot
+!        disagree.
 !
          use Utilities, only: toLower
          implicit none
@@ -713,10 +702,7 @@ module Storage
 !        Thermodynamics from the reference values of a solution file,
 !        as in PhysicsStorage_NS (ThermodynamicsAir)
 !        *************************************************************
-!        Every derived field is computed from gamma and R with the same
-!        formulas as ThermodynamicsAir, in the same order of the
-!        Thermodynamics_t components (name, R, gamma, sqrtGamma,
-!        gammaMinus1, ..., cp, cv, bulk viscosity ratio).
+!        Positional components: name, R, gamma, sqrtGamma, gammaMinus1, ..., cp, cv, bulk viscosity ratio
          use FluidData, only: Thermodynamics_t, SetThermodynamics
          implicit none
          real(kind=RP), intent(in) :: refs(NO_OF_SAVED_REFS)

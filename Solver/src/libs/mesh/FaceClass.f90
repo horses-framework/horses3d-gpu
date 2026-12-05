@@ -381,14 +381,9 @@
       integer,       intent(in)                :: Nelx, Nely
       integer,       intent(in)                :: side
 !
-!     The input is the face's Q_aux, filled by the element (HexElement_Prolong*ToFaces).
-!     Q_aux is allocated with this side's storage orders, storage(side) % Nel, which on
-!     meshes made 2D for MPI keep order 1 in the direction where the element now has
-!     order 0 (CorrectOrderFor2DMesh runs after the faces are linked). The dummy must
-!     therefore have Q_aux's own extents: dimensioned with the element orders (Nelx,
-!     Nely), sequence association would read Q_aux with the wrong stride whenever the
-!     collapsed direction is the first face index. Nelx and Nely only clamp the indices.
-!
+!     Qe (the face's Q_aux) has the extents of this side's storage orders, Nel, which on
+!     meshes made 2D for MPI keep order 1 where the element has order 0. Declaring it with
+!     Nelx, Nely would read it with the wrong stride.
       real(kind=RP), intent(in)                :: Qe(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
 !
 !     ---------------
@@ -397,10 +392,8 @@
 !
       integer       :: i, j, k, l, m, ii, jj, eq
 !
-!     Meshes made 2D for MPI keep order 1 on the faces where the elements have order 0
-!     (CorrectOrderFor2DMesh runs after the faces are linked, as in legacy): there the
-!     element value is repeated across the face, which is what legacy's projection gives.
-!
+!     Meshes made 2D for MPI: the clamped indices repeat the element value across the
+!     face, which is what the projection gives
       select case (side)
       case(1)
             !$acc loop vector collapse(2)
@@ -447,11 +440,8 @@
       select case (side)
       case(1)
 !
-!           Both sides loop over the face's orders and clamp the element index, as
-!           Face_AdaptSolToFace does: on the faces of meshes made 2D for MPI the face has
-!           one more node in the extruded direction, which gets the element value.
-!           (Side 1 used to loop over the element's orders and left that node unwritten.)
-!
+!           Both sides loop over the face's orders and clamp the element index, as in
+!           Face_AdaptSolToFace (meshes made 2D for MPI)
             !$acc loop vector collapse(3)
             do j = 0, self % NfLeft(2) ; do i = 0, self % NfLeft(1) ; do eq = 1, nEqn
                select case (dir)
@@ -565,15 +555,10 @@
    end subroutine Face_AdaptAviscFluxToFace
 
    ! Device version of Face_AdaptAviscFluxToFace, simplified as Face_AdaptSolToFace is:
-   ! it takes into account rotation (and the sign change of the right side) but not
-   ! projections. I.e., non-conforming (mortar) faces are not supported
-   !
-   ! AVn_e is the element's AV flux along its own outward normal, at the element's
-   ! face nodes (HexElement_ProlongAviscToFaces). The outward normal of the side-2
-   ! element points against the face normal, so side 2 is stored with a minus sign:
-   ! both sides then hold the flux along the face normal, and the face flux can use
-   ! their average directly (computeElementInterfaceFlux). The host version does the
-   ! same. min(i,Nelx), min(j,Nely): see Face_AdaptSolToFace (meshes made 2D).
+   ! rotation, but no projection (non-conforming faces are not supported).
+   ! AVn_e is the element's AV flux along its outward normal. That normal points against
+   ! the face normal on side 2, hence the minus sign there: both sides then hold the flux
+   ! along the face normal, and computeElementInterfaceFlux averages them directly.
    subroutine Face_AdaptAviscToFace(self, nEqn, Nelx, Nely, AVn_e, side)
       !$acc routine vector
       use MappedGeometryClass

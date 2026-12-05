@@ -525,17 +525,13 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             character(len=*), parameter        :: testName = "Cylinder (shock capturing with GMM)"
             type(FTAssertionsManager), pointer :: sharedManager
-!           Continuity, x-momentum and energy to 1e-5: shock capturing changes them by 6e-5. The y- and
-!           z-momentum residuals depend on which elements the GMM sensor flags, which differs between
-!           compilers (e.g. gfortran and nvfortran), so they keep a loose tolerance.
-!           FTAssertEqual compares relatively when the expected value is above the tolerance (all of
-!           these), so 1e-5 here is a relative tolerance: a run with the artificial viscosity off fails.
-!           The old 1e-3 passed with it off, which is how the AV could go missing unnoticed.
-!           Legacy HORSES3D (horses-framework/horses3d at 18486ec, gfortran 13, serial) gives the
-!           same continuity, x-momentum and energy residuals to about 6e-12 (relative) and the
-!           z-momentum residual to 3e-10; the y-momentum residual, which is close to zero, differs
-!           (1.5e-4 against 1.9e-4). The two codes also seed the GMM differently. The z-momentum
-!           reference is an nvfortran value; gfortran gives 165.95669 in both codes.
+!           Continuity, x-momentum and energy to 1e-5 (relative, since the expected values are above
+!           the tolerance): shock capturing changes them by 6e-5, so a run without the AV fails.
+!           The y- and z-momentum residuals depend on which elements the GMM sensor flags, which
+!           differs between compilers, so they keep 1e-3. The z-momentum reference is an nvfortran
+!           value (gfortran: 165.95669).
+!           Legacy HORSES3D (18486ec, gfortran 13) agrees to 3e-10 or better, except the near-zero
+!           y-momentum (1.5e-4 against 1.9e-4).
             real(kind=RP), parameter           :: res(5) = [ 136.88061149_RP, &
                                                              44.483226631_RP, &
                                                              0.0_RP, &

@@ -333,11 +333,6 @@ module getTask
          oldStats = controlVariables % logicalValueForKey("legacy stats")
          Lreference = controlVariables % getValueOrDefault("reference length (m)", 1.0_RP)
          hasExtraGradients = controlVariables % logicalValueForKey("has gradients")
-!
-!        Gradient variables: see SetGradientVariablesOfSolution (Storage), which
-!        sets both the physics grad_vars and the variables of the saved gradients
-!        from one name, below, once the flow equations are known.
-!
          if (controlVariables % containsKey("flow equations")) then
             flowEq = controlVariables%stringValueForKey("flow equations", LINE_LENGTH)
             call toLower(flowEq)
@@ -345,10 +340,8 @@ module getTask
              flowEq = "ns"
          end if
 !
-!        Gradient variables of the saved gradients. Without the key, the iNS and
-!        multiphase solvers' default is "energy" (they store the velocity
-!        gradients directly), and "state" otherwise.
-!        ------------------------------------------------------------------------
+!        Gradient variables of the saved gradients: by default "energy" for iNS and
+!        multiphase (they store the velocity gradients), "state" otherwise
          if (controlVariables % containsKey("gradient variables")) then
             call SetGradientVariablesOfSolution(controlVariables % stringValueForKey("gradient variables", LINE_LENGTH))
          else
@@ -670,10 +663,8 @@ module getTask
             end if
          end do
 !
-!        Without --gradient-variables: the command line does not know which solver
-!        wrote the file (the .h2t "flow equations" key has no flag), so it assumes the
-!        state, the NS default, and says so
-!        ---------------------------------------------------------------------------
+!        Without --gradient-variables the solver is unknown (no flag for "flow
+!        equations"): assume the NS default, state, and say so
          if (.not. hasGradVarsFlag) then
             call SetGradientVariablesOfSolution("state")
             write(STD_OUT,'(A)') "Gradient variables of the saved gradients: state (default). If the solution has " // &

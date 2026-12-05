@@ -544,10 +544,8 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             CHARACTER(LEN=29)                  :: testName = "Taylor-Green vortex (SVV-LES)"
             TYPE(FTAssertionsManager), POINTER :: sharedManager
-!           Reference values: legacy HORSES3D (horses-framework/horses3d at 18486ec) and this
-!           code give bit-identical monitors for this case (gfortran 13, serial). Legacy's own
-!           test still has older values for the SVV dissipation (7.787e-8) and the kinetic-energy
-!           rate (-7.614e-8), which its checks (+1 shift) cannot tell apart from these.
+!           Reference values: bit-identical to legacy HORSES3D (18486ec, gfortran 13, serial), whose
+!           own test still has older SVV dissipation and kinetic-energy-rate values.
             real(kind=RP), parameter           :: kinEn = 0.12499999989532021_RP
             real(kind=RP), parameter           :: kinEnRate = -2.4248179765015049e-8_RP
             real(kind=RP), parameter           :: SVVdiss = 2.6074138500269587e-8_RP
@@ -591,15 +589,10 @@ end module ProblemFileFunctions
                                tol           = 1.0e-7_RP, &
                                msg           = "Kinetic energy")
 
-!           As a ratio, for the same reason as the SVV dissipation below: with the +1 shift any
-!           value within 1e-7 of the reference passed, zero included. The rate is a small
-!           difference of large terms, so it gets 1e-4 rather than 1e-7.
-!           Not checked in GPU builds: the kinetic-energy-rate monitor integrates QDot on the
-!           host, and QDot is never copied back from the device, so on the GPU the monitor reads
-!           0 (the old +1 check accepted that). Checking it there needs the monitor fixed first.
-!           nvfortran builds of the solver are always OpenACC builds (Makefile.in passes -acc),
-!           but this file is compiled without -acc, so _OPENACC is not defined here; the
-!           compiler macros identify the build instead.
+!           As a ratio (see the SVV dissipation below). The rate is a small difference of large
+!           terms, hence 1e-4. Not checked on the GPU: the monitor integrates QDot on the host,
+!           which is never copied back, so it reads 0. nvfortran builds are always OpenACC builds,
+!           but this file is compiled without -acc (_OPENACC undefined): the compiler macros tell.
 #if !defined(__NVCOMPILER) && !defined(__PGI)
             call FTAssertEqual(expectedValue = 1.0_RP, &
                                actualValue   = monitors % volumeMonitors(2) % values(1,1) / kinEnRate, &
@@ -607,10 +600,8 @@ end module ProblemFileFunctions
                                msg           = "Kinetic energy rate")
 #endif
 
-!           As a ratio: FTAssertEqual compares absolutely below the tolerance
-!           (|actual - expected| <= tol when expected <= tol). The old check, SVVdiss + 1 against
-!           actual + 1 at 1e-7, accepted any |actual - SVVdiss| <= 1e-7, and SVVdiss ~ 1e-8: a zero
-!           dissipation (artificial viscosity off) passed. The ratio makes it a relative check at 1e-7.
+!           As a ratio: FTAssertEqual compares absolutely when expected <= tol, and SVVdiss ~ 1e-8,
+!           so a zero dissipation (AV off) would pass. The ratio makes it a relative check at 1e-7.
             call FTAssertEqual(expectedValue = 1.0_RP, &
                                actualValue   = monitors % volumeMonitors(3) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &

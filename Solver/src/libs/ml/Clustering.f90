@@ -209,21 +209,11 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-!  Uniform numbers in (0,1) for the initial centroids, from Park & Miller's
-!  minimal standard generator, so that every compiler (CPU and GPU builds)
-!  gets the same centroids. Only the root rank calls it.
-!
-!  Why: the clusters a GMM converges to depend on its initial centroids, and
-!  the intrinsic random_number gives different sequences (and default seeds)
-!  with gfortran, ifort and nvfortran. The shock-capturing sensor would then
-!  flag different elements with each compiler, and a regression test could
-!  not have one reference value. The root rank still broadcasts the centroids,
-!  so all ranks use the same ones, as before.
-!
-!  The generator: seed <- 16807 * seed mod (2^31 - 1), evaluated with
-!  Schrage's factorization (q = m / a, r = mod(m, a)), so that no intermediate
-!  overflows a 32-bit integer. The seed is module state, set once by
-!  clustering_set_seed: the sequence goes on from call to call in a run.
+!  Uniform numbers in (0,1) for the initial centroids: Park & Miller's minimal
+!  standard generator, seed <- 16807 * seed mod (2^31 - 1), with Schrage's
+!  factorization so that no intermediate overflows a 32-bit integer.
+!  Not random_number: its sequence differs between compilers, and so would the GMM
+!  clusters and the flagged elements, so a regression test could not have one reference.
 !
    subroutine clustering_random(x)
       implicit none
@@ -241,9 +231,8 @@ module Clustering
 
    end subroutine clustering_random
 !
-!  Seed of clustering_random. A seed <= 0 asks for one from the clock, so that
-!  runs differ, as with random_number; seed returns the value used, so that
-!  the run can be repeated. Valid seeds are 1 to 2^31 - 2.
+!  A seed <= 0 takes one from the clock; seed returns the value used, so that the run
+!  can be repeated. Valid seeds are 1 to 2^31 - 2.
 !
    subroutine clustering_set_seed(seed)
       use iso_fortran_env, only: int64

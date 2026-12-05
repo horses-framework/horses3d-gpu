@@ -808,21 +808,12 @@
 
       end subroutine HexElement_ProlongAviscFluxToFaces
 !
-!     Device version of HexElement_ProlongAviscFluxToFaces for one face (side = 1..6, as in
-!     HexElement_ProlongSolToFaces), with the same sums in the same order. Q_aux is used as
-!     scratch, as for the solution.
-!
-!     What is prolonged: the normal component of the element's contravariant AV flux,
-!     F^xi, F^eta or F^zeta, interpolated to the face with the boundary interpolation
-!     vectors v(:,side) of NodalStorage. The sign makes it the flux along the outward
-!     normal of the element: minus on FRONT, BOTTOM, LEFT (the faces at xi_i = -1),
-!     plus on BACK, TOP, RIGHT. The case numbers follow the element face numbering
-!     (1 FRONT, 2 BACK, 3 BOTTOM, 4 RIGHT, 5 TOP, 6 LEFT).
-!
-!     Why one face per call, when the host version does all six: SC_ProlongAviscFluxToFaces
-!     launches one gang per (element, face) pair, so that each gang writes one face side.
-!     Face_AdaptAviscToFace then copies the interpolated values to the face nodes, applying
-!     the face rotation and flipping the sign on side 2.
+!     Device version of HexElement_ProlongAviscFluxToFaces for one face (side = 1..6), with
+!     the same sums in the same order; one face per call, since SC_ProlongAviscFluxToFaces
+!     runs one gang per (element, face). Q_aux is scratch, as for the solution.
+!     The contravariant flux normal to the face (F^xi, F^eta or F^zeta) is interpolated with
+!     NodalStorage's v(:,side); the sign gives the flux along the element's outward normal:
+!     minus on FRONT, BOTTOM, LEFT (xi_i = -1), plus on BACK, TOP, RIGHT.
 !
       subroutine HexElement_ProlongAviscToFaces(self, nEqn, f_side, AVflux, side)
          !$acc routine vector
@@ -982,12 +973,6 @@
 
          !$acc loop vector collapse(3) private(U_xi, U_eta, U_zeta, inv_jac)
          do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
-!
-!           A direction of order 0 (meshes made 2D) has a single node: the derivative
-!           along it is zero, so it is set directly instead of reading the order-0
-!           differentiation matrix. U_xi, U_eta and U_zeta are now sized NGRAD (they
-!           hold derivatives of the gradient variables; they were sized NCONS).
-!
             if ( self % Nxyz(1) > 0 ) then
                U_xi(1:nGradEqn) =  U_gradsol(1:nGradEqn,0,j,k) * NodalStorage(self % Nxyz(1)) % D(i,0)
                !$acc loop seq
@@ -1383,22 +1368,15 @@
 !
 !        Shock-capturing sensor: construct resets it to 1 (a shock), the element keeps its value
 !        ---------------------------------------------------------------------------------------
-!        Without this, every adapted element would get the highest AV until the
-!        next sensor update. prev_sensor and first_sensed are the state of the
-!        sensor inertia ("Sensor inertia", minSteps), which would also restart.
-!        The sensor is per element, so it does not depend on the order.
-!
+!        (otherwise every adapted element gets the highest AV until the next sensor
+!        update, and the sensor inertia restarts)
          self % storage % sensor       = tempStorage % sensor
          self % storage % prev_sensor  = tempStorage % prev_sensor
          self % storage % first_sensed = tempStorage % first_sensed
 #ifdef NAVIERSTOKES
 !
-!        Shock capturing: HexMesh_AllocateStorage allocates the artificial viscous
-!        flux, so it is rebuilt here at the new order
-!        -------------------------------------------------------------------------
-!        (destruct freed it and construct does not allocate it.) It is not
-!        interpolated: every time derivative recomputes it before reading it.
-!
+!        Shock capturing: reallocate the AV flux (freed by destruct) at the new order. No
+!        interpolation: every time derivative recomputes it before reading it.
          if ( allocated(tempStorage % AviscContravariantFlux) ) then
             allocate( self % storage % AviscContravariantFlux(1:NCONS, 0:NNew(1), 0:NNew(2), 0:NNew(3), 1:NDIM) )
             self % storage % AviscContravariantFlux = 0.0_RP

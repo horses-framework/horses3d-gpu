@@ -1390,16 +1390,9 @@ slavecoord:             DO l = 1, 4
             call self % MPIfaces % faces(domain) % RecvAviscFlux(domain, nEqn)
          end do
 !
-!        Wait for SC_ProlongAviscFluxToFaces (queue 1); this side of the MPI faces
-!        is sent to the host below
-!        -------------------------------------------------------------------------
-!        The AV flux is produced on the device, but this routine packs the send
-!        buffer on the host (as legacy did). So each MPI face's local side is
-!        copied back first, one small update per face in the loop below. The
-!        gradient exchange (HexMesh_UpdateMPIFacesGradients) packs on the device
-!        instead; the AV exchange could do the same if these copies show up in
-!        profiles. On CPU builds the wait and the updates do nothing.
-!
+!        The send buffer is packed on the host: wait for SC_ProlongAviscFluxToFaces
+!        (queue 1) and copy each MPI face's local side back, one update per face below.
+!        HexMesh_UpdateMPIFacesGradients packs on the device; the AV could do the same.
          !$acc wait(1)
 !
 !        ***********
@@ -1666,12 +1659,7 @@ slavecoord:             DO l = 1, 4
                end do               ; end do
                end associate
 !
-!              The neighbour's flux is used on the device
-!              ------------------------------------------
-!              (by RotateRotaryMPIFacesAviscFlux and computeMPIFaceFlux). The
-!              buffer is unpacked on the host, so the received side goes up face
-!              by face, the mirror of the per-face copies of the send.
-!
+!              Unpacked on the host: the received side goes to the device face by face
                !$acc update device(self % faces(fID) % storage(otherSide(thisSide)) % AviscFlux)
             end do
          end do
@@ -5097,17 +5085,10 @@ slavecoord:             DO l = 1, 4
       END DO
 #ifdef NAVIERSTOKES
 !
-!     Artificial viscous flux of the elements: shock capturing only
-!     -------------------------------------------------------------
-!     It is as large as storage % contravariantFlux (NCONS x (N+1)^3 x NDIM per
-!     element), so it is allocated only when "enable shock-capturing" (SC_KEY of
-!     ShockCapturingKeywords) is .true.; the element storage constructor does
-!     not see the control file, hence this separate loop. Its allocation status
-!     is the "shock capturing is on" flag of the data code: HexMesh_CreateDeviceData,
-!     HexMesh_ExitDeviceData, the storage copy/reset routines and
-!     HexElement_pAdapt test it. Face storage % AviscFlux is small and is always
-!     allocated (FaceStorage construct), but only goes to the device with this one.
-!
+!     Element AV flux: as large as contravariantFlux, so allocated in shock-capturing
+!     runs only (the storage constructor does not see the control file). Its allocation
+!     status is the "shock capturing on" flag of the data code (device data, storage
+!     copy/reset, pAdapt). The small face AviscFlux is always allocated.
       if ( controlVariables % containsKey("enable shock-capturing") ) then
          if ( controlVariables % logicalValueForKey("enable shock-capturing") ) then
             do eID = 1, size(self % elements)
@@ -5150,9 +5131,7 @@ slavecoord:             DO l = 1, 4
       print*, "I allocate the device data"
 
 #ifdef NAVIERSTOKES
-!     The shock-capturing fluxes go to the device only in shock-capturing runs
-!     (HexMesh_AllocateStorage allocates the element AV flux in all elements or
-!     in none, so the first element tells; the faces have no such flag of their own)
+!     Shock-capturing run: the element AV flux is allocated in all elements or in none
       scOnDevice = .false.
       if (size(self % elements) > 0) scOnDevice = allocated(self % elements(1) % storage % AviscContravariantFlux)
 #endif
@@ -5369,7 +5348,7 @@ slavecoord:             DO l = 1, 4
       print*, "I de-allocate the device data"
 
 #ifdef NAVIERSTOKES
-!     The shock-capturing fluxes are on the device only in shock-capturing runs
+!     Shock-capturing run (see HexMesh_CreateDeviceData)
       scOnDevice = .false.
       if (size(self % elements) > 0) scOnDevice = allocated(self % elements(1) % storage % AviscContravariantFlux)
 #endif
@@ -6481,17 +6460,6 @@ call elementMPIList % destruct
 !          scratch array Q_grad, and the gradients of Q_grad are computed.
 !     -----------------------------------------------------------------------------
 !
-!     It replaces the per-physics routines (HexMesh_ComputeLocalGradientNS, -MU,
-!     ...) and their scratch arrays (Q_grad_mu, ...):
-!        NS    -> the gradient variables of the control file (before: always Q)
-!        MU    -> multiphase entropy variables with the chemical potential, as before;
-!                 its Cahn-Hilliard part keeps the state (GradientVariables() of
-!                 ELLIPTIC_CH), as before
-!     It is called by EllipticDiscretization % ComputeLocalGradients only.
-!     The loops end without "nowait" (the old routines had it): the loops that
-!     follow may handle an element on another thread and must see its finished
-!     local gradient.
-!
    subroutine HexMesh_ComputeLocalGradient(self, nEqn, nGradEqn, gradVars)
       implicit none
       !-arguments-----------------------------------------
@@ -6545,11 +6513,6 @@ call elementMPIList % destruct
       integer :: eID, i, j, k
       !--------------------------------------------------
 #ifdef FLOW
-!
-!     Q_grad has NGRAD rows (StorageClass), so only the flow equations can get
-!     here; the Cahn-Hilliard equation (NCOMP gradients) always takes the state
-!     branch above.
-!
       if ( nGradEqn /= NGRAD ) then
          write(STD_OUT,'(A,I0,A)') "Gradient variables are only available for the flow equations (nGradEqn = ", nGradEqn, ")."
          errorMessage(STD_OUT)
