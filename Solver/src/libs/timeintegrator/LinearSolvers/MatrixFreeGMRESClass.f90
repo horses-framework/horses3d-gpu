@@ -904,6 +904,14 @@ contains
                   call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
                   call this % SetOperatorDt(dt)
                end if
+!
+!              The coarse-level residual evaluations may leave shared state (e.g. boundary-condition
+!              data) of the coarse mesh: evaluate F(Ur) again so that the finite-difference products
+!              F(Ur + eps x) - F(Ur) are consistent
+!              -----------------------------------------------------------------------------------
+               if ( (.not. this % UserDef_Ax) .and. (.not. this % ExternalLinearization) ) then
+                  this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
+               end if
             case (PC_BlockSGS, PC_PETSc)
                if ( present(ComputeA) ) then
                   if (ComputeA) then
