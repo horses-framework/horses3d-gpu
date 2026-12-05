@@ -196,7 +196,7 @@ jobs:
 
       - name: Run unit test GMMClustering
         working-directory: ./Solver/test/Components/GMMClustering
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestGMMClustering_Parallel ./bin/TestGMMClustering
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestGMMClustering_Parallel mpirun -np 1 --bind-to none ./bin/TestGMMClustering
         if: '!cancelled()'
 
 #

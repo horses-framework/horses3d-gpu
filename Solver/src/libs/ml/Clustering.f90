@@ -38,7 +38,7 @@
 !      + maxiters [optional] = 100
 !         maximum number of iterations
 !
-!   * fit(x, info, centroids, reset)
+!   * fit(x, info, centroids, reset, clustermap)
 !
 !      [IN]
 !      + x(ndims, npts)
@@ -52,6 +52,9 @@
 !      [OUT]
 !      + info [optional]
 !         status of the algorithm: number of iterations or -1 if no convergence
+!      + clustermap(nclusters) [optional]
+!         the clusters are sorted at the end of the fit: clustermap(i) is the new index of the
+!         cluster that started from centroids(:,i)
 !
 !   * predict(x, info)
 !
@@ -345,7 +348,7 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-   subroutine kMeans_fit(self, x, info, centroids, reset)
+   subroutine kMeans_fit(self, x, info, centroids, reset, clustermap)
 !
 !     ---------
 !     Interface
@@ -355,16 +358,19 @@ module Clustering
       integer,  optional, intent(out)   :: info
       real(RP), optional, intent(in)    :: centroids(self % ndims, self % nclusters)
       logical,  optional, intent(in)    :: reset
+      integer,  optional, intent(out)   :: clustermap(self % nclusters)
 !
 !     ---------------
 !     Local variables
 !     ---------------
       integer :: ndims, npts, nclusters
       integer :: i, ierr
+      integer :: clustermap_(self % nclusters)
       logical :: need_alloc
       logical :: reset_centroids
       logical :: breakFlag
 
+      if (present(clustermap)) clustermap = [(i, i = 1, self % nclusters)]
 !
 !     Checks
 !     ------
@@ -446,7 +452,8 @@ module Clustering
 !
 !     Sort clusters
 !     -------------
-      call kMeans_sort_clusters(nclusters, ndims, npts, self % centroids, self % clusters)
+      call kMeans_sort_clusters(nclusters, ndims, npts, self % centroids, self % clusters, clustermap_)
+      if (present(clustermap)) clustermap = clustermap_
 
    end subroutine kMeans_fit
 !
@@ -571,7 +578,7 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-   subroutine kMeans_sort_clusters(nclusters, ndims, npts, xavg, clusters)
+   subroutine kMeans_sort_clusters(nclusters, ndims, npts, xavg, clusters, clustermap)
 !
 !     ---------
 !     Interface
@@ -581,6 +588,7 @@ module Clustering
       integer,  intent(in)    :: npts
       real(RP), intent(inout) :: xavg(ndims, nclusters)
       integer,  intent(inout) :: clusters(npts)
+      integer,  intent(out)   :: clustermap(nclusters)
 !
 !     ---------------
 !     Local variables
@@ -588,7 +596,6 @@ module Clustering
       integer  :: i, j, ierr
       real(RP) :: normvec(nclusters)
       integer  :: indices(nclusters)
-      integer  :: clustermap(nclusters)
 
 !
 !     Sort the clusters
@@ -750,6 +757,7 @@ module Clustering
       integer :: i1, i2
       integer :: i, j
       integer :: ierr
+      integer :: clustermap(self % max_nclusters)
 
 !
 !     Keep the last state if all the clusters are used
@@ -794,8 +802,9 @@ module Clustering
       if (present(use_kmeans)) then
          if (use_kmeans) then
             call self % kmeans % init(self % ndims, self % max_nclusters, 10)
-            call self % kmeans % fit(x, centroids=self % centroids)
+            call self % kmeans % fit(x, centroids=self % centroids, clustermap=clustermap)
             self % centroids = self % kmeans % centroids
+            call GMM_permute_clusters(self % ndims, self % max_nclusters, self % g, clustermap)
          end if
       end if
 
@@ -860,6 +869,7 @@ module Clustering
       real(RP)              :: mudiff
       real(RP), allocatable :: minimum(:), maximum(:)
       integer               :: ierr
+      integer               :: clustermap(self % max_nclusters)
 
 !
 !     Checks
@@ -950,8 +960,10 @@ module Clustering
       if (iter > self % maxiters) then
          associate(ndims => self % ndims, nclusters => self % nclusters)
             call self % kmeans % init(ndims, nclusters, self % maxiters)
-            call self % kmeans % fit(x, info=info_, centroids=self % centroids(:,1:nclusters))
+            call self % kmeans % fit(x, info=info_, centroids=self % centroids(:,1:nclusters), &
+                                     clustermap=clustermap(1:nclusters))
             self % centroids(:,1:nclusters) = self % kmeans % centroids
+            call GMM_permute_clusters(ndims, nclusters, self % g, clustermap(1:nclusters))
             self % with_kmeans = .true.
          end associate
 
@@ -1244,9 +1256,8 @@ module Clustering
 !
    subroutine GMM_sort_clusters(ndims, nclusters, g)
 !
-!     Sort the clusters as sort_clusters does, and move the weight and the
-!     covariance of each cluster with its centroid: GMM_predict reads them by
-!     the same index.
+!     Sort the clusters as sort_clusters does, and move the other parameters of
+!     each cluster with its centroid.
 !
 !     ---------
 !     Interface
@@ -1258,15 +1269,39 @@ module Clustering
 !     ---------------
 !     Local variables
 !     ---------------
+      integer :: clustermap(nclusters)
+
+
+      call sort_clusters(ndims, nclusters, g % mu(:,1:nclusters), clustermap=clustermap)
+      call GMM_permute_clusters(ndims, nclusters, g, clustermap)
+
+   end subroutine GMM_sort_clusters
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
+   subroutine GMM_permute_clusters(ndims, nclusters, g, clustermap)
+!
+!     The centroids have been reordered, cluster i to clustermap(i): move the
+!     weights and covariances the same way. GMM_predict and the next fit read
+!     them by the same index as the centroids.
+!
+!     ---------
+!     Interface
+!     ---------
+      integer,              intent(in)    :: ndims
+      integer,              intent(in)    :: nclusters
+      type(GaussianList_t), intent(inout) :: g
+      integer,              intent(in)    :: clustermap(nclusters)
+!
+!     ---------------
+!     Local variables
+!     ---------------
       integer  :: i
-      integer  :: clustermap(nclusters)
       real(RP) :: logtau(nclusters)
       real(RP) :: cov(ndims, ndims, nclusters)
       real(RP) :: covinv(ndims, ndims, nclusters)
       real(RP) :: logdet(nclusters)
 
-
-      call sort_clusters(ndims, nclusters, g % mu(:,1:nclusters), clustermap=clustermap)
 
       logtau = g % logtau(1:nclusters)
       cov    = g % cov(:,:,1:nclusters)
@@ -1279,7 +1314,7 @@ module Clustering
          g % logdet(clustermap(i))     = logdet(i)
       end do
 
-   end subroutine GMM_sort_clusters
+   end subroutine GMM_permute_clusters
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
