@@ -165,7 +165,7 @@ module RotaryFaceRotations
       if (.not. rotationParams % periodicEnabled) return
 
       nEl = size(self % elements)
-!$omp barrier   ! The shock-capturing prolongation before this one is not work-shared
+!$omp barrier   ! Redundant after SC_ProlongAviscFluxToFaces, whose !$omp do ends with a barrier
 !$omp do schedule(runtime) private(eID, k, fID, i, j)
 !$acc parallel loop gang present(self) private(eID, fID) async(1)
       do iEl = 1, nEl

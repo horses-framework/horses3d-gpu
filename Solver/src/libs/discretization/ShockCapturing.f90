@@ -1061,24 +1061,36 @@ module ShockCapturing
 !
    subroutine SC_UpdateHostArtificialDiss(mesh)
 !
-!     SVV dissipation of each element back to the host, for the monitors
+!     SVV dissipation of each element back to the host, for the monitors.
+!     Only GPU builds copy anything.
 !
 !     The kernel writes e % storage % artificialDiss in the device copy of each
 !     element's storage, which HexMesh_UpdateHostData does not bring back. So
 !     the kernel also writes SVVdev_diss(eID), a flat module array that one
 !     update returns at once, and its values are copied into the host storage
-!     here. On CPU builds both are the same memory and the copy changes nothing.
+!     here.
+!
+!     SVVdev_diss is shared by all meshes, so it holds the values of the last
+!     mesh that computed the artificial viscosity. If another mesh computes it
+!     after the last stage of the time step, the copy brings that mesh's values:
+!     the coarse mesh of the truncation-error sensor does, with the non-isolated
+!     time derivative (SC_detect runs after the step, before the monitors). On
+!     CPU builds the kernel writes artificialDiss straight into each mesh's own
+!     storage, so there is nothing to copy and the routine does nothing. GPU
+!     builds need the copy; the truncation-error sensor does not run there (its
+!     coarse mesh has no device copy).
 !
 !     Called by the time integrator right before the monitors are updated (only
 !     the monitors read artificialDiss), not after every element flux
 !     computation: the wait makes it a synchronization point with the device, and
 !     once per step is enough. The kernel writes SVVdev_diss at every stage, so
-!     the value copied is the one of the last stage, as before.
+!     the value copied is the one of the last stage.
 !
       implicit none
       type(HexMesh), intent(inout) :: mesh
       integer :: eID
 
+#ifdef _OPENACC
       if (.not. SCdev_isSVV(1)) return
 
       !$acc wait(1)
@@ -1086,6 +1098,7 @@ module ShockCapturing
       do eID = 1, size(mesh % elements)
          mesh % elements(eID) % storage % artificialDiss = SVVdev_diss(eID)
       end do
+#endif
 
    end subroutine SC_UpdateHostArtificialDiss
 !
