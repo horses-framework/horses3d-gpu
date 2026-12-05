@@ -29,7 +29,22 @@ analytical Jacobian incl. (approximate BR1) neighbour blocks, PETSc ILU(1) coars
   With equal linear tolerance both reach the same state; p-multigrid needs ~2.5× fewer GMRES
   iterations but each costs ~3 residual evaluations, so the wall time is similar at N = 2.
   A tighter linear tolerance gives a better residual for the same number of steps.
-* N = 4 test (from an F1 state at dt 0.08): running.
+* N = 4 (M1, from an F1 state at dt 0.08, default linear tolerance unless noted):
+
+| preconditioner | steps | dt range | residual (normalized at restart) | GMRES its/step | wall |
+|---|---|---|---|---|---|
+| Block-Jacobi | 12 (2 rejected) | 0.04–0.09 | 0.84 → 0.74 | 38–291 | 1328 s |
+| p-multigrid, 1 pre / 0 post | 17 (5 rejected) | 1.5–3e-3 | 1.3 → 1.4 | 4–11 | 1366 s |
+| p-multigrid, 1/0, coarse N = 2 | 12 (8 rejected) | 6–9e-4 | 1.4 → 0.6 | 2–87 | 1707 s |
+| p-multigrid, 1 pre / 1 post | 9 (4 rejected) | 6e-3–2e-2 | 1.0 → 1.2 | 7–28 | 955 s |
+| p-multigrid, 1/1, `linsolver rel tol = 1e-2` | 11 (3 rejected) | 1.6–4.2e-2 | 0.59 → 0.62 | 25–145 | 928 s |
+
+  With the default (loose, 0.5·‖R‖) tolerance the p-multigrid steps increase the residual
+  although GMRES converges: a few p-multigrid iterations remove the smooth error but leave the
+  local (stiff) part that Block-Jacobi removes first. With `linsolver rel tol = 1e-2` the steps are
+  good. A 2-hour comparison p-multigrid (rel tol 1e-2) vs Block-Jacobi (default) from the same
+  state is running (L_pmg, L_bj).
+* Re-evaluating F(Ur) after the coarse Jacobian (commit 13200d4) did not change this.
 
 ### 12. Block-SGS with approximate BR1 neighbour blocks diverges at N = 4
 F2_M1_sgs (M1, N = 4, Block-SGS + `br1 off-diagonal blocks`, ft2, rmax 10) vs F1_M1_bj (same, Block-Jacobi):
