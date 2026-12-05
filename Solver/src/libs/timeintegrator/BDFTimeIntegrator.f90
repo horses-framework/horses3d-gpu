@@ -17,6 +17,9 @@ MODULE BDFTimeIntegrator
    use Utilities                 , only: AlmostEqual, toLower
    use MPI_Process_Info          , only: MPI_Process
    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
+#ifdef _HAS_MPI_
+   use mpi
+#endif
    implicit none
    
    PRIVATE                          
@@ -42,6 +45,15 @@ MODULE BDFTimeIntegrator
       logical                                :: UserNewtonTol !· .TRUE. if the newton tolerance is specified by the user
       real(kind=RP)                          :: NewtonTol     !  Specified Newton tolerance
       real(kind=RP)                          :: inner_dt   
+!
+!     Switched evolution relaxation (SER) for steady-state pseudo-transient continuation
+!     ----------------------------------------------------------------------------------
+      logical                                :: SER = .FALSE.       !· .TRUE. if dt is set by SER ("implicit ser")
+      real(kind=RP)                          :: ser_dt  = -1.0_RP   !  Current pseudo time step
+      real(kind=RP)                          :: ser_res = -1.0_RP   !  Residual norm of the current solution
+      real(kind=RP), allocatable             :: ser_resRef(:)       !  Initial L2 residual of each equation (scaling)
+      real(kind=RP)                          :: ser_dtMin, ser_dtMax, ser_exponent, ser_maxGrowth, ser_minGrowth, ser_rejectFactor
+      integer                                :: ser_maxRejections
       
       contains
          procedure :: construct => ConstructBDFIntegrator
@@ -154,6 +166,29 @@ contains
       
       this % StepsForJac = controlVariables % integerValueForKey("compute jacobian every")
 !
+!     Switched evolution relaxation (steady state only)
+!     -------------------------------------------------
+!        dt_{n+1} = dt_n * min( max growth, (R_n / R_{n+1})**exponent ), clipped to [dt min, dt max].
+!        A step is rejected (the solution is restored and dt halved) if the linear solver does not
+!        converge, the update is not finite, or the residual grows more than "ser reject factor".
+!        If the residual did not grow, dt grows at least by "ser min growth" (default 1: pure SER),
+!        so that dt recovers after a cut even if the residual decreases slowly.
+!        R is the RMS over the equations of the L2 norm of each equation's residual, scaled with
+!        its value at the first step. The initial dt is "dt".
+      this % SER = controlVariables % logicalValueForKey("implicit ser")
+      if (this % SER) then
+         if (this % TimeAccurate) error stop ':: "implicit ser" is only valid for steady-state simulations'
+         if (Adaptive_dt)         error stop ':: "implicit ser" and "implicit adaptive dt" cannot be used together'
+         if (.not. controlVariables % containsKey("dt")) error stop ':: "implicit ser" needs the initial "dt"'
+         this % ser_dtMin         = controlVariables % getValueOrDefault("ser dt min", 1.0e-3_RP * controlVariables % doublePrecisionValueForKey("dt"))
+         this % ser_dtMax         = controlVariables % getValueOrDefault("ser dt max", huge(1.0_RP))
+         this % ser_exponent      = controlVariables % getValueOrDefault("ser exponent", 1.0_RP)
+         this % ser_maxGrowth     = controlVariables % getValueOrDefault("ser max growth", 2.0_RP)
+         this % ser_minGrowth     = controlVariables % getValueOrDefault("ser min growth", 1.0_RP)
+         this % ser_rejectFactor  = controlVariables % getValueOrDefault("ser reject factor", 2.0_RP)
+         this % ser_maxRejections = controlVariables % getValueOrDefault("ser max rejections", 10)
+      end if
+!
 !     Setup linear solver
 !     -------------------
       DimPrb = sem % NDOF * NCONS
@@ -187,6 +222,7 @@ contains
       call BDF_SetOrder( controlVariables % integerValueForKey("bdf order") )
       
       ! Check that the BDF order is consistent
+      if (this % SER .and. bdf_order /= 1) error stop ':: "implicit ser" needs "bdf order" = 1'
       if (bdf_order > 1) then
          if ( (.not. controlVariables % containsKey("dt") ) .or. Adaptive_dt) then
             error stop ':: "bdf order">1 is only valid with fixed time-step sizes'
@@ -230,6 +266,11 @@ contains
       real(kind=RP)                                         :: ConvRate
       logical                                               :: CONVERGED
       !----------------------------------------------------------------------
+      
+      if (this % SER) then
+         call SER_TakeStep(this, sem, t, dt, ComputeTimeDerivative)
+         return
+      end if
       
       if ((.not. this % TimeAccurate) .and. (.not. this % UserNewtonTol)) then
          this % NewtonTol = sem % MaxResidual* this % NewtonFactor
@@ -357,6 +398,132 @@ contains
       call sem % mesh % storage % global2LocalQdot
       
    end subroutine TakeBDFStep
+!
+!/////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  ----------------------------------------------------------------------------------
+!  Pseudo-transient step with switched evolution relaxation (SER) and step rejection.
+!  The outer dt is only used as the initial pseudo time step.
+!  ----------------------------------------------------------------------------------
+   subroutine SER_TakeStep(this, sem, t, dt, ComputeTimeDerivative)
+      implicit none
+      !----------------------------------------------------------------------
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP),          intent(in)    :: t
+      real(kind=RP),          intent(in)    :: dt
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      !----------------------------------------------------------------------
+      integer                    :: attempt, newtonit
+      real(kind=RP)              :: ConvRate, res_new, xnorm, factor
+      logical                    :: CONVERGED, accepted
+      character(len=LINE_LENGTH) :: reason
+      !----------------------------------------------------------------------
+
+      if (this % ser_dt <= 0.0_RP) this % ser_dt = dt
+
+      if (.not. this % UserNewtonTol) this % NewtonTol = sem % MaxResidual * this % NewtonFactor
+
+      call sem % mesh % storage % local2GlobalQ(sem % NDOF)
+      if (this % ser_res < 0.0_RP) this % ser_res = SER_ResidualNorm(this, sem, t, ComputeTimeDerivative)
+
+      do attempt = 1, this % ser_maxRejections + 1
+
+         call BDF_SetPreviousSolution(sem % mesh % storage, NotANewStep = (attempt > 1))
+         computeA = .TRUE.
+         call NewtonSolve(sem, t + this % ser_dt, this % ser_dt, this % linsolver, this % NewtonTol, this % MaxNewtonIter, &
+                          this % maxLinSolIter, this % firstNorm, this % LinSolTolFactor, this % JacByConv, ConvRate, newtonit, &
+                          CONVERGED, ComputeTimeDerivative)
+
+         xnorm   = this % linsolver % Getxnorm('infinity')
+         res_new = SER_ResidualNorm(this, sem, t + this % ser_dt, ComputeTimeDerivative)
+
+         accepted = .TRUE.
+         if (.not. this % linsolver % converged) then
+            accepted = .FALSE. ; reason = 'linear solver did not converge'
+         else if ( ieee_is_nan(xnorm) .or. (.not. ieee_is_finite(xnorm)) ) then
+            accepted = .FALSE. ; reason = 'non-finite update'
+         else if ( ieee_is_nan(res_new) .or. (.not. ieee_is_finite(res_new)) ) then
+            accepted = .FALSE. ; reason = 'non-finite residual'
+         else if (res_new > this % ser_rejectFactor * this % ser_res) then
+            accepted = .FALSE. ; reason = 'residual increased'
+         end if
+         if (accepted) exit
+
+         if ( (attempt > this % ser_maxRejections) .or. (this % ser_dt <= this % ser_dtMin) ) then
+            if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,3A)') ' SER WARNING: step accepted at dt = ', this % ser_dt, &
+                                                                     ' although ', trim(reason), ' (dt min or max rejections reached)'
+            exit
+         end if
+
+         sem % mesh % storage % Q = sem % mesh % storage % PrevQ(:, sem % mesh % storage % prevSol_index(1))
+         if (MPI_Process % isRoot) write(STD_OUT,'(3A,ES10.3,A,ES10.3)') ' SER: step rejected (', trim(reason), &
+                                                                        '), residual ratio ', res_new / this % ser_res, &
+                                                                        '. New dt = ', max(0.5_RP * this % ser_dt, this % ser_dtMin)
+         this % ser_dt = max(0.5_RP * this % ser_dt, this % ser_dtMin)
+      end do
+
+      if (accepted) then
+         factor = min( this % ser_maxGrowth, (this % ser_res / res_new) ** this % ser_exponent )
+         if (res_new <= this % ser_res) factor = max(factor, this % ser_minGrowth)
+      else
+         factor = 1.0_RP
+      end if
+      factor = max(factor, 0.1_RP)
+      if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,A,ES10.3,A,ES10.3)') ' SER: step dt = ', this % ser_dt, &
+                                                                             ', residual = ', res_new, ', next dt = ', &
+                                                                             min( max(this % ser_dt * factor, this % ser_dtMin), this % ser_dtMax)
+      this % ser_dt  = min( max(this % ser_dt * factor, this % ser_dtMin), this % ser_dtMax)
+      this % ser_res = res_new
+
+      call sem % mesh % storage % global2LocalQ
+      call sem % mesh % storage % global2LocalQdot
+
+   end subroutine SER_TakeStep
+!
+!/////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  SER residual norm: RMS over the equations of the L2 norm of each equation's residual, scaled with
+!  its first value (floored at 1e-6 times the largest one, so that residuals that are zero up to
+!  round-off, e.g. the spanwise momentum in 2D, do not drive dt). It leaves Qdot of the solution in
+!  the local and global storage.
+   function SER_ResidualNorm(this, sem, t, ComputeTimeDerivative) result(res)
+      implicit none
+      !----------------------------------------------------------------------
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP),          intent(in)    :: t
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      real(kind=RP)                         :: res
+      !----------------------------------------------------------------------
+      integer       :: i, ierr
+      real(kind=RP) :: locSq(NCONS), globSq(NCONS)
+      !----------------------------------------------------------------------
+
+      call sem % mesh % storage % global2LocalQ
+      call ComputeTimeDerivative( sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
+      call sem % mesh % storage % local2GlobalQdot(sem % NDOF)
+
+      locSq = 0.0_RP
+      do i = 1, NCONS * sem % NDOF
+         locSq(mod(i-1, NCONS) + 1) = locSq(mod(i-1, NCONS) + 1) + sem % mesh % storage % Qdot(i) ** 2
+      end do
+      globSq = locSq
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) then
+         call mpi_allreduce(locSq, globSq, NCONS, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD, ierr)
+      end if
+#endif
+      globSq = sqrt(globSq)
+
+      if (.not. allocated(this % ser_resRef)) then
+         allocate(this % ser_resRef(NCONS))
+         this % ser_resRef = max(globSq, 1.0e-6_RP * maxval(globSq), tiny(1.0_RP))
+      end if
+
+      res = sqrt( sum( (globSq / this % ser_resRef) ** 2 ) / NCONS )
+
+   end function SER_ResidualNorm
 !
 !/////////////////////////////////////////////////////////////////////////////////////////////////
 !
