@@ -10,6 +10,15 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 12. Block-SGS with approximate BR1 neighbour blocks diverges at N = 4
+F2_M1_sgs (M1, N = 4, Block-SGS + `br1 off-diagonal blocks`, ft2, rmax 10) vs F1_M1_bj (same, Block-Jacobi):
+after 1800 s F1 has residual 1.1e-2 at dt 0.07; F2 after 4500 s has residual ~5 with dt 1e-4 and
+rising (stopped). Together with the N = 2 ILU result (finding 11) this shows that the compact
+approximation of the BR1 neighbour blocks is too inaccurate for N ≥ 2: preconditioners that use
+it (SGS, ILU, line-implicit) are worse than Block-Jacobi. It is only useful at N = 1.
+Consequence: for N = 4 keep Block-Jacobi and accelerate it with a low-order (N = 1) coarse
+correction (p-multigrid), where the N = 1 Jacobian with neighbour blocks + ILU(1) works.
+
 ### 11. PETSc preconditioner (ILU(k), ASM, ...) inside the matrix-free GMRES (commit b102993)
 `preconditioner = "PETSc"`, `petsc options = "..."` (build `WITH_PETSC=YES PETSC_DIR=/usr/lib/petsc`;
 the Debian PETSc 3.19 works with the sequential build). Smoke tests on M1 from the same N = 1
