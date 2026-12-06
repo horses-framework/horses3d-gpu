@@ -15,8 +15,9 @@ CPU builds (gfortran, single-threaded): with OpenACC, the time derivatives that 
 use do not call it. The same suite, with more equation sets, is in horses3d.
 
 By default both cases run P = 3 to 6 on meshes with N = 4, 8 and 16, and their errors are
-compared with the reference errors of horses3d. Run it to check that a change to the code
-keeps the errors and the orders of convergence of these cases.
+compared with the reference errors of horses3d (for MU, those of before horses3d#429,
+until this repository has that change of the multiphase solver). Run it to check that a
+change to the code keeps the errors and the orders of convergence of these cases.
 
 ## Running on GitHub
 
@@ -63,8 +64,9 @@ library.
 * The orders are those of short runs between two meshes, not asymptotic rates. Between
   meshes 8 and 16 the order of the total error is between P and P + 1 (3.96 in MU at
   P = 4), and every variable converges at order P - 0.1 or higher, except some in MU.
-* The reference errors come from horses3d. After a change that alters the errors on
-  purpose, change the case in both repositories and regenerate the reference there.
+* The reference errors come from horses3d (for MU, for now, from before horses3d#429).
+  After a change that alters the errors on purpose, change the case in both repositories
+  and regenerate the reference there.
 
 The [README](https://github.com/horses-framework/horses3d-gpu/blob/main/Solver/test/MMS/README.md)
 of `Solver/test/MMS` gives the orders of each case, the assumptions and what the cases do

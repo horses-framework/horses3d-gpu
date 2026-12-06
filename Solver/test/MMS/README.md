@@ -439,7 +439,8 @@ To update the reference, do the following:
 1. Make the same change in horses3d, where the scripts and the NS and MU cases are the
    same files.
 2. Write the new reference there, as its README describes.
-3. Copy `NS/reference.csv` or `MU/reference.csv` from horses3d to this repository.
+3. Copy `NS/reference.csv` or `MU/reference.csv` from horses3d to this repository. For
+   now MU is an exception: see Maintaining the suite.
 
 Don't write the reference with `--write-reference` in this repository: the check would
 then compare this solver with itself instead of with horses3d.
@@ -511,15 +512,17 @@ the meshes. No mesh files are kept in this repository.
 * `<case>/control_template.control`: control file of each case.
 * `sweeps.json`: default orders and meshes of each case, used by `run.py` and the workflow.
 * `<case>/reference.csv`: copied from horses3d, where `run.py --write-reference` writes
-  it from a run of its workflow. The runs of this repository differ from it by at most
-  4.1e-9 in NS and 6.7e-8 in MU (relative).
+  it from a run of its workflow (MU: before horses3d#429, see Maintaining the suite). The
+  runs of this repository differ from it by at most 4.1e-9 in NS and 6.7e-8 in MU
+  (relative).
 
 ## Results
 
-Orders of convergence between meshes 8 and 16, gfortran, the same as in horses3d. Each
-cell gives the order of the total error and, in brackets, the lowest order of any single
-variable. The job summary of each run gives the order of every variable between
-consecutive meshes, and the lowest of them.
+Orders of convergence between meshes 8 and 16, gfortran, the same as in horses3d (for MU,
+horses3d before horses3d#429: see Maintaining the suite). Each cell gives the order of the
+total error and, in brackets, the lowest order of any single variable. The job summary of
+each run gives the order of every variable between consecutive meshes, and the lowest of
+them.
 
 | P | NS | MU |
 |---|---|---|
@@ -541,7 +544,8 @@ consecutive meshes, and the lowest of them.
   MU: the momentum at P = 3 and 4, and c at P = 4. In MU the total is mostly the pressure
   error (at least 92% of the squared total on mesh 16), so the order of the total is the
   order of the pressure.
-* In horses3d, one-off runs on finer meshes with the same final time give these orders:
+* In horses3d (for MU, before horses3d#429), one-off runs on finer meshes with the same
+  final time give these orders:
   NS between meshes 16 and 32, 3.25 (3.15), 4.75 (4.61), 5.11 (5.00), 7.23 (6.88) for P = 3
   to 6; MU between meshes 16 and 24, 3.05 (2.60), 4.19 (4.18), 5.08 (4.95), 6.30 (6.24),
   and between 24 and 32, 3.06 (2.73) and 4.45 (3.62) for P = 3 and 4. Runs five times
@@ -570,7 +574,7 @@ consecutive meshes, and the lowest of them.
   explicit step is limited by Cahn-Hilliard: the limit scales like $h^4$, falls steeply
   with P and grows with the chemical characteristic time. With 20000 s (a small
   mobility), dt = 1e-6 is stable; at P = 6 on mesh 16, 2.5 times this step is stable and
-  5 times diverges (measured in horses3d).
+  5 times diverges (measured in horses3d before horses3d#429; see Maintaining the suite).
 * The default sweeps start at P = 3: at P = 2 the truncation error of the MU momentum
   does not converge.
 * The error sums are rank-local, so run without MPI.
@@ -583,6 +587,14 @@ README explains how the suite works, how to change or add a case and what to wat
 for. Change them in both repositories, regenerate the references in horses3d and copy
 them here; only this README, `doc/pages/user_manual/s-verification.md` and `mms.yml`
 (case lists, thread and library settings) differ.
+
+For now, the MU control file and reference are those of horses3d before
+[horses3d#429](https://github.com/horses-framework/horses3d/pull/429). That pull request
+moved the BR1 interface penalty of the Cahn-Hilliard equation from c to the chemical
+potential, which changes the MU errors and needs a time step eight times smaller
+(1.25e-7). The multiphase solver of this repository doesn't have that change yet, so the
+MU case keeps dt = 1e-6 and the old reference, which its runs match. When the change is
+ported, copy `MU/control_template.control` and `MU/reference.csv` from horses3d.
 
 NS calls the user source term in `TimeDerivative_ComputeQDot` and MU in
 `ComputeNSTimeDerivative` only in CPU builds (under `#ifndef _OPENACC`); the NS routines
