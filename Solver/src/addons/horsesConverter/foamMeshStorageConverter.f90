@@ -93,6 +93,7 @@ MODULE foamMeshStorageConverter
             INTEGER , ALLOCATABLE, DIMENSION(:,:)      :: boundarySet
             INTEGER , ALLOCATABLE, DIMENSION(:)        :: nBoundariesOfElement, lastBoundary
             INTEGER         :: elemID
+            INTEGER         :: bFirst, bLast
             INTEGER , ALLOCATABLE, DIMENSION(:)        :: boundaryFace, multiplePoints, multiplePointsEdge
 
 			write(STD_OUT,'(15X,A,A)') ""
@@ -176,6 +177,7 @@ MODULE foamMeshStorageConverter
 			ALLOCATE (self % horsesPoints (self % nPoints))
 			nMultiplePoints=0
 			nMultiplePointsEdge=0
+            bFirst = 1
             DO eID = 1 , size(mesh % elements)
 
                 pointID=((N(1)+1)*(N(2)+1)*(N(3)+1))*(eID-1)           ! FE Point ID after eID
@@ -209,7 +211,17 @@ MODULE foamMeshStorageConverter
 !
 !               Assign Boundary Faces from single Spectral Element eID into Finite Elements -- Tested
 !               -------------------------------------------------------------------------------------------
-                CALL finiteElementBoundariesFace (N, eID, size(boundarySet,2), boundarySet, boundaryFace)
+                ! boundarySet is sorted by cell: the faces of element eID are consecutive (moving pointer, O(1) amortised)
+                DO WHILE ((bFirst .le. size(boundarySet,2)))
+                    IF (boundarySet(1,bFirst) .ge. (eID-1)) EXIT
+                    bFirst = bFirst + 1
+                END DO
+                bLast = bFirst
+                DO WHILE ((bLast .le. size(boundarySet,2)))
+                    IF (boundarySet(1,bLast) .ne. (eID-1)) EXIT
+                    bLast = bLast + 1
+                END DO
+                CALL finiteElementBoundariesFace (N, eID, bLast-bFirst, boundarySet(:,bFirst:bLast-1), boundaryFace)
 !
 !               Assign Faces from single Spectral Element eID into Finite Elements -- Tested
 !               -------------------------------------------------------------------------------------------
@@ -257,66 +269,10 @@ MODULE foamMeshStorageConverter
 !           Correct the number point with identical location
 !           ------------------------------------------------
 			write(STD_OUT,'(20X,A,A)') "->  ", "Looping to correct number point with identical location ..."
-			l = 0
-
-			DO i=1, nMultiplePoints
-				l = l + 1
-				IF (mod (l,max(1,int(nMultiplePoints/5))).eq.0) then
-					write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Multiple Points: ", l," of ", nMultiplePoints
-				END IF
-				
-				k=multiplePoints(i)
-				ASSOCIATE(p =>self % horsesPoints (k))
-				if (.not. p%master) CYCLE
-				x = mesh % elements (p % eID) % xOut (:,p % i,p % j,p % k)
-				DO i2=1, nMultiplePoints-1
-					k2 = i+INT((-1_RP)**(i2+1_RP)*CEILING(real(i2)/2_RP))
-					if (k2.le.0) k2=k2+nMultiplePoints
-					if (k2.gt.nMultiplePoints) k2=k2-nMultiplePoints
-					k2=multiplePoints(k2)
-					if (k2.eq.k) CYCLE
-					ASSOCIATE(p2 =>self % horsesPoints (k2))
-					if (.not. p2%master) CYCLE
-					if (maxval(abs(mesh % elements (p2 % eID) % xOut (:,p2 % i,p2 % j,p2 % k)-x)).le.tol) then
-						if (k2.lt.k) EXIT
-						p2 % copyID = k
-						p2 % master = .false.
-						EXIT
-					end if
-					END ASSOCIATE
-				END DO  
-				END ASSOCIATE
-			END DO 
-			
-			l = 0
-			DO i=1, nMultiplePointsEdge
-				l = l + 1
-				IF (mod(l,max(1,int(nMultiplePointsEdge/5))).eq.0) then
-					write(STD_OUT,'(25X,A,A,I10,A,I10,A)') "->  ","Looping Multiple Points Edge: ", l," of ", nMultiplePointsEdge
-				END IF
-				
-				k=multiplePointsEdge(i)
-				ASSOCIATE(p =>self % horsesPoints (k))
-				if (.not. p%master) CYCLE
-				x = mesh % elements (p % eID) % xOut (:,p % i,p % j,p % k)
-				DO i2=1, int(nMultiplePointsEdge)
-					k2=i-i2
-					if ((k2.ge.1).and.(i2.gt.int(nMultiplePointsEdge/2))) k2=i+i2-int(nMultiplePointsEdge/2)
-					if (k2.lt.1) k2=i-(i-i2)
-					if (k2.gt.nMultiplePointsEdge) EXIT
-					k2=multiplePointsEdge(k2)
-					if (k2.eq.k) CYCLE
-					ASSOCIATE(p2 =>self % horsesPoints (k2))
-					if (.not. p2%master) CYCLE
-					if (maxval(abs(mesh % elements (p2 % eID) % xOut (:,p2 % i,p2 % j,p2 % k)-x)).le.tol) then
-						if (k2.lt.k) EXIT
-						p2 % copyID = k
-						p2 % master = .false.
-					end if
-					END ASSOCIATE
-				END DO 
-				END ASSOCIATE
-			END DO 
+			write(STD_OUT,'(25X,A,I10,A)') "->  ", nMultiplePoints, " points on element faces"
+			CALL mergeCoincidentPoints(self, mesh, multiplePoints, nMultiplePoints, tol)
+			write(STD_OUT,'(25X,A,I10,A)') "->  ", nMultiplePointsEdge, " points on element edges and corners"
+			CALL mergeCoincidentPoints(self, mesh, multiplePointsEdge, nMultiplePointsEdge, tol)
 			DEALLOCATE(multiplePoints, multiplePointsEdge)
 
 			CALL updatePointID(self, mesh)
@@ -427,49 +383,54 @@ MODULE foamMeshStorageConverter
 !        Local variables
 !        ---------------
 !
-            INTEGER         :: i,j,j2,k,l
-			LOGICAL 		:: match 
+            INTEGER         :: i,j,k,l,t,u,g1,n
+			LOGICAL 		:: match
+            INTEGER(KIND=8), ALLOCATABLE :: key(:), keyT(:)
+            INTEGER        , ALLOCATABLE :: perm(:), permT(:)
 
 !
 !           Detect double faces on Face Unshared, assign neighbour
 !           ------------------------------------------------------
 			write(STD_OUT,'(20X,A,A)') "->  ", "Detect multiple faces ..."
 			self % nMultipleFaces = self % nFacesUnshared/2                    ! Faces should either shared or on boundary
-			DO i=1, self % nFacesUnshared
-			
-				IF (.not. self % faceUnshared (i) % master) CYCLE
-				ASSOCIATE(f =>self % faceUnshared (i))
+            n = self % nFacesUnshared
+            ALLOCATE(key(n), keyT(n), perm(n), permT(n))
+!           Faces with the same 4 points have the same (min point, max point): sort by that key, then
+!           only the faces of each group (a few) are compared
+            DO i=1, n
+                key(i)  = INT(MINVAL(self % faceUnshared(i) % facePoints),8)*4294967296_8 + INT(MAXVAL(self % faceUnshared(i) % facePoints),8)
+                perm(i) = i
+            END DO
+            CALL sortIndexByKey(n, key, perm, keyT, permT)
+            i = 1
+            DO WHILE (i .le. n)
+                g1 = i
+                DO WHILE (g1 .lt. n)
+                    IF (key(g1+1) .ne. key(i)) EXIT
+                    g1 = g1 + 1
+                END DO
+                DO t = i+1, g1                                              ! members of the group are in ascending face ID
+                    j = perm(t)
+                    IF (.not. self % faceUnshared (j) % master) CYCLE
+                    DO u = i, t-1
+                        k = perm(u)
+                        IF (.not. self % faceUnshared (k) % master) CYCLE
+                        match = .true.
+                        DO l=1,3,2                                          ! Only need to check 2 points opposite to each other
+                            IF (.not. ANY(self % faceUnshared(k) % facePoints == self % faceUnshared(j) % facePoints(l))) match = .false.
+                        END DO
+                        IF (match) THEN                                      ! Master is Face with lower Face ID
+                            self % faceUnshared(k) % faceNeighbour = self % faceUnshared(j) % faceOwner
+                            self % faceUnshared(j) % faceNeighbour = self % faceUnshared(k) % faceOwner
+                            self % faceUnshared(j) % master = .false.
+                            EXIT
+                        END IF
+                    END DO
+                END DO
+                i = g1 + 1
+            END DO
+            DEALLOCATE(key, keyT, perm, permT)
 
-				DO j=1,	self % nFacesUnshared-1
-					
-					j2 = i+INT((-1_RP)**(j+1_RP)*CEILING(real(j)/2_RP))
-					if (j2.le.0) j2=j2+self % nFacesUnshared
-					if (j2.gt.self % nFacesUnshared) j2=j2-self % nFacesUnshared
-					
-					IF (.not. self % faceUnshared (j2) % master) CYCLE
-					DO k=1,3, 2                                                 ! Only need to check 2 points opposite to each other
-						match = .false.
-						DO l=1,4
-							if (f % facePoints(k).eq.self % faceUnshared(j2) % facePoints(l)) then
-								match = .true.
-								exit
-							end if
-						END DO
-						if (.not.match) EXIT	
-					END DO 
-					
-					IF( match) THEN
-						if (j2.gt.i) EXIT 						  ! Master is Face with lower Face ID 
-						self % faceUnshared(j2) % faceNeighbour = f % faceOwner
-						f % faceNeighbour = self % faceUnshared(j2) % faceOwner
-						f % master = .false.
-						EXIT
-					END IF
-				END DO 
-
-				END ASSOCIATE
-			END DO
-			
 		end subroutine
 !
 !////////////////////////////////////////////////////////////////////////
@@ -826,38 +787,10 @@ MODULE foamMeshStorageConverter
             INTEGER         :: i,j,k
             INTEGER         :: nStart, nEnd
 
-            k=0
-            nStart=0
-            nEnd=0
-!
-!           Allocate boundaryFace for each faces in FE (including double faces)
-!           -----------------------------------
             ALLOCATE (boundaryFace(1:6*N(1)*N(2)*N(3)))
-!
-!        ---------------
-!        Count Number of Spectra Faces for element eID
-!        ---------------
-!
-            DO i=1,size(boundarySet,2)
-                IF((boundarySet(1,i).EQ.(eID-1)).AND.(k.EQ.0)) THEN
-                    k=1
-                    nStart=i
-                    nEnd  =i
-                ELSE IF((boundarySet(1,i).EQ.(eID-1)).AND.(k.NE.0)) THEN
-                    nEnd  =i
-                ELSE IF (boundarySet(1,i).GT.(eID-1)) THEN
-                    EXIT
-                END IF
-            END DO
-            k=0
-
-!
-!        ---------------
-!        Count Number of Spectra Faces for element eID
-!        ---------------
-!
+            nStart = 1
             boundaryFace(:)=0               ! Fill 0
-            DO i=1, nEnd-nStart+1
+            DO i=1, sizeBoundary
                 SELECT CASE(boundarySet(2,nStart+i-1))
                     CASE(1)
                         DO j=1, N(3)
@@ -891,6 +824,123 @@ MODULE foamMeshStorageConverter
             END DO
 
         END SUBROUTINE finiteElementBoundariesFace
+!
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!   Stable merge sort of perm(1:n) by key(1:n) (keys are moved together with the indexes)
+!
+        SUBROUTINE sortIndexByKey(n, key, perm, keyT, permT)
+            IMPLICIT NONE
+            INTEGER        , INTENT(IN)    :: n
+            INTEGER(KIND=8), INTENT(INOUT) :: key(n), keyT(n)
+            INTEGER        , INTENT(INOUT) :: perm(n), permT(n)
+            INTEGER :: width, lo, mid, hi, i, j, k
+
+            width = 1
+            DO WHILE (width .lt. n)
+                lo = 1
+                DO WHILE (lo .le. n)
+                    mid = MIN(lo+width-1, n)
+                    hi  = MIN(lo+2*width-1, n)
+                    i = lo ; j = mid+1 ; k = lo
+                    DO WHILE ((i .le. mid) .and. (j .le. hi))
+                        IF (key(j) .lt. key(i)) THEN
+                            keyT(k) = key(j) ; permT(k) = perm(j) ; j = j+1
+                        ELSE
+                            keyT(k) = key(i) ; permT(k) = perm(i) ; i = i+1
+                        END IF
+                        k = k+1
+                    END DO
+                    DO WHILE (i .le. mid)
+                        keyT(k) = key(i) ; permT(k) = perm(i) ; i = i+1 ; k = k+1
+                    END DO
+                    DO WHILE (j .le. hi)
+                        keyT(k) = key(j) ; permT(k) = perm(j) ; j = j+1 ; k = k+1
+                    END DO
+                    lo = lo + 2*width
+                END DO
+                key(1:n) = keyT(1:n) ; perm(1:n) = permT(1:n)
+                width = width*2
+            END DO
+        END SUBROUTINE sortIndexByKey
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!   Points of list(:) with the same location (max-norm distance <= tol) share the lowest point ID as master.
+!   The points are grouped by a hash of their grid cell (cell size 1e-6); two grids shifted by half a cell are used
+!   so that two points closer than tol always fall in the same cell in at least one of them.
+!   Cost: O(n log n) instead of searching around each point.
+!
+        SUBROUTINE mergeCoincidentPoints(self, mesh, list, nList, tol)
+            IMPLICIT NONE
+            CLASS(foamMesh_t)                       :: self
+            TYPE(Mesh_t)   , INTENT(IN)             :: mesh
+            INTEGER        , INTENT(IN)             :: nList
+            INTEGER        , INTENT(IN)             :: list(nList)
+            REAL(KIND=RP)  , INTENT(IN)             :: tol
+!
+            INTEGER                      :: pass, i, t, s, a, b, g1, pa
+            INTEGER        , ALLOCATABLE :: perm(:), permT(:)
+            INTEGER(KIND=8), ALLOCATABLE :: key(:), keyT(:)
+            INTEGER(KIND=8)              :: ic(3)
+            REAL(KIND=RP)                :: x(3), xa(3), shift
+            REAL(KIND=RP)  , PARAMETER   :: h = 1.0e-6_RP
+
+            IF (nList .le. 0) RETURN
+            ALLOCATE(key(nList), keyT(nList), perm(nList), permT(nList))
+
+            DO pass = 1, 2
+                shift = 0.0_RP
+                IF (pass .eq. 2) shift = 0.5_RP
+                DO i = 1, nList
+                    pa = list(i)
+                    x  = mesh % elements (self % horsesPoints(pa) % eID) % xOut (:, self % horsesPoints(pa) % i, self % horsesPoints(pa) % j, self % horsesPoints(pa) % k)
+                    ic = FLOOR(x/h + shift, KIND=8)
+                    key(i)  = ic(1)*73856093_8 + ic(2)*19349663_8 + ic(3)*83492791_8
+                    perm(i) = i
+                END DO
+                CALL sortIndexByKey(nList, key, perm, keyT, permT)
+
+                i = 1
+                DO WHILE (i .le. nList)
+                    g1 = i
+                    DO WHILE (g1 .lt. nList)
+                        IF (key(g1+1) .ne. key(i)) EXIT
+                        g1 = g1 + 1
+                    END DO
+                    DO t = i+1, g1                                          ! members of a group are in ascending point ID
+                        b = list(perm(t))
+                        IF (.not. self % horsesPoints(b) % master) CYCLE
+                        x = mesh % elements (self % horsesPoints(b) % eID) % xOut (:, self % horsesPoints(b) % i, self % horsesPoints(b) % j, self % horsesPoints(b) % k)
+                        DO s = i, t-1
+                            a  = list(perm(s))
+                            xa = mesh % elements (self % horsesPoints(a) % eID) % xOut (:, self % horsesPoints(a) % i, self % horsesPoints(a) % j, self % horsesPoints(a) % k)
+                            IF (MAXVAL(ABS(xa-x)) .le. tol) THEN
+                                IF (self % horsesPoints(a) % master) THEN
+                                    self % horsesPoints(b) % copyID = a
+                                ELSE
+                                    self % horsesPoints(b) % copyID = self % horsesPoints(a) % copyID
+                                END IF
+                                self % horsesPoints(b) % master = .false.
+                                EXIT
+                            END IF
+                        END DO
+                    END DO
+                    i = g1 + 1
+                END DO
+            END DO
+!
+!           copyID must point to a master: resolve chains (copyID < point ID, points visited in ascending order)
+!           ------------------------------------------------------------------------------------------------
+            DO i = 1, nList
+                pa = list(i)
+                IF (.not. self % horsesPoints(pa) % master) THEN
+                    self % horsesPoints(pa) % copyID = self % horsesPoints( self % horsesPoints(pa) % copyID ) % copyID
+                END IF
+            END DO
+            DEALLOCATE(key, keyT, perm, permT)
+        END SUBROUTINE mergeCoincidentPoints
 !
 END MODULE foamMeshStorageConverter
 !
