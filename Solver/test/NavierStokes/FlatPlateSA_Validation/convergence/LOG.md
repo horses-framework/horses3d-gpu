@@ -32,6 +32,9 @@ Same test on the other meshes (after 7000 s of N = 4 + N = 2 time; x-momentum / 
 On M2 the gain is ~25 %; on R1 the N = 2 stage gets through the initial transient faster but the
 run then sits on the same plateau (x-mom ≈ 10, dt ≈ 1e-2) as H, so the resolved stall is not a
 start-up issue.
+Final (4 h runs): P_M2 reaches x-mom 1e-2 at 10 040 s and 1e-3 at 11 770 s (G never got below 6e-2 in
+10 350 s). P_R1 is at x-mom 3.7 after 14 200 s. The direct R1 chain (H → Hc → Hc2 → Hc3, 4
+restarts) reaches x-mom 1 at 4.6 h, 1e-2 at 8.3 h and 3e-3 at 10.2 h, with dt 1e-3–1e-2 throughout.
 
 * The N = 2 stage must be **short**: a first attempt with 200 N = 2 steps reached residual 0.06 after
   ~40 steps and then drifted to residual ≈ 6 with dt ≈ 5e-5 (the N = 2 solution on these

@@ -141,7 +141,7 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 `figs/residuals_F.png`: from the N = 1 start-up, the M1 modeled case (672 elements, N = 4, 201 600
 dofs) reduces the x-momentum residual from 1e3 to 1e-2 and the turbulence residual from 1e5 to 1 in
 about 2.1 h on one core (BDF1 + SER, Block-Jacobi). M2 (1008 elements) is ~40 % slower. The resolved
-R1 (1152 elements, AR_w ≈ 4000) stalls at x-momentum ≈ 10 with dt ≈ 1e-2.
+R1 (1152 elements, AR_w ≈ 4000) sits at x-momentum ≈ 10 for ~2 h with dt ≈ 1e-2 and then converges slowly (see below).
 From a partially converged M1 N = 4 state (x-momentum ≈ 2, turbulence ≈ 20), Block-Jacobi + SER
 reaches x-momentum 1.4e-4 and turbulence 2e-4 in a further 1.9 h (`figs/residuals_L.png`): the
 asymptotic rate is about one decade per 15–20 min on one core.
@@ -149,6 +149,10 @@ Order sequencing helps: inserting 40 SER steps at N = 2 (about 2 min) between th
 N = 4 reaches x-momentum 1e-2 in 4900 s instead of 7060 s and 1e-3 in 6300 s (LOG finding 14).
 Keep the intermediate stage short; long N = 2 runs drift. On M2 the gain is ~25 %; on the resolved R1
 it does not help (same plateau at x-momentum ≈ 10).
+With 4 h on one core, M2 with the N = 2 stage reaches x-momentum 1e-3 (11 800 s). The resolved R1 does
+converge, but slowly: x-momentum 1e-2 after 8.3 h and 3e-3 after 10.2 h (dt stays at 1e-3–1e-2, i.e.
+the stiffness of the AR_w ≈ 4000 wall cells limits the pseudo-time step; Block-Jacobi does not couple
+them in the wall-normal direction). Wall-modeled meshes are ~4–5× cheaper to converge.
 
 ## 4. Non-smooth terms (kinks) and what was changed
 | term | issue | action |

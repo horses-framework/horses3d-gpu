@@ -19,7 +19,7 @@ runs = [  # label, chain of run dirs, color, style
     ('M2 modeled, Block-Jacobi + ft2/rmax10 (G)', ['G_M2_bj'], '#00b894', '-'),
     ('M2 modeled, 40 steps at N = 2 first (P)', ['P_M2_n2'], '#00b894', '--'),
     ('R1 resolved, 40 steps at N = 2 first (P)', ['P_R1_n2'], '#6a4ce2', '--'),
-    ('R1 resolved, Block-Jacobi + ft2/rmax10 (H)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj'], '#6a4ce2', '-'),
+    ('R1 resolved, Block-Jacobi + ft2/rmax10 (H)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj', 'Hc3_R1_bj'], '#6a4ce2', '-'),
 ]
 plt.rcParams.update({'font.size': 10, 'axes.edgecolor': '#999', 'xtick.color': '#666', 'ytick.color': '#666'})
 fig, axs = plt.subplots(1, 2, figsize=(13, 4.8), sharex=True)
