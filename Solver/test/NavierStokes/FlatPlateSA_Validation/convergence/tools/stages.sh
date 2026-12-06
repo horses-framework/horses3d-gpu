@@ -46,7 +46,7 @@ for st in $stages; do
     rst=("restart=.false.")
   else
     rst=("restart=.true." "restart file name=\"RESULTS/$prev.hsol\"")
-    [ $prevN != $N ] && rst+=("restart polorder=$prevN")
+    [ $prevN != $N ] && rst+=("restart polorder=$prevN" "restart polorder k=1")
   fi
   python3 $T/gen.py s$k.control $mesh "${common[@]}" "${args[@]}" "${rst[@]}" \
           "solution file name=\"RESULTS/s$k.hsol\"" "Number of time steps=$n" "${SERARGS[@]}" "${extra[@]}"
