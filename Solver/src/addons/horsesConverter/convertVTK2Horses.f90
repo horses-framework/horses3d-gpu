@@ -177,7 +177,7 @@ MODULE convertVTK2Horses
 			perm(i) = i
 		 end do
 		 call buildKDTree(perm, VTKresult % x % data, 1, nPts, 0)
-		 call vtkCheckPoints("after building the kd-tree", VTKresult % x % data)
+		 call checkVTKPoints("after building the kd-tree", VTKresult % x % data)
 
 		 write(STD_OUT,'(30X,A,A30)') "->","Looking for element points: "
 		 counter=0
@@ -260,7 +260,7 @@ MODULE convertVTK2Horses
 		 end if
 !$omp end critical (worstNode)
 !$omp end parallel
-		call vtkCheckPoints("after the search", VTKresult % x % data)
+		call checkVTKPoints("after the search", VTKresult % x % data)
 		deallocate(perm)
 		close(fidBad)
 !
@@ -413,5 +413,17 @@ MODULE convertVTK2Horses
          END IF
       END SUBROUTINE nearestKDTree
 
+
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Debug: number of VTK points with y < -1e-6 (none expected in a half-model) and one sample point
+      SUBROUTINE checkVTKPoints(label, pts)
+         IMPLICIT NONE
+         CHARACTER(len=*), INTENT(in) :: label
+         REAL(KIND=RP)   , INTENT(in) :: pts(:,:)
+         write(STD_OUT,'(15X,A,A,A,I10,A,3ES13.5)') "check ", label, ": points with y<-1e-6 = ", count(pts(2,:).lt.-1.0e-6_RP), &
+                                                    "; point 89212 = ", pts(:,min(89212,size(pts,2)))
+      END SUBROUTINE checkVTKPoints
 
 END MODULE convertVTK2Horses
