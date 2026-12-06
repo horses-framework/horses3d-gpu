@@ -17,11 +17,11 @@ wall-modeled (Reichardt wall model) and wall-resolved.
 | Viscous scheme | BR1 + Gauss–Lobatto (IP diverges with GL nodes and collapses dt at N ≥ 2 with Gauss nodes) |
 | Wall treatment | wall-modeled: ~5 orders of residual drop in ~2 h (1 core, 672 elements, N = 4); resolved (AR_w ≈ 4000) stalls with Block-Jacobi |
 | Mesh | Sec. 2: dx_LE ≈ 1e-3 L, streamwise growth ≤ 1.2 capped at dx ≈ 0.1 L, 6–8 elements across δ99, modeled h_w⁺ ≈ 100 |
-| Start-up | N = 1, explicit RK + local time stepping (CFL 0.9), ~3000 iterations (the N = 1 implicit solver stalls at dt ~ 2e-4) |
+| Start-up | N = 1, explicit RK + local time stepping (CFL 0.9), ~3000 iterations (the N = 1 implicit solver stalls at dt ~ 2e-4), then 40 SER steps at N = 2 (−30 % N = 4 time, LOG 14) |
 | Main solver | N = 4, BDF1 pseudo-transient, 1 Newton iteration, SER with step rejection (`implicit ser = .true.`, `ser min growth = 1.25`), initial dt 1e-3 |
 | Linear solver | matrix-free GMRES (restart 30, max 300) + Block-Jacobi (analytical diagonal blocks), default tolerance |
 | Robustness | `autosave interval = 20` (restartable), one run per ~3 GB of memory |
-| Do not use | FAS with RK smoothers at N = 4, BIRK5, alternating FAS/JFNK, blind dt ramps, Block-SGS/ILU on the approximate BR1 neighbour blocks at N ≥ 2 |
+| Do not use | FAS with RK smoothers at N = 4, BIRK5, alternating FAS/JFNK, blind dt ramps, Block-SGS/ILU on the approximate BR1 neighbour blocks at N ≥ 2, two-level p-multigrid (LOG 13), long N = 2 stages |
 
 ## 2. Meshing for DG RANS
 
@@ -145,6 +145,9 @@ R1 (1152 elements, AR_w ≈ 4000) stalls at x-momentum ≈ 10 with dt ≈ 1e-2.
 From a partially converged M1 N = 4 state (x-momentum ≈ 2, turbulence ≈ 20), Block-Jacobi + SER
 reaches x-momentum 1.4e-4 and turbulence 2e-4 in a further 1.9 h (`figs/residuals_L.png`): the
 asymptotic rate is about one decade per 15–20 min on one core.
+Order sequencing helps: inserting 40 SER steps at N = 2 (about 2 min) between the N = 1 start-up and
+N = 4 reaches x-momentum 1e-2 in 4900 s instead of 7060 s and 1e-3 in 6300 s (LOG finding 14).
+Keep the intermediate stage short; long N = 2 runs drift.
 
 ## 4. Non-smooth terms (kinks) and what was changed
 | term | issue | action |

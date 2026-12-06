@@ -14,6 +14,22 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 14. Order sequencing N = 1 → 2 → 4 cuts the N = 4 cost by ~30 % (M1)
+From the same N = 1 start-up state as F1 (`stages.sh ... "ser:1e-3:40:2 ser:0.01:100000:4"`, run P):
+
+| run | x-mom < 1 | < 1e-1 | < 1e-2 | < 1e-3 | after 7000 s (x-mom / turb.) |
+|---|---|---|---|---|---|
+| F1: N = 1 → 4 | 3881 s | 5963 s | 7059 s | – | 1e-2 / 1.5 |
+| P: N = 1 → 2 (40 steps, 106 s) → 4 | 2855 s | 4244 s | 4905 s | 6278 s | 2.4e-4 / 0.34 |
+
+* The N = 2 stage must be **short**: a first attempt with 200 N = 2 steps reached residual 0.06 after
+  ~40 steps and then drifted to residual ≈ 6 with dt ≈ 5e-5 (the N = 2 solution on these
+  wall-modeled meshes is not well behaved; it only serves to transfer a smoother start to N = 4).
+* `stages.sh` restarts with a different order now set `restart polorder k = 1` (commit a21a38b):
+  without it the 2 → 4 restart read the file as Nz = 2 and stopped.
+* One sample only: the run-to-run variability of the N = 4 transient is large (compare L_bj vs F1c,
+  which continue similar F1 states at very different rates).
+
 ### 13. Two-level p-multigrid preconditioner and linear tolerance (commit de5c256)
 `preconditioner = "p-multigrid"`: fine Block-Jacobi smoothing, coarse N = 1 child sem with the
 analytical Jacobian incl. (approximate BR1) neighbour blocks, PETSc ILU(1) coarse solve.
