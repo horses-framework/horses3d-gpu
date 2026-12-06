@@ -163,7 +163,7 @@ endif
 # kernels back to Fortran lines. See 'make profile-help'.
 ifeq ($(PROFILE),YES)
   ifeq ($(FC),nvfortran)
-    FFLAGS+= -gopt -traceback -gpu=lineinfo
+    FFLAGS+= -gopt -gpu=lineinfo
   else
     $(warning PROFILE=YES only adds flags for COMPILER=nvfortran; ignored for $(FC))
   endif
@@ -611,27 +611,25 @@ endif
 	@echo
 
 profile-help: FORCE
-	@echo "HORSES3D GPU profiling (build with: make <target> COMPILER=nvfortran PROFILE=YES)"
-	@echo "Only the time integration is captured (cudaProfilerStart/Stop in main.f90)."
+	@echo "GPU profiling build:  make ns COMPILER=nvfortran PROFILE=YES"
+	@echo "Step-by-step guide:   test/NavierStokes/TaylorGreenProfiling/README.md"
+	@echo "Run the commands below from that folder, after building its SETUP."
+	@echo "nsys and ncu record only the time loop (main.f90 calls cudaProfilerStart/Stop around it)."
 	@echo ""
-	@echo "1) Timeline: kernels, idle gaps, transfers, VRAM alloc/free (Nsight Systems)"
-	@echo "   nsys profile -o horses_nsys --trace=cuda,openacc,nvtx,osrt \\"
-	@echo "        --cuda-memory-usage=true --capture-range=cudaProfilerApi \\"
-	@echo "        --capture-range-end=stop --force-overwrite=true ./horses3d.ns case.control"
-	@echo "   nsys stats -r cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum horses_nsys.nsys-rep"
-	@echo "   nsys analyze -r gpu_gaps,gpu_time_util horses_nsys.nsys-rep   # GPU idle time"
-	@echo "   nsys-ui horses_nsys.nsys-rep                                 # interactive timeline"
+	@echo "Quick summary, no profiler:"
+	@echo "  NVCOMPILER_ACC_TIME=1 ./horses3d.ns TaylorGreenProfiling.control"
 	@echo ""
-	@echo "2) Single-kernel detail: occupancy, bandwidth, stalls (Nsight Compute)"
-	@echo "   ncu --profile-from-start off --set full -k regex:<kernel> \\"
-	@echo "       --launch-skip 10 --launch-count 5 -o horses_ncu ./horses3d.ns case.control"
-	@echo "   ncu-ui horses_ncu.ncu-rep"
+	@echo "Timeline with Nsight Systems (kernels, GPU idle time, transfers):"
+	@echo "  nsys profile -o tgv --trace=cuda,openacc,nvtx,osrt \\"
+	@echo "       --capture-range=cudaProfilerApi --capture-range-end=stop \\"
+	@echo "       --force-overwrite=true ./horses3d.ns TaylorGreenProfiling.control"
+	@echo "  nsys stats tgv.nsys-rep"
+	@echo "  nsys analyze -r gpu_gaps:gap=1,gpu_time_util tgv.nsys-rep"
+	@echo "  Add --cuda-memory-usage=true to follow GPU memory (the run gets slower)."
 	@echo ""
-	@echo "3) Quick look, no profiler: NVCOMPILER_ACC_TIME=1 ./horses3d.ns case.control"
-	@echo ""
-	@echo "Interpreting: top of cuda_gpu_kern_sum = optimization targets; large gpu_gaps"
-	@echo "= GPU idle (host work/sync); many small HtoD/DtoH copies in the time loop = data"
-	@echo "not resident on the GPU. Keep runs short (few time steps)."
+	@echo "One kernel in depth with Nsight Compute (take the name from nsys stats):"
+	@echo "  ncu --profile-from-start off -k regex:<kernel> --launch-skip 10 --launch-count 1 \\"
+	@echo "      --set full --import-source yes -o kernel -f ./horses3d.ns TaylorGreenProfiling.control"
 
 ## Dummy target to make sure a rule is executed
 FORCE:

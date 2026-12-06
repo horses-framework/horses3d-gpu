@@ -71,3 +71,9 @@ horsesConverter
 
 #ford
 doc/doc_output
+
+# NVIDIA Nsight profiler output
+*.nsys-rep
+*.qdstrm
+*.ncu-rep
+*.sqlite
