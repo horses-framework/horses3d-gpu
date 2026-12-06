@@ -153,7 +153,7 @@ N = 4 reaches x-momentum 1e-2 in 4900 s instead of 7060 s and 1e-3 in 6300 s (LO
 Keep the intermediate stage short; long N = 2 runs drift. On M2 the gain is ~25 %; on the resolved R1
 it does not help (same plateau at x-momentum ≈ 10).
 With 4 h on one core, M2 with the N = 2 stage reaches x-momentum 1e-3 (11 800 s). The resolved R1 does
-converge, but slowly: x-momentum 1e-2 after 8.3 h and 3e-3 after 10.2 h (dt stays at 1e-3–1e-2, i.e.
+converge, but slowly: x-momentum 1e-2 after 8.3 h and 3e-3 after 10.2 h, then plateaus there (11.3 h) (dt stays at 1e-3–1e-2, i.e.
 the stiffness of the AR_w ≈ 4000 wall cells limits the pseudo-time step; Block-Jacobi does not couple
 them in the wall-normal direction). Wall-modeled meshes are ~4–5× cheaper to converge.
 
