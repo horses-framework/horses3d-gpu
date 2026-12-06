@@ -147,7 +147,8 @@ reaches x-momentum 1.4e-4 and turbulence 2e-4 in a further 1.9 h (`figs/residual
 asymptotic rate is about one decade per 15–20 min on one core.
 Order sequencing helps: inserting 40 SER steps at N = 2 (about 2 min) between the N = 1 start-up and
 N = 4 reaches x-momentum 1e-2 in 4900 s instead of 7060 s and 1e-3 in 6300 s (LOG finding 14).
-Keep the intermediate stage short; long N = 2 runs drift.
+Keep the intermediate stage short; long N = 2 runs drift. On M2 the gain is ~25 %; on the resolved R1
+it does not help (same plateau at x-momentum ≈ 10).
 
 ## 4. Non-smooth terms (kinks) and what was changed
 | term | issue | action |

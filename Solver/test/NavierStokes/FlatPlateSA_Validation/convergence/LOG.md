@@ -14,13 +14,24 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
-### 14. Order sequencing N = 1 → 2 → 4 cuts the N = 4 cost by ~30 % (M1)
+### 14. Order sequencing N = 1 → 2 → 4 cuts the N = 4 cost by 25–30 % on wall-modeled meshes
 From the same N = 1 start-up state as F1 (`stages.sh ... "ser:1e-3:40:2 ser:0.01:100000:4"`, run P):
 
 | run | x-mom < 1 | < 1e-1 | < 1e-2 | < 1e-3 | after 7000 s (x-mom / turb.) |
 |---|---|---|---|---|---|
 | F1: N = 1 → 4 | 3881 s | 5963 s | 7059 s | – | 1e-2 / 1.5 |
 | P: N = 1 → 2 (40 steps, 106 s) → 4 | 2855 s | 4244 s | 4905 s | 6278 s | 2.4e-4 / 0.34 |
+
+Same test on the other meshes (after 7000 s of N = 4 + N = 2 time; x-momentum / turbulence):
+
+| mesh | direct N = 1 → 4 | with 40 steps at N = 2 |
+|---|---|---|
+| M2 (modeled, 1008 el.) | x-mom < 1 at 6148 s; 0.67 / 49 | x-mom < 1 at 4700 s; 0.45 / 15 |
+| R1 (resolved, 1152 el.) | x-mom < 10 at 7537 s; 12 / 270 | x-mom < 10 at 1874 s; 10 / 240 |
+
+On M2 the gain is ~25 %; on R1 the N = 2 stage gets through the initial transient faster but the
+run then sits on the same plateau (x-mom ≈ 10, dt ≈ 1e-2) as H, so the resolved stall is not a
+start-up issue.
 
 * The N = 2 stage must be **short**: a first attempt with 200 N = 2 steps reached residual 0.06 after
   ~40 steps and then drifted to residual ≈ 6 with dt ≈ 5e-5 (the N = 2 solution on these

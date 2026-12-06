@@ -13,10 +13,12 @@ import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 D = sys.argv[1].rstrip('/') + '/'
 runs = [  # label, chain of run dirs, color, style
     ('M1 modeled, Block-Jacobi + ft2/rmax10 (F1)', ['F1_M1_bj', 'F1c_M1_bj'], '#257de0', '-'),
-    ('M1 modeled, 40 SER steps at N = 2 first, then N = 4 (P)', ['P_M1_n2'], '#f2a600', '-'),
+    ('M1 modeled, 40 SER steps at N = 2 first, then N = 4 (P)', ['P_M1_n2'], '#257de0', '--'),
     ('M1 modeled, Block-Jacobi + ft2/rmax10, leaky binary (E7)', ['E7_M1_ft2'], '#257de0', ':'),
     ('M1 modeled, Block-SGS (approx. BR1 blocks) (F2)', ['F2_M1_sgs'], '#ec4647', '-'),
     ('M2 modeled, Block-Jacobi + ft2/rmax10 (G)', ['G_M2_bj'], '#00b894', '-'),
+    ('M2 modeled, 40 steps at N = 2 first (P)', ['P_M2_n2'], '#00b894', '--'),
+    ('R1 resolved, 40 steps at N = 2 first (P)', ['P_R1_n2'], '#6a4ce2', '--'),
     ('R1 resolved, Block-Jacobi + ft2/rmax10 (H)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj'], '#6a4ce2', '-'),
 ]
 plt.rcParams.update({'font.size': 10, 'axes.edgecolor': '#999', 'xtick.color': '#666', 'ytick.color': '#666'})
