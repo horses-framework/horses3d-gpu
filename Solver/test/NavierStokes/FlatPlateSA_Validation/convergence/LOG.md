@@ -14,6 +14,19 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 15. Resolved R1 plateau (x-mom ≈ 3e-3) is not a linear-tolerance issue
+Two 7000 s continuations from the same R1 state (Hc3 autosave 3680, x-mom 3e-3, turb. 2.5):
+
+| linear tolerance | steps (rejected) | GMRES its | x-mom (min) | turbulence |
+|---|---|---|---|---|
+| default (`linsolver tol factor` 0.5) | 110 (4) | 13 446 | 2.7e-3 (1.9e-3) | 1.8 |
+| `linsolver rel tol = 1e-2` | 237 (9) | 8 871 | 6.2e-3 (2.9e-3) | 1.1 |
+
+Neither breaks the plateau; dt stays at 1.5–5e-3. (The rel-tol run takes fewer GMRES iterations per
+step early on, so this key is not uniformly "tighter" than the default when ‖R‖ is small.) The R1
+plateau is attributed to the missing wall-normal coupling in the Block-Jacobi preconditioner and/or a
+local non-smooth feature; it needs a coupled preconditioner (REPORT §5).
+
 ### 14. Order sequencing N = 1 → 2 → 4 cuts the N = 4 cost by 25–30 % on wall-modeled meshes
 From the same N = 1 start-up state as F1 (`stages.sh ... "ser:1e-3:40:2 ser:0.01:100000:4"`, run P):
 

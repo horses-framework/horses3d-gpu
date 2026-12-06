@@ -173,7 +173,8 @@ All options are off by default (backward compatible). Their analytical Jacobians
 against finite differences (unit test `Components/AnalyticalJacobian`).
 
 ## 5. Open items
-* Resolved meshes: Block-Jacobi converges but ~4–5× slower than wall-modeled (dt limited to 1e-3–1e-2);
+* Resolved meshes: plateau at x-momentum ≈ 3e-3 after ~10 h, unchanged by a different linear
+  tolerance (LOG finding 15). Block-Jacobi converges but ~4–5× slower than wall-modeled (dt limited to 1e-3–1e-2);
   needs a preconditioner that couples the thin wall elements
   (accurate BR1 neighbour blocks, or line-implicit/p-multigrid with an exact coarse operator).
 * Accurate BR1 off-diagonal Jacobian blocks (the compact approximation is the limiting factor for
