@@ -22,19 +22,26 @@
 !     inverse of the sort's map. The points span [0, 100]: the initial covariances (the identity)
 !     are then narrow next to the distances between the blobs, and EM keeps each cluster on the
 !     blob it starts from. In [0, 1], EM reorders the clusters by itself and the sort is a swap.
+!  6. As 5, with too few EM iterations, so that the fit falls back to k-means: each centroid must
+!     keep its blob's weight and covariance. Fails if the k-means map is applied inverted.
+!  7. The sort of sort_clusters (BubblesortWithFriend) on distances below 1 in decreasing order,
+!     as in the sensor, whose features are rescaled to [0, 1]. Fails if the keys are swapped
+!     through an integer, which truncates them to 0 or 1.
 !
 program TestGMMClustering
    use SMConstants,      only: RP
    use MPI_Process_Info, only: MPI_Process
    use Clustering,       only: GMM_t, clustering_set_seed
+   use Utilities,        only: BubblesortWithFriend
    implicit none
 
    integer, parameter :: nA = 9000, nB = 1000, n = nA + nB
    integer, parameter :: n3(3) = [6000, 2000, 2000]
    real(RP)           :: x(2, n), c0(2, 2)
    real(RP)           :: x3(2, sum(n3)), c3(2, 3)
-   integer            :: seed, nfail
-   type(GMM_t)        :: gmm1, gmm2, gmm3, gmm4, gmm5
+   real(RP)           :: keys(4)
+   integer            :: seed, nfail, idx(4)
+   type(GMM_t)        :: gmm1, gmm2, gmm3, gmm4, gmm5, gmm6
 
    call MPI_Process % Init
 
@@ -93,6 +100,31 @@ program TestGMMClustering
    call gmm5 % fit(x3, adapt=.false.)   ! fit accepts centroids only once it has clusters
    call gmm5 % fit(x3, centroids=c3, reset=.true., adapt=.false.)
    call check_assignment3(gmm5)
+
+   call gmm6 % init(2, 3, maxiters=2)
+   call gmm6 % fit(x3, adapt=.false.)   ! fit accepts centroids only once it has clusters
+   call gmm6 % fit(x3, centroids=c3, reset=.true., adapt=.false.)
+   if (.not. gmm6 % with_kmeans) then
+      print "(A)", "   FAILED [6. k-means fallback, three clusters] the fit converged: lower maxiters"
+      nfail = nfail + 1
+   elseif (gmm6 % nclusters /= 3) then
+      print "(A,I0)", "   FAILED [6. k-means fallback, three clusters] clusters left: ", gmm6 % nclusters
+      nfail = nfail + 1
+   elseif (.not. (gmm6 % g % mu(1,1) < gmm6 % g % mu(1,2) .and. gmm6 % g % mu(1,2) < gmm6 % g % mu(1,3) .and. &
+                  gmm6 % g % logtau(1) > maxval(gmm6 % g % logtau(2:3)) .and. &
+                  gmm6 % g % logdet(1) < gmm6 % g % logdet(3) .and. gmm6 % g % logdet(3) < gmm6 % g % logdet(2))) then
+      print "(A,9ES11.3)", "   FAILED [6. k-means fallback, three clusters] mu(1,:), logtau, logdet: ", &
+                           gmm6 % g % mu(1,1:3), gmm6 % g % logtau(1:3), gmm6 % g % logdet(1:3)
+      nfail = nfail + 1
+   end if
+
+   keys = [0.7220_RP, 0.6408_RP, 0.5742_RP, 0.4970_RP]
+   idx  = [1, 2, 3, 4]
+   call BubblesortWithFriend(keys, idx)
+   if (any(idx /= [4, 3, 2, 1]) .or. any(keys /= [0.4970_RP, 0.5742_RP, 0.6408_RP, 0.7220_RP])) then
+      print "(A,4I2,A,4F8.4)", "   FAILED [7. sort of the distances] order:", idx, ", keys:", keys
+      nfail = nfail + 1
+   end if
 
    call MPI_Process % Close
 
