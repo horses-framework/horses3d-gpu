@@ -46,8 +46,18 @@ analytical Jacobian incl. (approximate BR1) neighbour blocks, PETSc ILU(1) coars
   With the default (loose, 0.5·‖R‖) tolerance the p-multigrid steps increase the residual
   although GMRES converges: a few p-multigrid iterations remove the smooth error but leave the
   local (stiff) part that Block-Jacobi removes first. With `linsolver rel tol = 1e-2` the steps are
-  good. A 2-hour comparison p-multigrid (rel tol 1e-2) vs Block-Jacobi (default) from the same
-  state is running (L_pmg, L_bj).
+  good.
+* **2-hour comparison from the same M1 N = 4 state** (L_bj vs L_pmg, `figs/residuals_L.png`,
+  `tools/cmpplotL.py`): Block-Jacobi (default tol.) takes x-momentum 2.3 → 1.4e-4 and turbulence
+  20 → 2e-4 in 1.9 h (131 steps, 26 550 GMRES its). p-multigrid (1/1, rel tol 1e-2) stalls at
+  x-momentum ≈ 0.1–0.3, turbulence ≈ 1 (105 steps, 10 041 GMRES its, 0.65 s/it vs 0.26 s/it,
+  frequent "linear solver did not converge" rejections at 300 its). Per GMRES iteration the two are
+  similar up to residual 0.1 (right panel), but p-multigrid is 2.5× more expensive per iteration and
+  its steps stay small. **Verdict: the two-level p-multigrid with the approximate N = 1 coarse
+  Jacobian does not pay off; Block-Jacobi + SER remains the recommendation.** Probable reasons:
+  the coarse operator (approximate BR1 neighbour blocks, re-discretised at N = 1) is not consistent
+  with the Galerkin projection of the N = 4 operator, and a Block-Jacobi smoother is weak for the
+  stretched wall cells.
 * Re-evaluating F(Ur) after the coarse Jacobian (commit 13200d4) did not change this.
 
 ### 12. Block-SGS with approximate BR1 neighbour blocks diverges at N = 4

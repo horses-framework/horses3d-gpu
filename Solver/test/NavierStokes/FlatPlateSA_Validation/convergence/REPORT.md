@@ -131,8 +131,10 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
   The full CSR Jacobian also costs ~3.6 GB at N = 4 on 672 elements (ILU(k) 2–4× more).
 * **Two-level p-multigrid** (`preconditioner = "p-multigrid"`): Block-Jacobi smoothing at N = 4,
   N = 1 coarse level with the analytical Jacobian and PETSc ILU(1). It cuts GMRES iterations by
-  2–3×, but needs `linsolver rel tol = 1e-2` (with the loose default its steps are poor). Whether
-  it pays off in wall time is being measured (LOG finding 13).
+  2–3×, but needs `linsolver rel tol = 1e-2` (with the loose default its steps are poor), each
+  iteration costs 2.5× more, and in a 2-hour run from the same state it stalls at residual ≈ 0.1
+  while Block-Jacobi converges to 1e-4 (`figs/residuals_L.png`, LOG finding 13). **Not recommended**
+  in its current form; a Galerkin coarse operator (R·A·P of the exact fine blocks) would be needed.
 * Build with PETSc: `make ... WITH_PETSC=YES PETSC_DIR=/usr/lib/petsc PETSC_ARCH=` (system PETSc 3.19).
 
 ### 3.5 Measured cost (provisional)
@@ -140,6 +142,9 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 dofs) reduces the x-momentum residual from 1e3 to 1e-2 and the turbulence residual from 1e5 to 1 in
 about 2.1 h on one core (BDF1 + SER, Block-Jacobi). M2 (1008 elements) is ~40 % slower. The resolved
 R1 (1152 elements, AR_w ≈ 4000) stalls at x-momentum ≈ 10 with dt ≈ 1e-2.
+From a partially converged M1 N = 4 state (x-momentum ≈ 2, turbulence ≈ 20), Block-Jacobi + SER
+reaches x-momentum 1.4e-4 and turbulence 2e-4 in a further 1.9 h (`figs/residuals_L.png`): the
+asymptotic rate is about one decade per 15–20 min on one core.
 
 ## 4. Non-smooth terms (kinks) and what was changed
 | term | issue | action |
