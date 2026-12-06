@@ -84,14 +84,45 @@ jobs:
           SBATCH_EOF
 
           job_id=$(sbatch --uid=$CI_USER --parsable run_test.sh)
-          while squeue -j $job_id 2>/dev/null | grep -q $job_id; do sleep 10; done
+          echo "[$(date +%T)] Submitted SLURM job '${job_name}' with id '${job_id}'"
+          if [ -z "$job_id" ]; then
+            echo "sbatch did not return a job id"
+            exit 1
+          fi
 
-          cat slurm-${job_id}.out
+          # Cancelling a GitHub run does not cancel the SLURM job: do it here, also on time-out
+          # ("wait" so that the trap runs at once and not when the sleep ends)
+          trap 'scancel "$job_id" 2>/dev/null || true' EXIT INT TERM
+
+          max_wait=1800   # seconds in the queue plus running; the job itself has a 15 min limit
+          waited=0
+          while squeue -j "$job_id" -h 2>/dev/null | grep -q .; do
+            if [ $((waited % 60)) -eq 0 ]; then
+              echo "[$(date +%T)] job ${job_id}: $(squeue -j "$job_id" -h -o '%T (%r), running time %M' 2>/dev/null)," \
+                   "$(squeue -p gpu -h -t R 2>/dev/null | wc -l) job(s) running in the gpu partition"
+            fi
+            if [ $waited -ge $max_wait ]; then
+              echo "Time-out: job ${job_id} did not finish in ${max_wait} s"
+              scontrol show job "$job_id" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 10 &
+            wait $!
+            waited=$((waited + 10))
+          done
+          echo "[$(date +%T)] job ${job_id} is no longer in the queue"
+
+          if [ -f "slurm-${job_id}.out" ]; then
+            cat "slurm-${job_id}.out"
+          else
+            echo "slurm-${job_id}.out was not created"
+          fi
 
           # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
-          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
+          timeout 120 sacct -j "$job_id" --format=JobID,State,ExitCode,Elapsed --noheader || echo "sacct failed or timed out"
+          exit_code=$(timeout 120 sacct -j "$job_id" --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
           if [ "$exit_code" != "0" ]; then
-            echo "Test failed with exit code: $exit_code"
+            echo "Test failed with exit code: '${exit_code}'"
             exit 1
           fi
           RUNNER_EOF
@@ -166,45 +197,48 @@ jobs:
           make addons ADDONS=horses2tecplot COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
         if: '!cancelled()'
 
-      - name: Run NS Cylinder (surface wall variables) for horses2plt
+      # horses2plt is built here with COMM=PARALLEL, so it calls MPI_Init: it cannot be run in the shell
+      # of the runner (OpenMPI does not start there). The simulation, the conversions and the checks
+      # run together in one SLURM job, through "mpirun -np 1" as the solver. The directories MESH and
+      # RESULTS are created by the job itself: it runs as $CI_USER, and directories made by the
+      # runner (root) would not be writable by it.
+      - name: horses2plt - NS Cylinder and surface wall shear stress vector (u_tau_vector, tau, tau_x/y/z)
         working-directory: ./Solver/test/AddOns/horses2plt
         run: |
-          mkdir -p MESH RESULTS/surfaces
           ln -sf ../../../bin/horses3d.ns horses3d.ns
           ln -sf ../../../bin/horses2plt horses2plt
-          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Parallel mpirun -np 1 --bind-to none ./horses3d.ns Cylinder.control
-        if: '!cancelled()'
-
-      - name: horses2plt - surface wall shear stress vector (u_tau_vector, tau, tau_x/y/z)
-        working-directory: ./Solver/test/AddOns/horses2plt
-        run: |
-          source "$GITHUB_WORKSPACE/ci_env.sh"
+          cat > h2plt_wall_shear.sh << 'H2PLT_EOF'
+          set -e
           ulimit -s unlimited
+          mkdir -p MESH RESULTS/surfaces
+          mpirun -np 1 --bind-to none ./horses3d.ns Cylinder.control
           for conv in surface_wall surface_wall_vector surface_wall_vector_dimensionless; do
             rm -f RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec
-            ./horses2plt convert/$conv.convert
+            mpirun -np 1 --bind-to none ./horses2plt convert/$conv.convert
             ./check_tec.sh RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec QUADRILATERAL +u_tau +tau +rho
             if [ "$conv" != "surface_wall" ]; then
               ./check_tec.sh RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec QUADRILATERAL u_tau_x u_tau_y u_tau_z tau_x tau_y tau_z
               python3 check_wall_shear.py RESULTS/surfaces/Cylinder_bc001_0000000020.surf.tec 1.0e-4
             fi
           done
+          H2PLT_EOF
+          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Parallel 'bash h2plt_wall_shear.sh'
         if: '!cancelled()'
 
-      - name: Run NS Cylinder (signed u_tau) for horses2plt
-        working-directory: ./Solver/test/AddOns/horses2plt
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Sign_Parallel mpirun -np 1 --bind-to none ./horses3d.ns CylinderSign.control
-        if: '!cancelled()'
-
-      - name: horses2plt - signed wall shear stress, tau = tau_vector . t3 (normal from the surface mesh)
+      - name: horses2plt - NS Cylinder (signed u_tau) and signed wall shear stress, tau = tau_vector . t3 (normal from the surface mesh)
         working-directory: ./Solver/test/AddOns/horses2plt
         run: |
-          source "$GITHUB_WORKSPACE/ci_env.sh"
+          cat > h2plt_wall_shear_sign.sh << 'H2PLT_EOF'
+          set -e
           ulimit -s unlimited
+          mkdir -p MESH RESULTS/surfaces
+          mpirun -np 1 --bind-to none ./horses3d.ns CylinderSign.control
           rm -f RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec
-          ./horses2plt convert/surface_wall_vector_sign.convert
+          mpirun -np 1 --bind-to none ./horses2plt convert/surface_wall_vector_sign.convert
           ./check_tec.sh RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec QUADRILATERAL +u_tau u_tau_x u_tau_y u_tau_z +tau tau_x tau_y tau_z +rho
           python3 check_wall_shear.py RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec 1.0e-4 --signed --order 3 --aoa 0 90
+          H2PLT_EOF
+          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_Sign_Parallel 'bash h2plt_wall_shear_sign.sh'
         if: '!cancelled()'
 
 ########################################################################
@@ -227,6 +261,294 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/Cylinder
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinder mpirun -np 2 --bind-to none ./horses3d.ns Cylinder.control
         if: '!cancelled()'
+
+#
+# 1b) CYLINDER GRADIENT VARIABLES (state/entropy/energy ground-truth capture)
+# ----------------------------------------------------------------------------
+
+      - name: Build NSCylinderGradVarsState
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsState/SETUP
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+# 1d) CYLINDER PROBE FILE (bulk "#define probe file" block, OpenACC
+#     Monitor_FileProbeKernel path, 2 MPI ranks -> exercises cross-rank
+#     file-probe ownership resolution on GPU. WITH_HDF5 is not configured
+#     on this runner, so the "HDF5" case falls back to the ASCII writer,
+#     but still runs the GPU file-probe kernel on its own control file;
+#     validate.py/validate_resume.py of that case need h5dump and .h5
+#     output, so only the ASCII case is validated here.)
+# ----------------------------------------------------------------------------
+
+      - name: Build NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Fix test directory ownership
+        run: sudo chown -R a.ballout:a.ballout $GITHUB_WORKSPACE
+        if: '!cancelled()'
+
+      - name: Run NSCylinderGradVarsState
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsState
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+
+          cat > run_test.sh << 'EOF'
+          #!/bin/bash
+          #SBATCH --job-name=NSCylinderGradVarsState
+          #SBATCH --ntasks=2
+          #SBATCH --partition=gpu
+          #SBATCH --mem=32G
+          #SBATCH --gres=gpu:2  # number of gpus max 4
+          #SBATCH --time=00:15:00
+
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          mpirun -np 2 --bind-to none ./horses3d.ns CylinderGradVarsState.control
+          EOF
+
+          job_id=$(sbatch --uid=a.ballout --parsable run_test.sh)
+          while squeue -j $job_id 2>/dev/null | grep -q $job_id; do sleep 10; done
+
+          cat slurm-${job_id}.out
+
+          # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
+          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
+          if [ "$exit_code" != "0" ]; then
+            echo "Test failed with exit code: $exit_code"
+            exit 1
+          fi
+        if: '!cancelled()'
+
+      - name: Build NSCylinderGradVarsEntropy
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEntropy/SETUP
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+      - name: Run NSCylinderProbeFileASCII
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileASCII.control
+        if: '!cancelled()'
+
+      - name: Validate NSCylinderProbeFileASCII output
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
+        run: |
+          pip3 install --quiet --user numpy
+          echo "=== RESULTS/probes contents ==="
+          ls -la RESULTS/probes/ || echo "(directory missing)"
+          python3 validate.py RESULTS
+        if: '!cancelled()'
+
+# Analytic linear field (0 time steps): every file-probe value and
+# gradient is compared with the exact field at the probe coordinates.
+
+      - name: Build NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Fix test directory ownership
+        run: sudo chown -R a.ballout:a.ballout $GITHUB_WORKSPACE
+        if: '!cancelled()'
+
+      - name: Run NSCylinderGradVarsEntropy
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEntropy
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+
+          cat > run_test.sh << 'EOF'
+          #!/bin/bash
+          #SBATCH --job-name=NSCylinderGradVarsEntropy
+          #SBATCH --ntasks=2
+          #SBATCH --partition=gpu
+          #SBATCH --mem=32G
+          #SBATCH --gres=gpu:2  # number of gpus max 4
+          #SBATCH --time=00:15:00
+
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          mpirun -np 2 --bind-to none ./horses3d.ns CylinderGradVarsEntropy.control
+          EOF
+
+          job_id=$(sbatch --uid=a.ballout --parsable run_test.sh)
+          while squeue -j $job_id 2>/dev/null | grep -q $job_id; do sleep 10; done
+
+          cat slurm-${job_id}.out
+
+          # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
+          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
+          if [ "$exit_code" != "0" ]; then
+            echo "Test failed with exit code: $exit_code"
+            exit 1
+          fi
+        if: '!cancelled()'
+
+      - name: Build NSCylinderGradVarsEnergy
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEnergy/SETUP
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+      - name: Run NSCylinderProbeFileAnalytic
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileAnalytic mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileAnalytic.control
+        if: '!cancelled()'
+
+      - name: Build NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Fix test directory ownership
+        run: sudo chown -R a.ballout:a.ballout $GITHUB_WORKSPACE
+        if: '!cancelled()'
+
+      - name: Run NSCylinderGradVarsEnergy
+        working-directory: ./Solver/test/NavierStokes/CylinderGradVarsEnergy
+        run: |
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+
+          cat > run_test.sh << 'EOF'
+          #!/bin/bash
+          #SBATCH --job-name=NSCylinderGradVarsEnergy
+          #SBATCH --ntasks=2
+          #SBATCH --partition=gpu
+          #SBATCH --mem=32G
+          #SBATCH --gres=gpu:2  # number of gpus max 4
+          #SBATCH --time=00:15:00
+
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
+          export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          mpirun -np 2 --bind-to none ./horses3d.ns CylinderGradVarsEnergy.control
+          EOF
+
+          job_id=$(sbatch --uid=a.ballout --parsable run_test.sh)
+          while squeue -j $job_id 2>/dev/null | grep -q $job_id; do sleep 10; done
+
+          cat slurm-${job_id}.out
+
+          # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
+          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
+          if [ "$exit_code" != "0" ]; then
+            echo "Test failed with exit code: $exit_code"
+            exit 1
+          fi
+      - name: Run NSCylinderProbeFileHDF5
+        working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileHDF5 mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileHDF5.control
+        if: '!cancelled()'
+
+#
+# 1e) FAVRE STATISTICS (statistics monitor: Reynolds and Favre averaging)
+# -----------------------------------------------------------------------
+
+      - name: Build NSFavreStatistics
+        working-directory: ./Solver/test/NavierStokes/FavreStatistics/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run NSFavreStatistics
+        working-directory: ./Solver/test/NavierStokes/FavreStatistics
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSFavreStatistics mpirun -np 2 --bind-to none ./horses3d.ns FavreStatistics.control
+        if: '!cancelled()'
+
+      - name: Run NSFavreStatistics (Favre only)
+        working-directory: ./Solver/test/NavierStokes/FavreStatistics
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSFavreStatistics_FavreOnly mpirun -np 2 --bind-to none ./horses3d.ns FavreStatistics_FavreOnly.control
+        if: '!cancelled()'
+
+      - name: Run NSFavreStatistics (periodic signal)
+        working-directory: ./Solver/test/NavierStokes/FavreStatistics
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSFavreStatistics_Sine mpirun -np 2 --bind-to none ./horses3d.ns FavreStatistics_Sine.control
+        if: '!cancelled()'
+
 
 #
 # 5) CYLINDER SMAGORINSKY

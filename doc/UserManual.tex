@@ -1598,6 +1598,24 @@ By default, the statistic monitor will average following variables:
 \end{itemize}
 \end{multicols}
 
+The \texttt{averaging} keyword (optional) selects which second-order moments are accumulated:
+
+\begin{lstlisting}
+#define statistics
+   initial time      = 1.d0
+   dump interval     = 20
+   averaging         = Reynolds, Favre
+#end
+\end{lstlisting}
+
+\begin{itemize}
+\item \textbf{Reynolds} (default): uu, vv, ww, uv, uw, vw (Reynolds averages).
+\item \textbf{Favre}: $(\rho u)^2/\rho$, $(\rho v)^2/\rho$, $(\rho w)^2/\rho$, $(\rho u)(\rho v)/\rho$, $(\rho u)(\rho w)/\rho$, $(\rho v)(\rho w)/\rho$ (density-weighted).
+\item \textbf{Reynolds, Favre}: both sets.
+\end{itemize}
+
+The mean conservative variables are always stored. From the Favre moments, horses2plt computes the Favre stresses $\overline{\rho u_i'' u_j''} = \overline{(\rho u_i)(\rho u_j)/\rho} - \overline{\rho u_i}\,\overline{\rho u_j}/\overline{\rho}$, exported as \texttt{Fxx}, \texttt{Fyy}, \texttt{Fzz}, \texttt{Fxy}, \texttt{Fxz}, \texttt{Fyz}. The keyword is case-insensitive; an unrecognized value falls back to \texttt{Reynolds}.
+
 A keyword preceded by @ is used in real-time to signalize the solver what it must do with the statistics computation:
 
 \begin{multicols}{3}
@@ -1652,6 +1670,7 @@ variable 	&
 \item w
 \item mach
 \item k
+\item rho
 \end{itemize}
 \end{multicols}
 			 &
@@ -1661,6 +1680,115 @@ position 	&
 			\textit{REAL(3)}: Coordinates of the point to be monitored. &
 							\textbf{Mandatory Keyword} \\ \hline
 \end{longtable}
+
+Each probe writes its results to a dedicated \texttt{.probe} file, whose header reports
+the monitor name and its $x$, $y$, $z$ coordinates on a single line:
+
+\begin{lstlisting}
+ Monitor name:      probe_1
+      x, y, z coordinates:         5.0000000000E-01    0.0000000000E+00    0.0000000000E+00
+\end{lstlisting}
+
+\subsection{Probes from a file}
+
+Instead of (or in addition to) defining probes one-by-one with \texttt{\#define probe} blocks,
+a set of probes can be defined in bulk through a plain text \texttt{.dat} file, each line
+holding the coordinates of a point. The same list of variables is sampled at every
+probe in the file, and the probes-file block is defined like any other monitor block:
+
+\begin{lstlisting}
+#define probe file
+   file                = MyProbes.dat
+   variables           = pressure u v
+   probe save timestep = 1.4285714E-03
+   output format       = ASCII
+   resume              = .false.
+#end
+\end{lstlisting}
+
+\begin{longtable}{|p{4cm}|p{10cm}|p{2.2cm}|}
+\caption{Keywords for probes from a file.} \label{tab:ProbesFileKey} \\
+\hline
+\multicolumn{1}{|c|}{\textbf{Keyword}} & \multicolumn{1}{c|}{\textbf{Description}} & \multicolumn{1}{c|}{\textbf{Default value}} \\ \hline
+\endfirsthead
+
+\caption{Keywords for probes from a file - continued.} \\
+\hline
+\multicolumn{1}{|c|}{\textbf{Keyword}} & \multicolumn{1}{c|}{\textbf{Description}} & \multicolumn{1}{c|}{\textbf{Default value}} \\ \hline
+\endhead
+
+file 	&
+			\textit{CHARACTER}: Path to the \texttt{.dat} file defining the probes' coordinates. May optionally be wrapped in quotes (\texttt{"..."} or \texttt{'...'}); case is preserved. &
+							\textbf{Mandatory Keyword} \\ \hline
+
+variables 	&
+			\textit{CHARACTER}: Whitespace-separated list of variables to sample at every probe in the file. &
+							\textbf{Mandatory Keyword} \\ \hline
+
+probe save timestep 	&
+			\textit{REAL}: Minimum physical-time interval between consecutive writes to the \texttt{.probe} files. If omitted or set to zero, data is written every iteration. &
+							0 (every iteration) \\ \hline
+
+output format 	&
+			\textit{CHARACTER}: Output format for the probe data. \texttt{ASCII} writes one \texttt{.probe} text file per probe. \texttt{HDF5} writes a single \texttt{<solution>.probes.h5} file containing all the probes (requires compilation with \texttt{HAS\_HDF5}). &
+							\texttt{ASCII} \\ \hline
+
+resume 	&
+			\textit{LOGICAL}: Only for \texttt{output format = HDF5}. If \texttt{.true.} and the \texttt{<solution>.probes.h5} file already exists, it is opened and extended instead of overwritten (see below). &
+							\texttt{.false.} \\ \hline
+\end{longtable}
+
+For Navier-Stokes, the variables that can be sampled are \texttt{pressure}, \texttt{velocity}, \texttt{u}, \texttt{v},
+\texttt{w}, \texttt{rho}, \texttt{mach}, \texttt{k} and the Cartesian gradients
+\texttt{u\_x u\_y u\_z v\_x v\_y v\_z w\_x w\_y w\_z p\_x p\_y p\_z rho\_x rho\_y rho\_z}.
+
+\begin{lstlisting}
+# x       y      z
+0.5d0     0.d0   0.d0
+1.0d0     0.d0   0.d0
+2.0d0     1.d0   0.d0
+\end{lstlisting}
+
+Lines that are empty or start with \texttt{\#} are ignored; every remaining line holds the
+\texttt{x y z} coordinates of one probe. For each of these probes a dedicated output file
+\texttt{<solution\_file>.probe\_N.probe} is created (\texttt{N} being the probe's position in the
+file), with one column per variable (as listed in \texttt{variables}) and one row per saved
+time step (in addition to the \texttt{Iteration} and \texttt{Time} columns).
+
+To keep the per-iteration screen log readable when many probes are defined this way,
+file-based probes are excluded from it; their individual \texttt{.probe} files are still
+written normally. Instead, a summary of the probes-file monitor (file path, number of
+probes and sampled variables) is printed once in the startup log, right after the
+"Time integrator" section.
+
+\subsubsection*{HDF5 output}
+
+When \texttt{output format = HDF5} is set (requires \texttt{HAS\_HDF5} at compile time), all the probes are
+written to a single \texttt{<solution\_file>.probes.h5} file with the following datasets:
+\texttt{coordinates} (x, y, z of each probe, fixed at initialization), \texttt{time} and \texttt{iteration}
+(one value per saved step) and one \texttt{<varname>} dataset of shape \texttt{(nProbes, nTimesteps)} per
+sampled variable. The time-dependent datasets are extendible and data is appended every time the
+monitor buffer is flushed. This format is recommended for large probe sets (thousands or more).
+
+\subsubsection*{Resuming a simulation}
+
+A restarted simulation normally goes back to a time earlier than the last step stored in the probe
+file. With \texttt{resume = .true.} (HDF5 output only) the existing \texttt{<solution\_file>.probes.h5}
+is kept and extended as follows:
+\begin{enumerate}
+\item The file is opened in read/write mode; \texttt{coordinates} and the existing datasets are not recreated.
+\item Once the restart file has been read, every stored step with $t > t_{restart}$ is removed from
+\texttt{time}, \texttt{iteration} and all the variable datasets; these steps are recomputed by the new run.
+The steps up to $t_{restart}$ are kept. A line in the startup log reports how many steps were kept.
+\item No sample is saved at $t_{restart}$ itself, and the \texttt{probe save timestep} filter continues from the
+last kept step. The sampling grid is therefore the same as in an uninterrupted run, and the file never
+contains duplicated or out-of-order steps.
+\item New steps are appended after the last kept one.
+\end{enumerate}
+If the file does not exist, or cannot be opened, it is created from scratch. The probes file and the
+sampled variables must be the same as in the previous run. Without a restart (\texttt{restart = .false.}) the
+initial time is zero, so \texttt{resume = .true.} empties the datasets: use it only together with
+\texttt{restart = .true.}. With \texttt{output format = ASCII} the keyword has no effect.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1929,9 +2057,15 @@ The options comprise following flags:
 -{}-output-type= 	&
             \textit{CHARACTER}: Specifies the type of output file: \textit{tecplot} or \textit{vtkhdf}. &
                             \textit{tecplot}  \\ \hline
+
+-{}-gradient-variables= 	&
+            \textit{CHARACTER}: Gradient variables of the gradients saved in the solution file (see the solver keyword \textit{gradient variables}): \textit{state}, \textit{entropy} or \textit{energy}. Used to compute the velocity gradients. &
+                            \textit{state}  \\ \hline
 \multicolumn{3}{p{16.4cm}}{*  \textit{Homogeneous} when \textit{-{}-output-order} is specified} \\
 
 \end{longtable}
+
+\textbf{Warning:} \textit{-{}-gradient-variables} (or the \textit{gradient variables} key of the *.h2t* control file) is a setting of \textit{horses2plt} itself, independent of the solver, and it silently defaults to \textit{state} when left unspecified. It must be set to exactly the same value used for the \textit{gradient variables} keyword when the simulation was run; otherwise every quantity derived from a velocity gradient in the postprocessed output (skin friction, vorticity, Q-criterion, wall shear stress, ...) will be computed from the wrong set of variables and will be silently wrong, with no error or warning raised.
 
 Additionally, depending on the type of solution file, the user can specify additional options.
 
@@ -2107,21 +2241,62 @@ output variables = Cp, Cf, yplus, wall_distance, u_tau
 Because $u_\tau$ is defined using the \textbf{local} density, $u_\tau=\sqrt{|\tau_w|/\rho_{local}}$, reconstructing a skin friction coefficient by hand as \textit{2*(u\_tau/U\_ref)\textasciicircum2} (e.g. in ParaView, from \textit{u\_tau} or \textit{sqrt(u\_tau\_x\textasciicircum2+u\_tau\_y\textasciicircum2+u\_tau\_z\textasciicircum2)}) computes $2\,\tau_w/\rho_{local}$, \textbf{not} the standard $C_f = 2\,\tau_w/\rho_\infty$ that the \textit{Cf} output variable already provides directly. The two only coincide where $\rho_{local}\approx\rho_\infty$, and can differ substantially in regions with strong local compressibility effects (e.g. across a shock, or a stagnation point). Prefer the \textit{Cf} output variable over a manual reconstruction unless you specifically need it normalized by the local density (e.g. to compare against another code that itself uses that convention).
 
 \subsection{Statistics Files (*.stats.hsol)}
-Statistics files can generate the standard variables as well as the following variables (being $S_{ij}$ the components of the Reynolds Stress tensor):
+Statistics files can generate the following variables (being $R_{ij}$ the components of the Reynolds Stress tensor):
 
 \begin{multicols}{3}
 \begin{itemize}
-\item $umean$
-\item $vmean$
-\item $wmean$
-\item $S_{xx}$
-\item $S_{yy}$
-\item $S_{zz}$
-\item $S_{xy}$
-\item $S_{xz}$
-\item $S_{yz}$
+\item $Umean$
+\item $Vmean$
+\item $Wmean$
+\item $R_{xx}$
+\item $R_{yy}$
+\item $R_{zz}$
+\item $R_{xy}$
+\item $R_{xz}$
+\item $R_{yz}$
 \end{itemize}
 \end{multicols}
+
+If the simulation was run with Favre (density-weighted) averaging, the following variables are also available, being $F_{ij}$ the components of the Favre stress tensor:
+
+\begin{multicols}{3}
+\begin{itemize}
+\item $F_{xx}$
+\item $F_{yy}$
+\item $F_{zz}$
+\item $F_{xy}$
+\item $F_{xz}$
+\item $F_{yz}$
+\end{itemize}
+\end{multicols}
+
+If the simulation was run with \textit{save gradients with solution = .true.}, the statistics file also stores the mean gradients, and the mean velocity gradients are exported as well:
+
+\begin{multicols}{3}
+\begin{itemize}
+\item $u_x$, $v_x$, $w_x$
+\item $u_y$, $v_y$, $w_y$
+\item $u_z$, $v_z$, $w_z$
+\end{itemize}
+\end{multicols}
+
+They are computed from the mean conservative variables and the mean gradients of the gradient variables, so \textit{-{}-gradient-variables} must match the \textit{gradient variables} of the simulation. With \textit{state} (the default) the result is exact, and it is the gradient of the density-weighted mean velocity $\overline{\rho u_i}/\overline{\rho}$; with \textit{entropy} or \textit{energy} it is an approximation, since those variables depend non-linearly on the solution.
+
+As with standard solution files, the variables to export can be restricted with \textit{output variables}. The following shorthands are also accepted:
+
+\begin{itemize}
+\item \textbf{Vmean} or \textbf{V}: expands to \textit{Umean, Vmean, Wmean}.
+\item \textbf{Rij}: expands to \textit{Rxx, Ryy, Rzz, Rxy, Rxz, Ryz}.
+\item \textbf{Fij}: expands to \textit{Fxx, Fyy, Fzz, Fxy, Fxz, Fyz}.
+\item \textbf{gradV}: expands to \textit{u\_x, v\_x, w\_x, u\_y, v\_y, w\_y, u\_z, v\_z, w\_z}.
+\item \textbf{all}: every Reynolds and (if available) Favre variable and mean velocity gradient, plus \textit{rho} and \textit{rhoe}.
+\end{itemize}
+
+The mean density \textit{rho} and mean total energy \textit{rhoe} (from the averaged conservative variables) are exported by default and can also be selected by name.
+
+\begin{lstlisting}[language=bash]
+output variables = Vmean, Rij, rho, rhoe
+\end{lstlisting}
 
 \section{Extract geometry}
 Under construction.
