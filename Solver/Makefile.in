@@ -18,6 +18,7 @@ WITH_PETSC?=NO
 WITH_METIS?=NO
 WITH_HDF5?=NO
 WITH_MKL?=NO
+PROFILE?=NO
 EXTRA_FFLAGS?=
 
 MAKE=make
@@ -152,6 +153,20 @@ ifeq ($(FC),nvfortran)
 else
   PFLAGS=$(FFLAGS)
   METIS_FLAGS=$(CPU_METIS_FLAGS)
+endif
+
+##########################
+##  PROFILING (opt-in)  ##
+##########################
+# PROFILE=YES keeps the optimization level of MODE and only adds symbols
+# and GPU source-line info so Nsight Systems / Nsight Compute can map
+# kernels back to Fortran lines. See 'make profile-help'.
+ifeq ($(PROFILE),YES)
+  ifeq ($(FC),nvfortran)
+    FFLAGS+= -gopt -traceback -gpu=lineinfo
+  else
+    $(warning PROFILE=YES only adds flags for COMPILER=nvfortran; ignored for $(FC))
+  endif
 endif
 
 ##########################
@@ -589,8 +604,34 @@ header: FORCE
 	@echo "================================"
 	@echo ">>   Building HORSES3D   "
 	@echo "================================"
+ifeq ($(PROFILE),YES)
+	@echo ">>   PROFILE=YES: profiling build, run 'make profile-help' for usage"
+endif
 	@echo
 	@echo
+
+profile-help: FORCE
+	@echo "HORSES3D GPU profiling (build with: make <target> COMPILER=nvfortran PROFILE=YES)"
+	@echo "Only the time integration is captured (cudaProfilerStart/Stop in main.f90)."
+	@echo ""
+	@echo "1) Timeline: kernels, idle gaps, transfers, VRAM alloc/free (Nsight Systems)"
+	@echo "   nsys profile -o horses_nsys --trace=cuda,openacc,nvtx,osrt \\"
+	@echo "        --cuda-memory-usage=true --capture-range=cudaProfilerApi \\"
+	@echo "        --capture-range-end=stop --force-overwrite=true ./horses3d.ns case.control"
+	@echo "   nsys stats -r cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum horses_nsys.nsys-rep"
+	@echo "   nsys analyze -r gpu_gaps,gpu_time_util horses_nsys.nsys-rep   # GPU idle time"
+	@echo "   nsys-ui horses_nsys.nsys-rep                                 # interactive timeline"
+	@echo ""
+	@echo "2) Single-kernel detail: occupancy, bandwidth, stalls (Nsight Compute)"
+	@echo "   ncu --profile-from-start off --set full -k regex:<kernel> \\"
+	@echo "       --launch-skip 10 --launch-count 5 -o horses_ncu ./horses3d.ns case.control"
+	@echo "   ncu-ui horses_ncu.ncu-rep"
+	@echo ""
+	@echo "3) Quick look, no profiler: NVCOMPILER_ACC_TIME=1 ./horses3d.ns case.control"
+	@echo ""
+	@echo "Interpreting: top of cuda_gpu_kern_sum = optimization targets; large gpu_gaps"
+	@echo "= GPU idle (host work/sync); many small HtoD/DtoH copies in the time loop = data"
+	@echo "not resident on the GPU. Keep runs short (few time steps)."
 
 ## Dummy target to make sure a rule is executed
 FORCE:

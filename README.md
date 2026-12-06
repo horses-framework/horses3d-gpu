@@ -66,6 +66,8 @@ The following external routines/libraries can be used with **HORSES3D**, but are
 
     - WITH_MKL=YES/**NO**
 
+    - PROFILE=YES/**NO** (GPU build only: adds symbols and GPU line info for Nsight Systems/Compute, keeps optimization; run `make profile-help` for usage)
+
     For example:
 
     ```shell
