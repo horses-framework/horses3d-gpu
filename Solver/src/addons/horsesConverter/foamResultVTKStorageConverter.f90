@@ -75,6 +75,11 @@ MODULE foamResultVTKStorageConverter
 		self % Mach       = Ref(2)
 		self % pRef       = Ref(3)
 		self % TRef       = Ref(4)
+		IF (self % pRef <= 0.0_RP .or. self % TRef <= 0.0_RP .or. self % Mach <= 0.0_RP) THEN
+		   write(STD_OUT,'(A)') "ERROR: Mach Number, Reference pressure (Pa) and Reference temperature (K) must be > 0 in the control file."
+		   write(STD_OUT,'(A)') "       (the reference density, speed of sound and velocity used to non-dimensionalise are derived from them)"
+		   CALL EXIT(1)
+		END IF
 		
 		write(STD_OUT,'(10X,A,A)') "Loading VTK Result File:"
 		write(STD_OUT,'(10X,A,A)') "---------------------"
