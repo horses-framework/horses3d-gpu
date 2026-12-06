@@ -41,6 +41,16 @@ OBJS_BUILD=$(foreach obj,$(OBJS),./build/$(obj).o)
 ##########################################
 -include ./make.deps
 
+##########################################
+##	Module dependencies		##
+##########################################
+# A file that USEs a module must be rebuilt when that module changes
+# (otherwise a stale .mod file is used and the link fails).
+./build/foamCreateMeshFileConverter.o: ./build/foamMeshStorageConverter.o
+./build/convertMesh2OF.o: ./build/foamCreateMeshFileConverter.o ./build/foamMeshStorageConverter.o ./build/convertSolution.o
+./build/convertVTK2Horses.o: ./build/foamCreateMeshFileConverter.o ./build/foamResultVTKStorageConverter.o ./build/convertSolution.o
+./build/horsesConverter.o: ./build/getTaskConverter.o ./build/convertSolution.o ./build/convertMesh2OF.o ./build/convertVTK2Horses.o
+
 
 ##########################################################
 ##		COMPILATION RULES 			##
