@@ -177,6 +177,7 @@ MODULE convertVTK2Horses
 			perm(i) = i
 		 end do
 		 call buildKDTree(perm, VTKresult % x % data, 1, nPts, 0)
+		 call vtkCheckPoints("after building the kd-tree", VTKresult % x % data)
 
 		 write(STD_OUT,'(30X,A,A30)') "->","Looking for element points: "
 		 counter=0
@@ -259,6 +260,7 @@ MODULE convertVTK2Horses
 		 end if
 !$omp end critical (worstNode)
 !$omp end parallel
+		call vtkCheckPoints("after the search", VTKresult % x % data)
 		deallocate(perm)
 		close(fidBad)
 !
