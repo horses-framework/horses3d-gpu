@@ -56,7 +56,7 @@ MODULE convertVTK2Horses
 			real(kind=RP)                              :: bestErr
 			integer, allocatable                       :: perm(:)
 			real(kind=RP), parameter                   :: BIN_EDGES(6) = [1.0e-6_RP, 1.0e-5_RP, 1.0e-4_RP, 1.0e-3_RP, 1.0e-2_RP, 1.0e-1_RP]
-			integer                                    :: hist(7), ib, locEID, worstEID, fidBad, nBad
+			integer                                    :: hist(7), ib, locEID, worstEID, fidBad, nBad, iMinY
 			real(kind=RP)                              :: locMax, locX(3), worstErr, worstX(3), sumErr
 			real(kind=RP)                              :: bbMin(3), bbMax(3), vMin(3), vMax(3), floatErr
 			logical                                                    :: OutofTol=.false.	 
@@ -271,6 +271,11 @@ MODULE convertVTK2Horses
 		write(STD_OUT,'(10X,A)') "Match diagnostics (max-norm distance from each mesh node to the closest VTK point):"
 		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  min: ", vMin
 		write(STD_OUT,'(15X,A,3ES13.5)') "VTK points  max: ", vMax
+		iMinY = minloc(VTKresult % x % data(2,:), 1)
+		write(STD_OUT,'(15X,A,I10,A,3ES13.5)') "VTK point with the minimum y: index ", iMinY, " ->", VTKresult % x % data(:,iMinY)
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK first point: ", VTKresult % x % data(:,1)
+		write(STD_OUT,'(15X,A,3ES13.5)') "VTK last point : ", VTKresult % x % data(:,nPts)
+		write(STD_OUT,'(15X,A,I10)') "VTK points with y < -1e-6: ", count(VTKresult % x % data(2,:) .lt. -1.0e-6_RP)
 		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  min: ", bbMin
 		write(STD_OUT,'(15X,A,3ES13.5)') "Mesh nodes  max: ", bbMax
 		write(STD_OUT,'(15X,A,ES13.5)')  "Approx. float rounding of the VTK coordinates: ", floatErr
