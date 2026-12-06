@@ -115,7 +115,10 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 * **Explicit N = 1 phase first:** RK + local time stepping at CFL 0.9. Its turbulence residual
   flattens after ~500–1000 iterations; 8000 iterations wasted most of the time. Runs in progress
   compare 500 vs 3000 iterations.
-* **p-sequencing through N = 2 with SER:** did not help (dt collapsed at N = 2).
+* **p-sequencing through N = 2 with SER:** a *long* N = 2 stage fails (dt collapses after ~45 steps),
+  but a *short* one (40 SER steps, ~2 min, `stages.sh ... "ser:1e-3:40:2 ser:0.01:100000:4"`) cuts
+  the N = 4 time by 25–30 % on the wall-modeled meshes M1 and M2 (LOG finding 14). No effect on the
+  resolved R1.
 
 ### 3.4 Linear solver / preconditioning
 * **Block-Jacobi** (analytical diagonal blocks, BR1) is, so far, the best option at N = 4. At dt ≈ 0.05–0.1
@@ -170,8 +173,8 @@ All options are off by default (backward compatible). Their analytical Jacobians
 against finite differences (unit test `Components/AnalyticalJacobian`).
 
 ## 5. Open items
-* Long comparison p-multigrid (rel tol 1e-2) vs Block-Jacobi at N = 4 (running).
-* Resolved meshes: Block-Jacobi stalls; needs a preconditioner that couples the thin wall elements
+* Resolved meshes: Block-Jacobi converges but ~4–5× slower than wall-modeled (dt limited to 1e-3–1e-2);
+  needs a preconditioner that couples the thin wall elements
   (accurate BR1 neighbour blocks, or line-implicit/p-multigrid with an exact coarse operator).
 * Accurate BR1 off-diagonal Jacobian blocks (the compact approximation is the limiting factor for
   all coupled preconditioners at N ≥ 2).
