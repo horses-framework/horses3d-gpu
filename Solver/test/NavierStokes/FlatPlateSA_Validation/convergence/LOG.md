@@ -92,10 +92,13 @@ analytical Jacobian incl. (approximate BR1) neighbour blocks, PETSc ILU(1) coars
   although GMRES converges: a few p-multigrid iterations remove the smooth error but leave the
   local (stiff) part that Block-Jacobi removes first. With `linsolver rel tol = 1e-2` the steps are
   good.
+* (Corrected 2026-12-07: the first version of this entry and of `figs/residuals_L.png` read the
+  continuity and energy columns as x-momentum and turbulence, a bug in `tools/lparse.py`; the
+  verdict is unchanged.)
 * **2-hour comparison from the same M1 N = 4 state** (L_bj vs L_pmg, `figs/residuals_L.png`,
-  `tools/cmpplotL.py`): Block-Jacobi (default tol.) takes x-momentum 2.3 → 1.4e-4 and turbulence
-  20 → 2e-4 in 1.9 h (131 steps, 26 550 GMRES its). p-multigrid (1/1, rel tol 1e-2) stalls at
-  x-momentum ≈ 0.1–0.3, turbulence ≈ 1 (105 steps, 10 041 GMRES its, 0.65 s/it vs 0.26 s/it,
+  `tools/cmpplotL.py`): Block-Jacobi (default tol.) takes x-momentum 2.3 → 1.7e-4 and turbulence
+  119 → 0.22 in 1.9 h (131 steps, 26 550 GMRES its). p-multigrid (1/1, rel tol 1e-2) stalls at
+  x-momentum ≈ 0.1–0.7, turbulence ≈ 100–170 (105 steps, 10 041 GMRES its, 0.65 s/it vs 0.26 s/it,
   frequent "linear solver did not converge" rejections at 300 its). Per GMRES iteration the two are
   similar up to residual 0.1 (right panel), but p-multigrid is 2.5× more expensive per iteration and
   its steps stay small. **Verdict: the two-level p-multigrid with the approximate N = 1 coarse

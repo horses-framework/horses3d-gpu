@@ -135,8 +135,8 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 * **Two-level p-multigrid** (`preconditioner = "p-multigrid"`): Block-Jacobi smoothing at N = 4,
   N = 1 coarse level with the analytical Jacobian and PETSc ILU(1). It cuts GMRES iterations by
   2–3×, but needs `linsolver rel tol = 1e-2` (with the loose default its steps are poor), each
-  iteration costs 2.5× more, and in a 2-hour run from the same state it stalls at residual ≈ 0.1
-  while Block-Jacobi converges to 1e-4 (`figs/residuals_L.png`, LOG finding 13). **Not recommended**
+  iteration costs 2.5× more, and in a 2-hour run from the same state it stalls at x-momentum ≈ 0.1–0.7
+  while Block-Jacobi reaches x-momentum 1.7e-4 (`figs/residuals_L.png`, LOG finding 13). **Not recommended**
   in its current form; a Galerkin coarse operator (R·A·P of the exact fine blocks) would be needed.
 * Build with PETSc: `make ... WITH_PETSC=YES PETSC_DIR=/usr/lib/petsc PETSC_ARCH=` (system PETSc 3.19).
 
@@ -145,9 +145,9 @@ residual is not finite, or the residual grows by more than `ser reject factor`. 
 dofs) reduces the x-momentum residual from 1e3 to 1e-2 and the turbulence residual from 1e5 to 1 in
 about 2.1 h on one core (BDF1 + SER, Block-Jacobi). M2 (1008 elements) is ~40 % slower. The resolved
 R1 (1152 elements, AR_w ≈ 4000) sits at x-momentum ≈ 10 for ~2 h with dt ≈ 1e-2 and then converges slowly (see below).
-From a partially converged M1 N = 4 state (x-momentum ≈ 2, turbulence ≈ 20), Block-Jacobi + SER
-reaches x-momentum 1.4e-4 and turbulence 2e-4 in a further 1.9 h (`figs/residuals_L.png`): the
-asymptotic rate is about one decade per 15–20 min on one core.
+From a partially converged M1 N = 4 state (x-momentum ≈ 2, turbulence ≈ 120), Block-Jacobi + SER
+reaches x-momentum 1.7e-4 and turbulence 0.22 in a further 1.9 h (`figs/residuals_L.png`): the
+asymptotic rate of the x-momentum residual is about one decade per 15–20 min on one core.
 Order sequencing helps: inserting 40 SER steps at N = 2 (about 2 min) between the N = 1 start-up and
 N = 4 reaches x-momentum 1e-2 in 4900 s instead of 7060 s and 1e-3 in 6300 s (LOG finding 14).
 Keep the intermediate stage short; long N = 2 runs drift. On M2 the gain is ~25 %; on the resolved R1

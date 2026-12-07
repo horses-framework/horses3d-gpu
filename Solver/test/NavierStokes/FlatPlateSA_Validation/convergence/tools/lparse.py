@@ -10,7 +10,7 @@ def lparse(p):
         if '|' in line:
             v=[x.strip() for x in line.split('|')]
             if len(v)>=8 and v[0].isdigit():
-                IT.append(int(v[0]));T.append(t);X.append(float(v[2]));U.append(float(v[6]));K.append(ksp)
+                IT.append(int(v[0]));T.append(t);X.append(float(v[3]));U.append(float(v[7]));K.append(ksp)   # v: it|time|cont|x-mom|y|z|energy|turb
     return T,X,U,IT,K
 if __name__=='__main__':
     for d in sys.argv[1:]:
