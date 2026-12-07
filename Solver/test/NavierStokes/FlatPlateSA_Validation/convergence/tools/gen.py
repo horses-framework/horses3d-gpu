@@ -36,10 +36,13 @@ for a in sys.argv[3:]:
 wall = 'WallModel' if mesh == 'modeled' else 'NoSlipWall'
 with open(out, 'w') as f:
     for k in order:
-        if kv[k] != 'DEL': f.write(f'{k} = {kv[k]}\n')
+        if kv[k] != 'DEL' and k != 'inflow theta': f.write(f'{k} = {kv[k]}\n')
     f.write('\n#define jacobian\n   type = 2\n   print info = .FALSE.\n   preallocate = .TRUE.\n#end\n\n')
     for b, t in [('Front','FreeSlipWall'),('Back','FreeSlipWall'),('ReflectiveWall','FreeSlipWall'),
                  ('INLET','Inflow'),('OUTLET','Outflow'),('NoSlipAdiabaticWall',wall),('Top','Inflow')]:
-        f.write(f'#define boundary {b}\n  type = {t}\n#end\n\n')
+        extra = ''
+        if t == 'Inflow' and kv.get('inflow theta', 'DEL') != 'DEL':   # SA free-stream value / (3 nu_inf)
+            extra = f"  Turbulence parameter theta = {kv['inflow theta']}\n"
+        f.write(f'#define boundary {b}\n  type = {t}\n{extra}#end\n\n')
     f.write('#define surface monitor 1\nname = Drag\nmarker = NoSlipAdiabaticWall\nvariable = drag\n'
             'reference surface = 0.02d0\ndirection = [ 1.d0, 0.d0, 0.d0 ]\n#end\n')

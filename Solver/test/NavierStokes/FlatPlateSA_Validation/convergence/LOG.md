@@ -14,6 +14,34 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 17. Split-form volume Jacobian (commit 341e854)
+With `inviscid discretization = split-form` the analytical Jacobian now contains the Jacobian of the
+two-point volume term, dR_i/dQ_m = −sharpD(i,m) ∂F#/∂Q_R(Q_i,Q_m) − δ_im Σ_l sharpD(i,l) ∂F#/∂Q_L(Q_i,Q_l)
+(central differences of `TwoPointFlux_Selector`, any averaging), in the same element blocks.
+Check (M1, Pirozzoli, one Newton step at dt = 0.05, `linsolver rel tol = 1e-6`, 300 GMRES its,
+Block-Jacobi): final linear residual 53.6 with the standard-form blocks, **33.0 with the split-form
+blocks**, 36.0 with the numerical (colored finite-difference) blocks, which take 600 s to compute.
+* Split form itself (1 h from the same M1 state as L_bj, standard-form blocks, runs S_pir/S_chd): the
+  standard-form converged state has a split-form residual ~100× larger (x-mom 205 vs 2.3), the first
+  9 steps are rejected (residual increase) and dt then stays at 1e-4–1e-3 (vs 2e-2 standard), with only
+  4–7 GMRES its per step: the limit is nonlinear, not the preconditioner. After 1 h: x-mom 1.3
+  (Pirozzoli), 4.0 (Chandrasekar) vs 0.075 for the standard form.
+
+### 16. Local time stepping in the implicit solver (commit 341e854)
+`implicit lts = .true.`: element pseudo time step dt·Δt_e^expl(CFL 1), dt = CFL number driven by SER
+(`lts dcfl ratio` = viscous/advective CFL ratio; 1 = min(advective, viscous), 1e6 = advective only).
+1 h from the same states as the global-dt references:
+
+| case | CFL reached | x-mom / turb. after 1 h | global dt reference |
+|---|---|---|---|
+| M1, LTS adv.+visc. | 5e4 | 0.81 / 44 | 0.056 / 2.3 (L_bj) |
+| M1, LTS adv. only | 1.4e3 | 0.20 / 6.9 | 0.073 / 2.8 |
+| R1, LTS adv. only | 0.15 (falls) | 1.5e-3 / 2.4 | 4.6e-3 / 2.2 (Q_R1_ref) |
+
+On M1 the CFL grows by orders of magnitude but the steps cost 300 GMRES its (Block-Jacobi cannot
+solve the large-CFL systems) and the residual falls slower than with one global dt. LTS with a
+Block-Jacobi preconditioner is not a win; it needs a stronger linear solver.
+
 ### 15. Resolved R1 plateau (x-mom ≈ 3e-3) is not a linear-tolerance issue
 Two 7000 s continuations from the same R1 state (Hc3 autosave 3680, x-mom 3e-3, turb. 2.5):
 
