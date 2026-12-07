@@ -10,7 +10,10 @@ MODULE BDFTimeIntegrator
    USE CSRMatrixClass
    USE FTValueDictionaryClass
    use TimeIntegratorDefinitions
-   use GenericLinSolverClass     , only: LTS_invw, LTS_invwElem
+   use GenericLinSolverClass     , only: LTS_invw, LTS_invwElem, LMP_a, LMP_b, LMP_c
+#if defined(SPALARTALMARAS)
+   use FluidData_NSSA            , only: thermodynamics, dimensionless
+#endif
    use MatrixClass
    use DGSEMClass
    use StorageClass              , only: SolutionStorage_t
@@ -56,6 +59,10 @@ MODULE BDFTimeIntegrator
       real(kind=RP)                          :: ser_dtMin, ser_dtMax, ser_exponent, ser_maxGrowth, ser_minGrowth, ser_rejectFactor
       integer                                :: ser_maxRejections
       logical                                :: LTS = .FALSE.       !· local time stepping ("implicit lts"): dt is a CFL number
+      integer                                :: ser_jacEvery = 1    !  "ser jacobian every": Jacobian recomputed every n accepted steps (and after a rejection)
+      logical                                :: LMP = .FALSE.       !· low-Mach preconditioning of the pseudo time derivative
+      real(kind=RP)                          :: lmp_Mcut = -1.0_RP  !  cut-off Mach number (default: free-stream Mach)
+      integer                                :: ser_stepsSinceJac = huge(1)
       real(kind=RP)                          :: lts_dcfl = 1.0_RP   !  diffusive/advective CFL ratio for the element time steps
       
       contains
@@ -212,6 +219,9 @@ contains
 !        Local time stepping: element pseudo time step = dt * (max. explicit dt of the element at
 !        CFL 1, with "lts dcfl ratio" times that CFL for the viscous limit). dt is then a CFL number.
          this % LTS = controlVariables % getValueOrDefault("implicit lts", .FALSE.)
+         this % ser_jacEvery = controlVariables % getValueOrDefault("ser jacobian every", 1)
+         this % LMP = controlVariables % getValueOrDefault("pseudo-time preconditioning", .FALSE.)
+         this % lmp_Mcut = controlVariables % getValueOrDefault("lmp mach cut", -1.0_RP)
          this % lts_dcfl = controlVariables % getValueOrDefault("lts dcfl ratio", 1.0_RP)
       end if
 !
@@ -442,7 +452,7 @@ contains
       !----------------------------------------------------------------------
       integer                    :: attempt, newtonit
       real(kind=RP)              :: ConvRate, res_new, xnorm, factor
-      logical                    :: CONVERGED, accepted
+      logical                    :: CONVERGED, accepted, jacThisStep
       character(len=LINE_LENGTH) :: reason
       !----------------------------------------------------------------------
 
@@ -454,12 +464,28 @@ contains
       if (this % ser_res < 0.0_RP) this % ser_res = SER_ResidualNorm(this, sem, t, ComputeTimeDerivative)
 
       if (this % LTS) call LTS_SetWeights(this, sem)
+      if (this % LMP) call LMP_Set(this, sem)
 
       do attempt = 1, this % ser_maxRejections + 1
 
          lastAlpha = 1.0_RP
          call BDF_SetPreviousSolution(sem % mesh % storage, NotANewStep = (attempt > 1))
-         computeA = .TRUE.
+!        Jacobian lagging: keep the Jacobian of a previous step (only the shift changes) except
+!        every ser_jacEvery steps, after a rejection, and with local time stepping (new weights)
+!        (a rejected step restarts from the same state: its Jacobian is reused if it was computed
+!        in the first attempt; with "ser jacobian every" = 1 this saves one Jacobian per rejection)
+         if (attempt == 1) then
+            computeA = (this % ser_stepsSinceJac >= this % ser_jacEvery - 1) .or. this % LTS .or. this % LMP
+            jacThisStep = computeA
+         else
+            computeA = .not. jacThisStep
+            jacThisStep = .TRUE.
+         end if
+         if (computeA) then
+            this % ser_stepsSinceJac = 0
+         else if (attempt == 1) then
+            this % ser_stepsSinceJac = this % ser_stepsSinceJac + 1
+         end if
          call NewtonSolve(sem, t + this % ser_dt, this % ser_dt, this % linsolver, this % NewtonTol, this % MaxNewtonIter, &
                           this % maxLinSolIter, this % firstNorm, this % LinSolTolFactor, this % JacByConv, ConvRate, newtonit, &
                           CONVERGED, ComputeTimeDerivative)
@@ -538,6 +564,37 @@ contains
          first = first + n
       end do
    end subroutine LTS_SetWeights
+!
+   subroutine LMP_Set(this, sem)
+!     Low-Mach (Turkel) preconditioning of the pseudo time derivative, from the current solution:
+!     M_n = I + (1/eps - 1) a b^T, eps = min(1, max(M_loc^2, Mcut^2)), a = [1,u,v,w,H,theta]/c^2,
+!     b = dp/dQ = (gamma-1) [|u|^2/2, -u, -v, -w, 1, 0]. Only the pseudo-time path changes.
+      implicit none
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+#if defined(SPALARTALMARAS)
+      integer       :: n, i0, nn
+      real(kind=RP) :: Q(NCONS), rho, u(3), q2, p, c2, H, eps, Mcut, gm1
+      nn = sem % NDOF
+      if (.not. allocated(LMP_c)) allocate(LMP_a(NCONS*nn), LMP_b(NCONS*nn), LMP_c(nn))
+      Mcut = this % lmp_Mcut ; if (Mcut <= 0.0_RP) Mcut = dimensionless % Mach
+      gm1  = thermodynamics % gamma - 1.0_RP
+      do n = 1, nn
+         i0  = (n-1) * NCONS
+         Q   = sem % mesh % storage % Q(i0+1:i0+NCONS)
+         rho = Q(IRHO) ; u = Q(IRHOU:IRHOW) / rho ; q2 = sum(u**2)
+         p   = gm1 * (Q(IRHOE) - 0.5_RP * rho * q2)
+         c2  = thermodynamics % gamma * p / rho
+         H   = (Q(IRHOE) + p) / rho
+         eps = min(1.0_RP, max(q2 / c2, Mcut**2))
+         LMP_c(n) = 1.0_RP / eps - 1.0_RP
+         LMP_a(i0+1:i0+NCONS) = [1.0_RP, u(1), u(2), u(3), H, Q(IRHOTHETA)/rho] / c2
+         LMP_b(i0+1:i0+NCONS) = gm1 * [0.5_RP*q2, -u(1), -u(2), -u(3), 1.0_RP, 0.0_RP]
+      end do
+#else
+      error stop '"pseudo-time preconditioning" is only implemented for NSSA'
+#endif
+   end subroutine LMP_Set
 !
    function SER_ResidualNorm(this, sem, t, ComputeTimeDerivative) result(res)
       implicit none

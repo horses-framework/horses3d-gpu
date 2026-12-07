@@ -203,9 +203,9 @@ module InflowBCClass
          call GetValueWithDefault(bcdict, "mach"    , dimensionless % Mach                   , ConstructInflowBC % v       )
          call GetValueWithDefault(bcdict, "aoaphi"  , refValues % AoAPhi                     , ConstructInflowBC % AoAPhi  )
          call GetValueWithDefault(bcdict, "aoatheta", refValues % AoATheta                   , ConstructInflowBC % AoATheta)
-         call GetValueWithDefault(bcdict, "TurbIntensity", 0.0_RP                            , ConstructInflowBC % TurbIntensity)
+         call GetValueWithDefault(bcdict, "turbintensity", 0.0_RP                            , ConstructInflowBC % TurbIntensity)
 #if defined(SPALARTALMARAS)
-         call GetValueWithDefault(bcdict, "Turbulence parameter theta", refValues % mu    , ConstructInflowBC % eddy_theta)
+         call GetValueWithDefault(bcdict, "turbulence parameter theta", refValues % mu    , ConstructInflowBC % eddy_theta)
 #endif
          ConstructInflowBC % p        = ConstructInflowBC % p / refValues % p
          ConstructInflowBC % rho      = ConstructInflowBC % rho / refValues % rho

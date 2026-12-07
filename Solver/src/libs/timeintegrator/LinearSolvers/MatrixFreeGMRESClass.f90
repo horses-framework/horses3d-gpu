@@ -10,7 +10,8 @@ module MatrixFreeGMRESClass
 #ifdef HAS_PETSC
    use petsc
 #endif
-   use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift, LTS_invw, LTS_invwElem
+   use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift, LTS_invw, LTS_invwElem, &
+                                      LMP_a, LMP_b, LMP_c
    use SMConstants            , only: RP, STD_OUT, LINE_LENGTH
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
    use FTValueDictionaryClass , only: FTValueDictionary
@@ -59,6 +60,8 @@ module MatrixFreeGMRESClass
       real(kind=RP), allocatable           :: x0(:)
       real(kind=RP)                        :: rnorm
       real(kind=RP)                        :: target_res        ! Residual target: max(tol*||b||, tol)
+      logical                              :: eqScaling = .FALSE. ! "linsolver equation scaling": GMRES on W*A*x = W*b
+      real(kind=RP), allocatable           :: Wv(:)             ! W: per-equation weights (largest RHS equation norm / RHS norm of the equation)
       real(kind=RP)                        :: eps_fd            ! Finite-difference step factor for the matrix action
       logical                              :: ExternalLinearization = .FALSE.  ! Ur and F_Ur are set by the outer solver (GMRES preconditioner)
       
@@ -195,6 +198,8 @@ contains
 !        ***********************************
          if ( present(controlVariables) ) then
             
+            if ( controlVariables % containsKey("linsolver equation scaling") ) &
+               this % eqScaling = controlVariables % logicalValueForKey("linsolver equation scaling")
 !           Inner iterations (before restart)
 !           *********************************
             if ( controlVariables % containsKey("gmres inner iterations") ) then
@@ -716,6 +721,7 @@ contains
          call this % MatrixAction(this%x0,this%V(:,1), ComputeTimeDerivative)
          
          this%V(:,1) = this%RHS - this%V(:,1)   
+         if (this % eqScaling) this%V(:,1) = this % Wv * this%V(:,1)
          this%g      = 0.0_RP
          this%g(1)   = L2Norm(this%V(:,1))
          this%res    = this%g(1)
@@ -736,8 +742,14 @@ contains
                   call this % PC_GMRES_Ax(this%V(:,j),this%Z(:,j), ComputeTimeDerivative)
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_BlockJacobi)
-                  call this % PC_BlockJacobi_Ax(this%V(:,j),this%Z(:,j))
-                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+                  if (this % eqScaling) then
+                     call this % PC_BlockJacobi_Ax(this%V(:,j) / this % Wv,this%Z(:,j))
+                     call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+                     this%W = this % Wv * this%W
+                  else
+                     call this % PC_BlockJacobi_Ax(this%V(:,j),this%Z(:,j))
+                     call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+                  end if
                case (PC_BlockSGS)
                   call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
@@ -944,7 +956,12 @@ contains
          
 !        Convergence target (same convention as PETSc's KSP with rtol=atol=tol)
 !        ----------------------------------------------------------------------
-         bnorm = L2Norm(this % RHS)
+         if (this % eqScaling) then
+            call SetEquationWeights(this, nEqn)
+            bnorm = L2Norm(this % Wv * this % RHS)
+         else
+            bnorm = L2Norm(this % RHS)
+         end if
          this % target_res = max(this % tol * bnorm, this % tol)
          
          if (bnorm == 0.0_RP) then
@@ -1110,12 +1127,70 @@ contains
 !     ---------------------------------------------------
 !     Returns the (matrix-free) matrix vector product 
 !     ---------------------------------------------------
+      subroutine SetEquationWeights(this, nEqn)
+!        W_eq = max_e ||b_e|| / ||b_eq|| (floored): every equation weighs the same in the GMRES norm
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         integer,               intent(in)    :: nEqn
+         real(kind=RP) :: nrm(nEqn), w(nEqn)
+         integer       :: i
+         if ( this % withMPI ) error stop 'MatFreeGMRES: "linsolver equation scaling" is not implemented with MPI'
+         if (this % Preconditioner /= PC_BlockJacobi) error stop 'MatFreeGMRES: "linsolver equation scaling" needs Block-Jacobi'
+         if (.not. allocated(this % Wv)) allocate(this % Wv(this % DimPrb))
+         nrm = 0.0_RP
+         do i = 1, this % DimPrb
+            nrm(mod(i-1,nEqn)+1) = nrm(mod(i-1,nEqn)+1) + this % RHS(i)**2
+         end do
+         nrm = sqrt(nrm)
+         w = maxval(nrm) / max(nrm, 1.0e-6_RP * maxval(nrm), tiny(1.0_RP))
+         do i = 1, this % DimPrb
+            this % Wv(i) = w(mod(i-1,nEqn)+1)
+         end do
+      end subroutine SetEquationWeights
+!
+      subroutine AddPreconditionedShift(shift, x, Ax)
+!        Ax = Ax + shift * w * (x + c a (b.x)) node by node (w = 1 without local time stepping)
+         implicit none
+         real(kind=RP), intent(in)    :: shift, x(:)
+         real(kind=RP), intent(inout) :: Ax(:)
+         integer       :: n, i0
+         real(kind=RP) :: w, bx
+         do n = 1, size(LMP_c)
+            i0 = (n-1) * NCONS
+            w  = 1.0_RP ; if (allocated(LTS_invw)) w = LTS_invw(i0+1)
+            bx = dot_product(LMP_b(i0+1:i0+NCONS), x(i0+1:i0+NCONS))
+            Ax(i0+1:i0+NCONS) = Ax(i0+1:i0+NCONS) + shift * w * (x(i0+1:i0+NCONS) + LMP_c(n) * bx * LMP_a(i0+1:i0+NCONS))
+         end do
+      end subroutine AddPreconditionedShift
+!
       subroutine ShiftBlockA(this, shift)
 !        Adds the implicit shift to the diagonal blocks, element-wise with local time stepping
+!        and node-wise (NCONS x NCONS) with low-Mach preconditioning
          implicit none
          class(MatFreeGMRES_t), intent(inout) :: this
          real(kind=RP),         intent(in)    :: shift
-         if (allocated(LTS_invwElem)) then
+         integer       :: iBL, nn, n, i0, g0, r, c
+         real(kind=RP) :: w
+         if (allocated(LMP_c)) then
+            select type (BlkA => this % BlockA)
+            type is (DenseBlockDiagMatrix_t)
+               g0 = 0
+               do iBL = 1, BlkA % num_of_Blocks
+                  w = 1.0_RP ; if (allocated(LTS_invwElem)) w = LTS_invwElem(iBL)
+                  nn = size(BlkA % Blocks(iBL) % Matrix,1) / NCONS
+                  do n = 1, nn
+                     i0 = (n-1) * NCONS
+                     do c = 1, NCONS ; do r = 1, NCONS
+                        BlkA % Blocks(iBL) % Matrix(i0+r,i0+c) = BlkA % Blocks(iBL) % Matrix(i0+r,i0+c) + shift * w * &
+                           ( merge(1.0_RP, 0.0_RP, r == c) + LMP_c(g0/NCONS+n) * LMP_a(g0+i0+r) * LMP_b(g0+i0+c) )
+                     end do ; end do
+                  end do
+                  g0 = g0 + nn * NCONS
+               end do
+            class default
+               error stop 'MatFreeGMRES: "pseudo-time preconditioning" needs the Block-Jacobi preconditioner'
+            end select
+         else if (allocated(LTS_invwElem)) then
             select type (BlkA => this % BlockA)
             type is (DenseBlockDiagMatrix_t)
                call BlkA % shiftBlocks(shift, LTS_invwElem)
@@ -1150,7 +1225,10 @@ contains
             eps   = this % eps_fd / xnorm
             shift = MatrixShift(this % dtsolve)
             
-            if (allocated(LTS_invw)) then   ! local time stepping: element shift -1/(dt w_e)
+            if (allocated(LMP_c)) then      ! low-Mach preconditioned pseudo time: shift * w_e * M_n x
+               Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps
+               call AddPreconditionedShift(shift, x, Ax)
+            else if (allocated(LTS_invw)) then   ! local time stepping: element shift -1/(dt w_e)
                Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * LTS_invw * x
             else
                Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * x     !First order 
