@@ -15,11 +15,11 @@ nsys --version
 ncu --version
 ```
 
-The commands below work with Nsight Systems 2024.6, which comes with NVHPC 24.11 (the version used by the CI), and with newer releases.
+The commands below work with Nsight Systems 2024.6, which comes with NVHPC 24.11 (the version used by the CI), and with newer releases. On a V100 (Volta) GPU, use the profilers of NVHPC 24.11 or another older SDK: Nsight Systems 2025.4 and newer, and recent versions of Nsight Compute, no longer support Volta.
 
-Nsight Compute reads the GPU performance counters, and many systems allow that for administrators only. If `ncu` stops with `ERR_NVGPUCTRPERM`, ask your administrator to enable counter access for users; NVIDIA explains how at https://developer.nvidia.com/ERR_NVGPUCTRPERM. Nsight Systems does not need this permission.
+Nsight Compute reads the GPU performance counters, and many systems allow that for administrators only. If `ncu` stops with `ERR_NVGPUCTRPERM`, ask your administrator to enable counter access for users; NVIDIA explains how at https://developer.nvidia.com/ERR_NVGPUCTRPERM. The Nsight Systems commands in this guide do not need this permission.
 
-Both profilers have a desktop application for browsing results. You can install them on your own computer and copy the report files there. Everything in this guide also works from the terminal.
+Both profilers have a desktop application, `nsys-ui` and `ncu-ui`. You can also install them on your own computer and copy the reports there, as long as the desktop version is the same as the profiler that recorded the report or newer. The timeline view, the Source page and the baseline comparison need the desktop applications; everything else works from the terminal.
 
 ## 1. Build the solver for profiling
 
@@ -35,7 +35,7 @@ make ns COMPILER=nvfortran PROFILE=YES 2>&1 | tee build_profile.log
 
 Run `make allclean` every time you switch `PROFILE` on or off. The Makefiles do not keep track of compiler flags, so old object files would otherwise be reused. For MPI, add `COMM=PARALLEL` (and `WITH_METIS=YES` if you use METIS) as you normally would.
 
-Keep `build_profile.log`. For every OpenACC loop, nvfortran prints a `-Minfo=accel` message that says how the loop was spread over gangs and vector lanes and which arrays are copied implicitly. The `ptxas info` lines, which come from `-gpu=ptxinfo` in the release flags, give the registers and spills of each kernel. Both explain much of what the profilers show later.
+Keep `build_profile.log`. For every OpenACC loop, nvfortran prints a `-Minfo=accel` message that says how the loop was spread over gangs and vector lanes and which arrays are copied implicitly. The `ptxas info` lines, which come from `-gpu=ptxinfo` in the nvfortran flags, give the registers and spills of each kernel. Both explain much of what the profilers show later.
 
 ## 2. Run the case once without a profiler
 
@@ -64,7 +64,7 @@ The NVIDIA OpenACC runtime has a simple built-in timer. It needs no extra tools:
 NVCOMPILER_ACC_TIME=1 ./horses3d.ns TaylorGreenProfiling.control > acc_time.log 2>&1
 ```
 
-When the run ends, it prints a summary for each routine with OpenACC code. The summary lists the source line of every compute and data region, how many times it ran, and the time spent in its kernels and transfers. The summary covers the whole run, start-up included. Look first at the regions with the largest times. Then look for data transfers in routines that run every time step: data should stay on the GPU during the time loop.
+When the run ends, it prints a summary for each routine with OpenACC code. The summary lists the source line of every compute and data region, how many times it ran, and the time spent in its kernels and transfers. Look first at the regions with the largest times. Then look for data transfers in routines that run every time step: data should stay on the GPU during the time loop.
 
 Do not combine `NVCOMPILER_ACC_TIME` with `nsys` or `ncu`, because they use the same profiling interface.
 
@@ -84,7 +84,7 @@ Nsight Systems records what the CPU and the GPU do over time:
 
 ```bash
 nsys profile -o tgv \
-     --trace=cuda,openacc,nvtx,osrt \
+     --trace=cuda,openacc,osrt \
      --capture-range=cudaProfilerApi --capture-range-end=stop \
      --force-overwrite=true \
      ./horses3d.ns TaylorGreenProfiling.control
@@ -92,8 +92,8 @@ nsys profile -o tgv \
 
 What the options do:
 
-- `--trace` records CUDA kernels and memory copies, OpenACC regions with their source file and line, NVTX ranges, and operating-system calls such as file I/O.
-- The solver calls `cudaProfilerStart` just before the time loop and `cudaProfilerStop` right after it (see `main.f90`). `--capture-range=cudaProfilerApi` starts recording at the first call. `--capture-range-end=stop` stops at the second and lets the solver finish normally, so mesh reading and set-up stay out of the report.
+- `--trace` records CUDA kernels and memory copies, OpenACC regions with their source file and line, and operating-system calls such as file I/O.
+- The solver calls `cudaProfilerStart` just before the time loop and `cudaProfilerStop` right after it (see `main.f90`). `--capture-range=cudaProfilerApi` starts recording at the first call, so mesh reading and set-up stay out of the report. `--capture-range-end=stop` stops recording at the second call and lets the solver finish. Without it, nsys would end the session there and stop the solver before it prints its statistics.
 - `--force-overwrite=true` replaces an older report with the same name.
 
 The result is `tgv.nsys-rep`.
@@ -101,23 +101,25 @@ The result is `tgv.nsys-rep`.
 ### Text summary
 
 ```bash
-nsys stats tgv.nsys-rep > tgv_stats.txt
+nsys stats --force-export=true \
+     -r cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum,openacc_sum \
+     tgv.nsys-rep > tgv_stats.txt
 ```
 
-This writes a set of tables to `tgv_stats.txt` and creates `tgv.sqlite` next to the report. Four tables matter most for HORSES3D:
+This writes the tables below to `tgv_stats.txt`. It also exports the report to `tgv.sqlite`, which `nsys analyze` reads too. `--force-export=true` rebuilds that file every time; without it, a `tgv.sqlite` left over from an earlier report with the same name would be used.
 
-- **CUDA GPU Kernel Summary** lists every kernel, sorted by total time. The `Time` column is the share of total kernel time, not of the whole run. The kernels at the top are where optimization pays off. nvfortran names the kernel of each OpenACC loop after its routine and source line, so every name leads back to a loop in the code.
+- **CUDA GPU Kernel Summary** lists every kernel, sorted by total time. The `Time` column is the share of total kernel time, not of the whole run. The kernels at the top are where optimization pays off. nvfortran names each kernel after its routine and the line where `-Minfo=accel` reports `Generating NVIDIA GPU code`, for example `main_20_gpu`. A loop with a reduction adds a second kernel whose name ends in `red`.
 - **CUDA GPU MemOps Summary**, by time and by size, lists host-to-device and device-to-host copies and memsets. In a well-ported time loop these are small. Large or frequent copies mean that some data travels between host and device every step.
 - **CUDA API Summary** shows the time the CPU spends in CUDA calls. A large share in synchronization calls such as `cuStreamSynchronize` means the CPU often waits for the GPU before it can continue.
-- **OpenACC Summary** shows the time per type of OpenACC event: compute regions, data enter and exit, updates and waits.
+- **OpenACC Summary** lists the OpenACC events by source line, as `<event>@<file>:<line>`, with times measured on the CPU. The `Enqueue Upload` and `Enqueue Download` rows show which directive causes each transfer.
 
 ### GPU idle time
 
 ```bash
-nsys analyze -r gpu_gaps:gap=1,gpu_time_util tgv.nsys-rep
+nsys analyze -r gpu_gaps:gap=1,gpu_time_util tgv.nsys-rep > tgv_analyze.txt
 ```
 
-The `gpu_gaps` rule lists periods of at least 1 ms in which the GPU did nothing. Its default threshold is 500 ms, too coarse for a solver. The `gpu_time_util` rule splits the run into chunks and reports those in which the GPU was busy less than half of the time. Shorter gaps, such as the launch overhead between consecutive kernels, only show up in the timeline view.
+The `gpu_gaps` rule lists periods longer than 1 ms in which the GPU did nothing. Its default threshold is 500 ms, too coarse for a solver. The `gpu_time_util` rule splits the run into chunks and reports those in which the GPU was busy less than half of the time. Shorter gaps, such as the launch overhead between consecutive kernels, are easier to see in the timeline view.
 
 ### Timeline view
 
@@ -126,25 +128,33 @@ Open the report with `nsys-ui tgv.nsys-rep`, or copy it to a computer with the N
 1. The kernels row shows when the GPU is busy; empty space is idle time.
 2. Zoom into one time step. You will see the same sequence of kernels three times, once for each stage of the Runge–Kutta scheme.
 3. The memory row underneath shows the copies between host and device.
-4. Find the main thread of `horses3d.ns` in the process tree. Its OpenACC row tells you which source line launched each kernel or copy, and its CUDA API row shows where the CPU waits.
+4. Find the main thread of `horses3d.ns` in the rows on the left. Its OpenACC row tells you which source line launched each kernel or copy, and its CUDA API row shows where the CPU waits.
 
 To explain a gap, look at what that thread is doing at the same moment.
 
 ### Options
 
-- **GPU memory.** Add `--cuda-memory-usage=true` to follow device memory over time. NVIDIA warns that this option can slow the run considerably, so use a separate run for it when timings matter. HORSES3D allocates its arrays before the time loop, so ideally the line stays flat during the loop. A line that rises and falls every step points to temporary arrays created inside the loop. Combine this option with the next one to see the start-up allocations as well.
-- **Whole run.** Remove the two `--capture-range` options to record the whole run, including start-up. You will then see the allocations and the many small host-to-device copies made while the mesh is set up.
+- **GPU memory.** Record a separate run with a memory graph, without the capture range:
+
+  ```bash
+  NVCOMPILER_ACC_MEM_MANAGE=0 nsys profile -o tgv_mem \
+       --trace=cuda,openacc,osrt --cuda-memory-usage=true \
+       --force-overwrite=true \
+       ./horses3d.ns TaylorGreenProfiling.control
+  ```
+
+  The report covers the whole run, so you also see the allocations and the many small host-to-device copies made while the mesh is set up. HORSES3D allocates its arrays before the time loop, so ideally the graph stays flat during the loop. A graph that rises and falls every step points to temporary arrays created inside the loop. `NVCOMPILER_ACC_MEM_MANAGE=0` makes those visible: by default, the OpenACC runtime keeps freed device memory and reuses it without asking CUDA. NVIDIA warns that `--cuda-memory-usage` can slow the run considerably, so do not use this run for timings.
 - **MPI.** Give each rank its own report:
 
   ```bash
   mpirun -np 2 nsys profile -o tgv_rank%q{OMPI_COMM_WORLD_RANK} \
-       --trace=cuda,openacc,nvtx,osrt,mpi \
+       --trace=cuda,openacc,osrt,mpi \
        --capture-range=cudaProfilerApi --capture-range-end=stop \
        --force-overwrite=true \
        ./horses3d.ns TaylorGreenProfiling.control
   ```
 
-  Use `%q{PMI_RANK}` with MPICH or `%q{SLURM_PROCID}` with `srun`. Tracing `mpi` shows how long each rank waits for the others, which is a common cause of idle GPUs. Remember to build the problem file with `COMM=PARALLEL` as well.
+  With MPICH, use `%q{PMI_RANK}` and add `--mpi-impl=mpich`. With `srun`, use `%q{SLURM_PROCID}`. Tracing `mpi` shows how long each rank waits for the others, which is a common cause of idle GPUs. Remember to build the problem file with `COMM=PARALLEL` as well.
 
 ## 5. One kernel in depth with Nsight Compute
 
@@ -152,7 +162,7 @@ Nsight Systems tells you which kernels matter. Nsight Compute tells you why one 
 
 ```bash
 ncu --profile-from-start off \
-    -k regex:<kernel name> --launch-skip 10 --launch-count 1 \
+    -k <kernel name> --launch-skip 10 --launch-count 1 \
     --set full --import-source yes \
     -o kernel -f \
     ./horses3d.ns TaylorGreenProfiling.control
@@ -161,9 +171,9 @@ ncu --profile-from-start off \
 What the options do:
 
 - `--profile-from-start off` waits for `cudaProfilerStart`, as in the timeline.
-- `-k` selects kernels by name.
-- `--launch-skip 10` skips the first ten launches and `--launch-count 1` profiles one. Both count every launch that matches `-k`, so profile one kernel per run.
-- `--set full` collects every section.
+- `-k` selects the kernel by its exact name, as `nsys stats` prints it.
+- `--launch-skip 10 --launch-count 1` skips the first ten launches of that kernel and profiles the next one.
+- `--set full` collects the largest predefined set of sections. The default set leaves out the warp states and source counters used below.
 - `--import-source yes` stores the Fortran source in the report, using the line information from `PROFILE=YES`.
 
 To read the result, write it to a text file with `ncu --import kernel.ncu-rep > kernel_details.txt`, or open it with `ncu-ui kernel.ncu-rep`. Go through the sections in this order:
@@ -178,7 +188,7 @@ Nsight Compute adds short recommendations under each section. They are usually w
 
 ## Comparing two versions
 
-Profile both versions with the same case, number of steps, GPU and build options. Compare `Solver efficiency` first, then put the two kernel summaries side by side. Differences of a few percent are usually noise, so repeat the runs before you draw conclusions. In `ncu-ui`, open both reports, show the old result and choose Compare > Add Baseline on the Details page. The new result then shows every metric next to the baseline.
+Profile both versions with the same case, number of steps, GPU and build options. Give each version its own report names, for example `-o tgv_old` and `-o tgv_new`, and write their `nsys stats` output to separate files. Compare `Solver efficiency` first, then put the two kernel summaries side by side. Differences of a few percent are usually noise, so repeat the runs before you draw conclusions. In `ncu-ui`, open both reports, show the old result and choose Compare > Add Baseline on the Details page. The new result then shows every metric next to the baseline.
 
 ## Using a language model to read the results
 
@@ -186,13 +196,13 @@ Language models are good at reading profiler tables and linking them to the code
 
 A good input set for this case:
 
-- `tgv_stats.txt` and the output of `nsys analyze`;
+- `tgv_stats.txt` and `tgv_analyze.txt`;
 - `kernel_details.txt` for one or two of the most expensive kernels;
 - the `-Minfo=accel` messages for the source files involved, taken from `build_profile.log`;
 - the source of the routines named by those kernels;
 - one line of context: GPU model, NVHPC version, polynomial order, mesh, number of steps, MPI ranks and `Solver efficiency`.
 
-Do not paste the `.nsys-rep` file or the full `.sqlite` file into a chat; they are large and mostly noise. With a coding agent that runs on your own machine, you can do better: point it at `tgv.sqlite` and the source tree and let it run its own queries. Ask it to write down every query it used, so you can repeat them.
+Do not paste the `.nsys-rep` file or the full `.sqlite` file into a chat; they are large and mostly noise. With a coding agent that runs on your own machine, you can do better: point it at `tgv.sqlite` and the source tree and let it run its own queries. Ask it to write down every query it used, so you can repeat them. Recent Nsight Systems releases include a skill file for such agents, `skills/nsight-systems/SKILL.md` in the installation folder (NVIDIA calls it a preview feature). Point the agent to it as well.
 
 Check your institution's rules before you send unpublished code or data to an external service.
 
@@ -226,8 +236,9 @@ Treat the answer as a list of hypotheses. Check every number against the tables,
 ## Troubleshooting
 
 - **The Nsight Systems report has no CUDA data.** Recording never started. Check that the solver was built with `COMPILER=nvfortran`, because the `cudaProfilerStart` call exists only in the GPU build. You can also remove the `--capture-range` options.
+- **`NVCOMPILER_ACC_TIME` prints `libcupti.so not found`.** Add the CUPTI folder of the SDK to the library path, for example `export LD_LIBRARY_PATH=$NVHPC_ROOT/cuda/12.6/extras/CUPTI/lib64:$LD_LIBRARY_PATH` with NVHPC 24.11.
 - **`ncu` profiles no kernels.** The name given to `-k` does not match, or `--launch-skip` is larger than the number of launches. Copy the name exactly as `nsys stats` prints it.
 - **`ERR_NVGPUCTRPERM`.** You have no access to the performance counters; see [What you need](#what-you-need).
 - **A report or rule name is rejected.** Your Nsight Systems is older than 2024.6. `nsys stats --help-reports` and `nsys analyze --help-rules` list the names it knows.
-- **No source lines in Nsight Compute.** The solver was not built with `PROFILE=YES`, or it was not cleaned with `make allclean` before rebuilding.
+- **No source lines in Nsight Compute.** The solver was not built with `PROFILE=YES`, or it was not cleaned with `make allclean` before rebuilding. If the lines are there but the source text is missing, add `--source-folders <path to Solver/src>` to the `ncu` command.
 - **Out of memory at a higher polynomial order.** Lower the order, or split the mesh over more GPUs with MPI.
