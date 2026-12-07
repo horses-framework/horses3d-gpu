@@ -10,6 +10,7 @@ MODULE BDFTimeIntegrator
    USE CSRMatrixClass
    USE FTValueDictionaryClass
    use TimeIntegratorDefinitions
+   use GenericLinSolverClass     , only: LTS_invw, LTS_invwElem
    use MatrixClass
    use DGSEMClass
    use StorageClass              , only: SolutionStorage_t
@@ -54,6 +55,8 @@ MODULE BDFTimeIntegrator
       real(kind=RP), allocatable             :: ser_resRef(:)       !  Initial L2 residual of each equation (scaling)
       real(kind=RP)                          :: ser_dtMin, ser_dtMax, ser_exponent, ser_maxGrowth, ser_minGrowth, ser_rejectFactor
       integer                                :: ser_maxRejections
+      logical                                :: LTS = .FALSE.       !· local time stepping ("implicit lts"): dt is a CFL number
+      real(kind=RP)                          :: lts_dcfl = 1.0_RP   !  diffusive/advective CFL ratio for the element time steps
       
       contains
          procedure :: construct => ConstructBDFIntegrator
@@ -98,6 +101,11 @@ MODULE BDFTimeIntegrator
 !  iteration, instead of norm * LinSolTolFactor**newtonit (which mixes an absolute residual norm
 !  with a relative tolerance and oversolves the linear systems as the steady residual decreases)
    real(kind=RP)              :: LinSolRelTol = -1.0_RP
+!  Newton update limiting (physical realizability, Ceze & Fidkowski): the update is scaled with
+!  alpha <= 1 so that the relative change of rho and rhoE is at most "newton update limit" at every
+!  node (<= 0: off). lastAlpha is the last alpha (SER does not grow dt when alpha < 1).
+   real(kind=RP)              :: UpdateLimit = -1.0_RP
+   real(kind=RP)              :: lastAlpha   = 1.0_RP
    
 contains
 !
@@ -156,6 +164,10 @@ contains
       if (controlVariables % containsKey("linsolver rel tol")) then
          LinSolRelTol = controlVariables % doublePrecisionValueForKey("linsolver rel tol")
       end if
+      UpdateLimit = -1.0_RP
+      if ( controlVariables % containsKey("newton update limit") ) then
+         UpdateLimit = controlVariables % doublePrecisionValueForKey("newton update limit")
+      end if
 
       if (controlVariables % containsKey("linsolver tol factor")) then
          this % LinSolTolFactor = controlVariables % doublePrecisionValueForKey("linsolver tol factor")
@@ -196,6 +208,11 @@ contains
          this % ser_minGrowth     = controlVariables % getValueOrDefault("ser min growth", 1.0_RP)
          this % ser_rejectFactor  = controlVariables % getValueOrDefault("ser reject factor", 2.0_RP)
          this % ser_maxRejections = controlVariables % getValueOrDefault("ser max rejections", 10)
+!
+!        Local time stepping: element pseudo time step = dt * (max. explicit dt of the element at
+!        CFL 1, with "lts dcfl ratio" times that CFL for the viscous limit). dt is then a CFL number.
+         this % LTS = controlVariables % getValueOrDefault("implicit lts", .FALSE.)
+         this % lts_dcfl = controlVariables % getValueOrDefault("lts dcfl ratio", 1.0_RP)
       end if
 !
 !     Setup linear solver
@@ -436,8 +453,11 @@ contains
       call sem % mesh % storage % local2GlobalQ(sem % NDOF)
       if (this % ser_res < 0.0_RP) this % ser_res = SER_ResidualNorm(this, sem, t, ComputeTimeDerivative)
 
+      if (this % LTS) call LTS_SetWeights(this, sem)
+
       do attempt = 1, this % ser_maxRejections + 1
 
+         lastAlpha = 1.0_RP
          call BDF_SetPreviousSolution(sem % mesh % storage, NotANewStep = (attempt > 1))
          computeA = .TRUE.
          call NewtonSolve(sem, t + this % ser_dt, this % ser_dt, this % linsolver, this % NewtonTol, this % MaxNewtonIter, &
@@ -475,6 +495,7 @@ contains
       if (accepted) then
          factor = min( this % ser_maxGrowth, (this % ser_res / res_new) ** this % ser_exponent )
          if (res_new <= this % ser_res) factor = max(factor, this % ser_minGrowth)
+         if (lastAlpha < 1.0_RP) factor = min(factor, max(lastAlpha, 0.5_RP))   ! limited update: do not grow
       else
          factor = 1.0_RP
       end if
@@ -496,6 +517,28 @@ contains
 !  its first value (floored at 1e-6 times the largest one, so that residuals that are zero up to
 !  round-off, e.g. the spanwise momentum in 2D, do not drive dt). It leaves Qdot of the solution in
 !  the local and global storage.
+   subroutine LTS_SetWeights(this, sem)
+!     Element weights of the local pseudo time step (see "implicit lts"), from the current solution
+      implicit none
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP), allocatable :: dtVec(:)
+      real(kind=RP)              :: dtmin
+      integer                    :: eID, first, n
+      allocate(dtVec(size(sem % mesh % elements)))
+      call sem % mesh % storage % global2LocalQ
+      call MaxTimeStep(self=sem, cfl=1.0_RP, dcfl=this % lts_dcfl, MaxDt=dtmin, MaxDtVec=dtVec)
+      if (.not. allocated(LTS_invwElem)) allocate(LTS_invwElem(size(dtVec)))
+      if (.not. allocated(LTS_invw))     allocate(LTS_invw(NCONS * sem % NDOF))
+      LTS_invwElem = 1.0_RP / dtVec
+      first = 1
+      do eID = 1, size(sem % mesh % elements)
+         n = NCONS * sem % mesh % elements(eID) % storage % NDOF
+         LTS_invw(first:first+n-1) = LTS_invwElem(eID)
+         first = first + n
+      end do
+   end subroutine LTS_SetWeights
+!
    function SER_ResidualNorm(this, sem, t, ComputeTimeDerivative) result(res)
       implicit none
       !----------------------------------------------------------------------
@@ -623,7 +666,11 @@ contains
             return
          end if
          
-         call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
+         if (UpdateLimit > 0.0_RP) then
+            call UpdateNewtonSol_Limited(sem, linsolver, UpdateLimit, lastAlpha)
+         else
+            call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
+         end if
          
 !        Sometimes, iterative methods take 0 iterations because of a high initial linsolver_tol
 !        -> In such cases, here norm = 0 even though that's not true. As a workaround we take the residual norm
@@ -689,6 +736,32 @@ contains
 !  
 !/////////////////////////////////////////////////////////////////////////////////////////////////
 !  
+   subroutine UpdateNewtonSol_Limited(sem, linsolver, limit, alpha)
+!     Q = Q + alpha x, alpha = min(1, limit / max relative change of rho and rhoE)
+      type(DGSem),                     intent(inout)    :: sem
+      class(GenericLinSolver_t),       intent(inout)    :: linsolver
+      real(kind=RP),                   intent(in)       :: limit
+      real(kind=RP),                   intent(out)      :: alpha
+      real(kind=RP), allocatable :: x(:)
+      real(kind=RP)              :: rmax, glob
+      integer                    :: i, n, ierr
+      x = linsolver % GetX()
+      n = size(x) / NCONS
+      rmax = 0.0_RP
+      do i = 0, n-1
+         rmax = max(rmax, abs(x(i*NCONS+IRHO )) / abs(sem % mesh % storage % Q(i*NCONS+IRHO )), &
+                          abs(x(i*NCONS+IRHOE)) / abs(sem % mesh % storage % Q(i*NCONS+IRHOE)))
+      end do
+      glob = rmax
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) call mpi_allreduce(rmax, glob, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+      alpha = 1.0_RP
+      if (glob > limit) alpha = limit / glob
+      if ( (alpha < 1.0_RP) .and. MPI_Process % isRoot ) write(STD_OUT,'(A,ES10.3)') ' Newton update limited, alpha = ', alpha
+      sem % mesh % storage % Q = sem % mesh % storage % Q + alpha * x
+   end subroutine UpdateNewtonSol_Limited
+!
    subroutine UpdateNewtonSol(sem, linsolver)
 
       type(DGSem),                     intent(inout)    :: sem
@@ -798,11 +871,13 @@ contains
       
       invdt = 1._RP/dt
       
-      RHS = storage % Q * BDFCoeff(1,order)*invdt - storage % Qdot
+      RHS = storage % Q * BDFCoeff(1,order)*invdt
       
       do k=1, order
          RHS = RHS + BDFCoeff(k+1,order) * storage % PrevQ(:,storage % prevSol_index(k)) * invdt
       end do
+      if (allocated(LTS_invw)) RHS = RHS * LTS_invw     ! local time stepping
+      RHS = RHS - storage % Qdot
       
    end function BDF_GetRHS
 !

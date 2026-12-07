@@ -35,8 +35,8 @@ module AnalyticalJacobian
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NS, only: dimensionless
 #elif defined(SPALARTALMARAS)
-   use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver
-   use HyperbolicDiscretizations       , only: HyperbolicDiscretization
+   use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver, TwoPointFlux_Selector
+   use HyperbolicDiscretizations       , only: HyperbolicDiscretization, SplitDG_t
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
@@ -1558,6 +1558,9 @@ contains
       real(kind=RP) :: nT( NDIM, 0:e % Nxyz(1), 0:e % Nxyz(2) )   ! Normal vecs for TOP    face
       real(kind=RP) :: nL( NDIM, 0:e % Nxyz(2), 0:e % Nxyz(3) )   ! Normal vecs for LEFT   face
       real(kind=RP) :: xiAux  (NCONS,NCONS,4)
+      logical                    :: isSplit
+      real(kind=RP), allocatable :: dFdQinv(:,:,:,:,:,:)                  ! inviscid part of dFdQ (split form)
+      real(kind=RP), allocatable :: SJx(:,:,:,:,:,:), SJy(:,:,:,:,:,:), SJz(:,:,:,:,:,:) ! split-form volume Jacobians
       real(kind=RP) :: etaAux (NCONS,NCONS,4)
       real(kind=RP) :: zetaAux(NCONS,NCONS,4)
       real(kind=RP), pointer :: Gvec_xi(:,:,:), Gvec_eta (:,:,:), Gvec_zeta(:,:,:)
@@ -1622,6 +1625,20 @@ contains
 !     *********************
 !
       call HyperbolicDiscretization % ComputeInnerFluxJacobian( e, dFdQ) 
+!
+!     Split form: the inviscid volume term is -sum_l sharpD(i,l) F#(Q_i,Q_l) instead of
+!     hatD F(Q). Keep the inviscid dFdQ to remove it below and compute the split-form Jacobians.
+      isSplit = .FALSE.
+#if defined(SPALARTALMARAS)
+      select type (HyperbolicDiscretization)
+      type is (SplitDG_t)
+         isSplit = .TRUE.
+      end select
+#endif
+      if (isSplit) then
+         allocate(dFdQinv, source = dFdQ)
+         call SplitVolumeJacobian(e, SJx, SJy, SJz)
+      end if
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
          ! TODO: Read this from Viscous discretization
@@ -1667,6 +1684,7 @@ contains
                            (       dFdQ(:,:,1,i2,j12,k12) * spAXi   % hatD(i1,i2) &                           ! Volumetric contribution
                             -   dfdq_ri(:,:,j12,k12) * spAXi  % b(i1,RIGHT ) * spAXi  % v(i2,RIGHT )    & ! Face 4 Right
                             -   dfdq_le(:,:,j12,k12) * spAXi  % b(i1,LEFT  ) * spAXi  % v(i2,LEFT  )  )   ! Face 6 Left
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,1,i2,j12,k12) * spAXi % hatD(i1,i2) + SJx(:,:,i1,i2,j12,k12)
                             
          MatEntries = MatEntries * e % geom % invJacobian(i1,j12,k12) ! Scale with Jacobian from mass matrix
             
@@ -1692,6 +1710,7 @@ contains
                            (       dFdQ(:,:,2,i12,j2,k12) * spAEta  % hatD(j1,j2)                           & ! Volumetric contribution
                             -   dfdq_fr(:,:,i12,k12) * spAeta % b(j1,FRONT ) * spAeta % v(j2,FRONT )    & ! Face 1 Front
                             -   dfdq_ba(:,:,i12,k12) * spAeta % b(j1,BACK  ) * spAeta % v(j2,BACK  )  )   ! Face 2 Back
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,2,i12,j2,k12) * spAEta % hatD(j1,j2) + SJy(:,:,j1,j2,i12,k12)
                             
          MatEntries = MatEntries * e % geom % invJacobian(i12,j1,k12) ! Scale with Jacobian from mass matrix
             
@@ -1717,6 +1736,7 @@ contains
                            (       dFdQ(:,:,3,i12,j12,k2) * spAZeta % hatD(k1,k2)                           & ! Volumetric contribution
                             -   dfdq_bo(:,:,i12,j12) * spAZeta% b(k1,BOTTOM) * spAZeta% v(k2,BOTTOM)    & ! Face 3 Bottom
                             -   dfdq_to(:,:,i12,j12) * spAZeta% b(k1,TOP   ) * spAZeta% v(k2,TOP   )  )   ! Face 5 Top
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,3,i12,j12,k2) * spAZeta % hatD(k1,k2) + SJz(:,:,k1,k2,i12,j12)
          
          MatEntries = MatEntries * e % geom % invJacobian(i12,j12,k1) ! Scale with Jacobian from mass matrix
             
@@ -2182,6 +2202,72 @@ contains
       end subroutine AddSourceGradEntries
 #endif
    end subroutine Local_SetDiagonalBlock
+!
+!///////////////////////////////////////////////////////////////////////////////////////
+!
+!  Jacobian of the split-form (two-point flux) volume term of an element,
+!     R_i = - sum_l sharpD(i,l) F#(Q_i, Q_l)          (along each reference direction)
+!     dR_i/dQ_m = - sharpD(i,m) dF#/dQR(Q_i,Q_m) - delta_im sum_l sharpD(i,l) dF#/dQL(Q_i,Q_l)
+!  The derivatives of the two-point flux (TwoPointFlux_Selector, any "averaging") with respect
+!  to its left and right states are computed with central differences.
+!  SJx(:,:,i1,i2,j,k) = dR(i1,j,k)/dQ(i2,j,k), SJy(:,:,j1,j2,i,k), SJz(:,:,k1,k2,i,j).
+!
+   subroutine SplitVolumeJacobian(e, SJx, SJy, SJz)
+      implicit none
+      type(Element), intent(in) :: e
+      real(kind=RP), allocatable, intent(out) :: SJx(:,:,:,:,:,:), SJy(:,:,:,:,:,:), SJz(:,:,:,:,:,:)
+      integer       :: i, j, k, l, Nx, Ny, Nz
+      real(kind=RP) :: dL(NCONS,NCONS), dR(NCONS,NCONS)
+      Nx = e % Nxyz(1) ; Ny = e % Nxyz(2) ; Nz = e % Nxyz(3)
+      allocate(SJx(NCONS,NCONS,0:Nx,0:Nx,0:Ny,0:Nz), SJy(NCONS,NCONS,0:Ny,0:Ny,0:Nx,0:Nz), &
+               SJz(NCONS,NCONS,0:Nz,0:Nz,0:Nx,0:Ny))
+      SJx = 0.0_RP ; SJy = 0.0_RP ; SJz = 0.0_RP
+      do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
+         do l = 0, Nx
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,l,j,k), &
+                                    e % geom % jGradXi(:,i,j,k), e % geom % jGradXi(:,l,j,k), dL, dR)
+            SJx(:,:,i,l,j,k) = SJx(:,:,i,l,j,k) - NodalStorage(Nx) % sharpD(i,l) * dR
+            SJx(:,:,i,i,j,k) = SJx(:,:,i,i,j,k) - NodalStorage(Nx) % sharpD(i,l) * dL
+         end do
+         do l = 0, Ny
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,i,l,k), &
+                                    e % geom % jGradEta(:,i,j,k), e % geom % jGradEta(:,i,l,k), dL, dR)
+            SJy(:,:,j,l,i,k) = SJy(:,:,j,l,i,k) - NodalStorage(Ny) % sharpD(j,l) * dR
+            SJy(:,:,j,j,i,k) = SJy(:,:,j,j,i,k) - NodalStorage(Ny) % sharpD(j,l) * dL
+         end do
+         do l = 0, Nz
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,i,j,l), &
+                                    e % geom % jGradZeta(:,i,j,k), e % geom % jGradZeta(:,i,j,l), dL, dR)
+            SJz(:,:,k,l,i,j) = SJz(:,:,k,l,i,j) - NodalStorage(Nz) % sharpD(k,l) * dR
+            SJz(:,:,k,k,i,j) = SJz(:,:,k,k,i,j) - NodalStorage(Nz) % sharpD(k,l) * dL
+         end do
+      end do ; end do ; end do
+   end subroutine SplitVolumeJacobian
+!
+   subroutine TwoPointFluxDerivs(QL, QR, JaL, JaR, dL, dR)
+!     dF#/dQL and dF#/dQR (columns: derivative w.r.t. each conservative variable), central differences
+      implicit none
+      real(kind=RP), intent(in)  :: QL(NCONS), QR(NCONS), JaL(NDIM), JaR(NDIM)
+      real(kind=RP), intent(out) :: dL(NCONS,NCONS), dR(NCONS,NCONS)
+      real(kind=RP) :: Qp(NCONS), Qm(NCONS), Fp(NCONS), Fm(NCONS), h
+      integer       :: c
+#if defined(SPALARTALMARAS)
+      do c = 1, NCONS
+         h = 1.0e-5_RP * max(abs(QL(c)), abs(QR(c)), 1.0e-2_RP * abs(QL(IRHO)))
+         Qp = QL ; Qp(c) = Qp(c) + h ; Qm = QL ; Qm(c) = Qm(c) - h
+         call TwoPointFlux_Selector(Qp, QR, JaL, JaR, Fp)
+         call TwoPointFlux_Selector(Qm, QR, JaL, JaR, Fm)
+         dL(:,c) = (Fp - Fm) / (2.0_RP * h)
+         Qp = QR ; Qp(c) = Qp(c) + h ; Qm = QR ; Qm(c) = Qm(c) - h
+         call TwoPointFlux_Selector(QL, Qp, JaL, JaR, Fp)
+         call TwoPointFlux_Selector(QL, Qm, JaL, JaR, Fm)
+         dR(:,c) = (Fp - Fm) / (2.0_RP * h)
+      end do
+#else
+      dL = 0.0_RP ; dR = 0.0_RP
+      error stop 'Split-form analytical Jacobian is only implemented for NSSA'
+#endif
+   end subroutine TwoPointFluxDerivs
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

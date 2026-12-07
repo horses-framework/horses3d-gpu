@@ -23,6 +23,13 @@ module GenericLinSolverClass
    public NUMERICAL_JACOBIAN, ANALYTICAL_JACOBIAN
    
    public FTValueDictionary
+   public LTS_invw, LTS_invwElem
+!
+!  Local time stepping of the implicit pseudo-transient solver ("implicit lts"): the pseudo time step
+!  of element e is dt * w_e, w_e = (max. stable explicit dt of e at CFL 1), so that dt is a CFL
+!  number. LTS_invwElem(e) = 1/w_e and LTS_invw(i) = 1/w_e of the element of global dof i. The
+!  shift -1/dt of the implicit operator becomes -1/(dt w_e). Not allocated: one global dt.
+   real(kind=RP), allocatable :: LTS_invw(:), LTS_invwElem(:)
    
    
    type :: GenericLinSolver_t

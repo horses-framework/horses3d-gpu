@@ -33,6 +33,7 @@ module DenseBlockDiagonalMatrixClass
          procedure :: Assembly
          procedure :: SpecifyBlockInfo
          procedure :: shift
+         procedure :: shiftBlocks
          procedure :: destruct
          procedure :: FactorizeBlocks_LU
          procedure :: SolveBlocks_LU
@@ -336,6 +337,22 @@ contains
 !$omp end parallel do
       
    end subroutine shift
+!
+!  Adds shiftval * w(iBL) to the diagonal of block iBL (local time stepping)
+   subroutine shiftBlocks(this,shiftval,w)
+      implicit none
+      class(DenseBlockDiagMatrix_t), intent(inout) :: this
+      real(kind=RP)                , intent(in)    :: shiftval
+      real(kind=RP)                , intent(in)    :: w(:)
+      INTEGER                :: i, iBL
+!$omp parallel do private(i) schedule(runtime)
+      do iBL=1, this % num_of_Blocks
+         do i=1, size(this % Blocks(iBL) % Matrix,1)
+            this % Blocks(iBL) % Matrix(i,i) = this % Blocks(iBL) % Matrix(i,i) + shiftval * w(iBL)
+         end do
+      end do
+!$omp end parallel do
+   end subroutine shiftBlocks
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

@@ -10,7 +10,7 @@ module MatrixFreeGMRESClass
 #ifdef HAS_PETSC
    use petsc
 #endif
-   use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift
+   use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift, LTS_invw, LTS_invwElem
    use SMConstants            , only: RP, STD_OUT, LINE_LENGTH
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
    use FTValueDictionaryClass , only: FTValueDictionary
@@ -588,7 +588,7 @@ contains
 !        -----------------------------------------------------------
          if (this % Preconditioner == PC_BlockJacobi) then
             shift = MatrixShift(dt)
-            call this % BlockA % shift( shift )
+            call ShiftBlockA(this, shift)
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
@@ -636,7 +636,7 @@ contains
          if ( (this % Preconditioner == PC_BlockJacobi) .and. this % BlockAReady ) then
             shift = MatrixShift(dt)
             if ( AlmostEqual(shift, this % Ashift) ) return
-            call this % BlockA % shift( shift - this % Ashift )
+            call ShiftBlockA(this, shift - this % Ashift)
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
             this % Ashift = shift
          else if ( (this % Preconditioner == PC_BlockSGS) .and. this % BlockAReady ) then
@@ -1110,6 +1110,23 @@ contains
 !     ---------------------------------------------------
 !     Returns the (matrix-free) matrix vector product 
 !     ---------------------------------------------------
+      subroutine ShiftBlockA(this, shift)
+!        Adds the implicit shift to the diagonal blocks, element-wise with local time stepping
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP),         intent(in)    :: shift
+         if (allocated(LTS_invwElem)) then
+            select type (BlkA => this % BlockA)
+            type is (DenseBlockDiagMatrix_t)
+               call BlkA % shiftBlocks(shift, LTS_invwElem)
+            class default
+               error stop 'MatFreeGMRES: "implicit lts" needs the Block-Jacobi preconditioner'
+            end select
+         else
+            call this % BlockA % shift( shift )
+         end if
+      end subroutine ShiftBlockA
+!
       subroutine GMRES_MatrixAction(this,x, Ax, ComputeTimeDerivative)
          implicit none
          !-arguments-----------------------------------------------
@@ -1133,7 +1150,11 @@ contains
             eps   = this % eps_fd / xnorm
             shift = MatrixShift(this % dtsolve)
             
-            Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * x     !First order 
+            if (allocated(LTS_invw)) then   ! local time stepping: element shift -1/(dt w_e)
+               Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * LTS_invw * x
+            else
+               Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * x     !First order 
+            end if
          end if
          
       end subroutine GMRES_MatrixAction
