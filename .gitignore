@@ -77,3 +77,8 @@ doc/doc_output
 *.qdstrm
 *.ncu-rep
 *.sqlite
+
+# Text output written by the profiling guide
+Solver/build_profile.log
+Solver/test/NavierStokes/TaylorGreenProfiling/*.log
+Solver/test/NavierStokes/TaylorGreenProfiling/*.txt
