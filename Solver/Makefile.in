@@ -611,7 +611,7 @@ endif
 	@echo
 
 profile-help: FORCE
-	@echo "GPU profiling build:  make ns COMPILER=nvfortran PROFILE=YES"
+	@echo "GPU profiling build:  make allclean && make ns COMPILER=nvfortran PROFILE=YES"
 	@echo "Step-by-step guide:   test/NavierStokes/TaylorGreenProfiling/README.md"
 	@echo "Run the commands below from that folder, after building its SETUP."
 	@echo "nsys and ncu record only the time loop (main.f90 calls cudaProfilerStart/Stop around it)."
@@ -620,15 +620,15 @@ profile-help: FORCE
 	@echo "  NVCOMPILER_ACC_TIME=1 ./horses3d.ns TaylorGreenProfiling.control"
 	@echo ""
 	@echo "Timeline with Nsight Systems (kernels, GPU idle time, transfers):"
-	@echo "  nsys profile -o tgv --trace=cuda,openacc,nvtx,osrt \\"
+	@echo "  nsys profile -o tgv --trace=cuda,openacc,osrt \\"
 	@echo "       --capture-range=cudaProfilerApi --capture-range-end=stop \\"
 	@echo "       --force-overwrite=true ./horses3d.ns TaylorGreenProfiling.control"
-	@echo "  nsys stats tgv.nsys-rep"
+	@echo "  nsys stats --force-export=true tgv.nsys-rep"
 	@echo "  nsys analyze -r gpu_gaps:gap=1,gpu_time_util tgv.nsys-rep"
-	@echo "  Add --cuda-memory-usage=true to follow GPU memory (the run gets slower)."
+	@echo "  For GPU memory, see the guide (--cuda-memory-usage=true, NVCOMPILER_ACC_MEM_MANAGE=0)."
 	@echo ""
-	@echo "One kernel in depth with Nsight Compute (take the name from nsys stats):"
-	@echo "  ncu --profile-from-start off -k regex:<kernel> --launch-skip 10 --launch-count 1 \\"
+	@echo "One kernel in depth with Nsight Compute (exact kernel name from nsys stats):"
+	@echo "  ncu --profile-from-start off -k <kernel> --launch-skip 10 --launch-count 1 \\"
 	@echo "      --set full --import-source yes -o kernel -f ./horses3d.ns TaylorGreenProfiling.control"
 
 ## Dummy target to make sure a rule is executed
