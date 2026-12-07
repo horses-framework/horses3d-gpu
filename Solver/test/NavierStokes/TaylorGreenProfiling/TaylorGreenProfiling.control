@@ -1,6 +1,6 @@
 ! Taylor-Green vortex for profiling the GPU solver. See README.md.
 ! Same numerics as ../TaylorGreenPerformance, with order 3 and 50 time steps.
-! Set the order to 7 to profile the performance-test configuration (needs about 32 GB of GPU memory).
+! Set the order to 7 to profile the performance-test configuration (its arrays take about 32 GB of GPU memory).
 Flow equations        = "NS"
 mesh file name        = "../../TestMeshes/TaylorGreen32.mesh"
 restart file name     = "RESULTS/TGV.rst"
