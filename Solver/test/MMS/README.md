@@ -462,8 +462,10 @@ then compare this solver with itself instead of with horses3d.
 ## Checking a change
 
 Run the workflow on the branch with the default inputs (see below). Both cases then run
-P = 3 to 6 on meshes 4, 8 and 16, and the workflow fails if a run fails or if an error
-differs from `<case>/reference.csv` by more than a relative 1e-3. The references are
+the fast GitHub subset of their default sweep, the two lowest orders on meshes 4 and 8,
+and the workflow fails if a run fails or if an error differs from `<case>/reference.csv`
+by more than a relative 1e-3. To check the whole default sweep, use `sweep=full`, or run
+`run.py` on a machine without the 6-hour limit of GitHub jobs. The references are
 those of horses3d, so this also compares the two solvers. The summary of the report job
 of each case gives the errors, the orders of convergence between consecutive meshes and
 the result of the comparison. If a change to a case is intended, check that its orders
@@ -472,16 +474,20 @@ the suite).
 
 ## Run on GitHub
 
-Actions > MMS convergence > Run workflow. Choose the case (or all), the polynomial
-orders and the meshes (empty for the defaults of each case in `sweeps.json`) and,
-optionally, changes to the control file, which apply to every selected case (e.g.
-`Reynolds number = 100; Riemann solver = Roe` with case NS: MU has no Roe solver). Each
+Actions > MMS convergence > Run workflow. Choose the case (or all), the sweep, and
+optionally the polynomial orders and the meshes, which replace those of the sweep, and
+changes to the control file, which apply to every selected case (e.g.
+`Reynolds number = 100; Riemann solver = Roe` with case NS: MU has no Roe solver). The
+default sweep, `github`, is only for GitHub, to run fast: the two lowest orders of each
+case in `sweeps.json` on its two coarsest meshes. `full` runs the whole default sweep,
+as `run.py` does without `--P` and `--meshes`. Each
 case and order runs in its own job, in parallel; a job has a 6-hour limit, which mesh 32
 at high P may exceed. A final job per case merges them, writes the table of errors and
 orders and the result of the comparison to the job summary, fails if a run has no
 result, and uploads `errors.csv`, `convergence.png` and the control files, logs and
-problem files of the runs. The default sweep, P = 3 to 6 on meshes 4, 8 and 16 for both
-cases, takes about 40 minutes, set by NS at P = 6 on one thread.
+problem files of the runs. With `sweep=full`, the job of the highest order runs mesh 16
+at P = 5 on one thread, which can take longer than the 6-hour limit of a job: run the
+whole sweep locally instead, or pass fewer meshes or orders.
 
 GitHub shows the Run workflow button only for workflows on the default branch. On
 another branch, once the workflow has run in the repository, use the GitHub CLI:
