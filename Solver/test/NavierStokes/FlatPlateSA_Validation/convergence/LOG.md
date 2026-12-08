@@ -27,6 +27,18 @@ x-momentum / turbulence residual vs wall time:
 | `pseudo-time preconditioning` (low Mach) | 2.6 / 92 | 0.50 / 33 | 0.16 / 9.0 | 0.087 / 4.2 | 61 | 11 599 |
 | split form (Pirozzoli) + split-form Jacobian | 1.6 / 110 | 1.3 / 45 | 0.26 / 13 | 0.27 / 7.6 | 190 | 6 419 |
 
+Second batch (same protocol):
+
+| run | 900 s | 1800 s | 2700 s | 3100 s | steps | GMRES its |
+|---|---|---|---|---|---|---|
+| `ser jacobian every = 5` | 2.6 / 62 | 0.21 / 12 | 0.037 / 1.9 | **0.011 / 1.3** | 98 | 14 839 |
+| low Mach (Jacobian every step; replicate of the run above) | 2.4 / 72 | 0.33 / 20 | 0.059 / 2.9 | 0.041 / 1.5 | 71 | 14 492 |
+| split form + split-form Jacobian, every 3 | 1.7 / 73 | 0.62 / 21 | 0.19 / 8.8 | 0.077 / 6.3 | 309 | 8 484 |
+| R1, every 3 (vs Q_R1_ref 4.8e-3 / 2.3) | 3.5e-3 / 2.4 | 4.6e-3 / 2.3 | 4.4e-3 / 2.1 | 4.9e-3 / 2.0 | 64 | 8 412 |
+
+The two low-Mach runs differ by 2× at 3100 s: run-to-run differences below ~2× are noise. Jacobian
+lagging with 5 steps is 14× better than the baseline at 3100 s. The R1 plateau is unchanged.
+
 * Jacobian lagging (3 steps) gives the largest gain: same progress per step, ~25 % more steps per
   hour, x-momentum 2.5× lower at 3100 s.
 * Low-Mach pseudo-time preconditioning: ~1.7× lower at 3100 s; fewer but better steps.
