@@ -22,8 +22,9 @@ convergence of these cases.
 
 ## Running on GitHub
 
-Each case has a workflow that runs by hand: Actions > MMS NS (or MMS MU) > Run workflow.
-On a branch other than the default one, use the GitHub CLI:
+Each case has a workflow that runs by hand: Actions > MMS NS (or MMS MU) > Run workflow,
+a button that GitHub shows only for workflows on the default branch. On another branch,
+once the workflow has run in the repository, use the GitHub CLI:
 
 ```bash
 gh workflow run mms_NS.yml --ref <branch>

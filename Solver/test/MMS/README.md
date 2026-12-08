@@ -511,7 +511,8 @@ the runs. Before you add a run that is longer than the longest default run, for 
 on a finer mesh, check that it fits in a job (see Assumptions).
 
 GitHub shows the Run workflow button only for workflows on the default branch. On
-another branch, once the workflow has run in the repository, use the GitHub CLI:
+another branch, once the workflow has run in the repository, use the GitHub CLI (for a
+workflow that has never run, see Maintaining the suite):
 
 ```
 gh workflow run mms_NS.yml --ref <branch> -f P="2 3 4" -f meshes="4 8 16" -f set="Reynolds number = 100"
@@ -633,6 +634,14 @@ for. Change them in both repositories, regenerate the references in horses3d and
 them here; only this README, `doc/pages/user_manual/s-verification.md` and the
 workflows `mms_NS.yml` and `mms_MU.yml` (thread and library settings) differ. horses3d has
 one such workflow for each of its cases.
+
+GitHub runs a workflow by hand only if its file is on the default branch, or if the
+workflow has already run in the repository. A new workflow file, such as the one of a new
+case, has neither until it reaches the default branch. To make it run once without running
+its jobs, push a commit that adds `push: branches: [<your-branch>]` to its `on:` and
+`if: github.event_name == 'workflow_dispatch'` to its `setup` job, wait until the run
+appears in the Actions tab, and then push a commit that removes both. Push the two
+commits separately: a push starts only the workflows of its last commit.
 
 For now, the MU reference is that of horses3d before
 [horses3d#429](https://github.com/horses-framework/horses3d/pull/429), although the MU

@@ -343,14 +343,14 @@ def main():
 
     if args.merge:
         # The rows of the last build of each file (run.py writes them last), one per mesh and
-        # order, taken from the last file that has it
+        # order, taken from the last file that has it, sorted by order and mesh
         merged = {}
         for f in args.merge:
             file_rows = read_rows(f, header, strict=True)
             for r in file_rows:
                 if r["build"] == file_rows[-1]["build"]:
                     merged[(r["N"], r["P"])] = dict(r, build="merged")
-        rows = list(merged.values())
+        rows = sorted(merged.values(), key=lambda r: (r["P"], r["N"]))
         if any(abs(r["dt"] - dt) > 1e-9 * dt or abs(r["t_final"] - t_final) > 0.5 * dt for r in rows):
             sys.exit("The files to merge have another dt or final time than the control file: give the --set of their runs")
         write_rows(errors_csv, header, rows)
