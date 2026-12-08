@@ -14,6 +14,31 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 18. Clean comparison (4 runs on 4 cores) of the new options, M1 from the L_bj state (2026-12-08)
+Runs of 1 h started together, one core each (an earlier batch with 5–6 runs on 4 cores is not
+comparable in wall time and is discarded). Container restart stopped them at ~3150 s.
+x-momentum / turbulence residual vs wall time:
+
+| run | 900 s | 1800 s | 2700 s | 3100 s | steps | GMRES its |
+|---|---|---|---|---|---|---|
+| baseline (Block-Jacobi + SER, standard form) | 1.3 / 110 | 1.7 / 51 | 0.23 / 14 | 0.15 / 7.1 | 73 | 11 225 |
+| L_bj (same setup, earlier run) | 1.3 / 110 | 1.4 / 44 | 0.18 / 10 | 0.13 / 4.7 | | |
+| `ser jacobian every = 3` | 2.7 / 92 | 1.1 / 32 | 0.13 / 6.7 | **0.061 / 3.1** | 91 | 11 734 |
+| `pseudo-time preconditioning` (low Mach) | 2.6 / 92 | 0.50 / 33 | 0.16 / 9.0 | 0.087 / 4.2 | 61 | 11 599 |
+| split form (Pirozzoli) + split-form Jacobian | 1.6 / 110 | 1.3 / 45 | 0.26 / 13 | 0.27 / 7.6 | 190 | 6 419 |
+
+* Jacobian lagging (3 steps) gives the largest gain: same progress per step, ~25 % more steps per
+  hour, x-momentum 2.5× lower at 3100 s.
+* Low-Mach pseudo-time preconditioning: ~1.7× lower at 3100 s; fewer but better steps.
+* Split form with the split-form Jacobian now converges at almost the rate of the standard form
+  (turbulence residual identical at 3100 s; with the standard-form Jacobian it stayed at x-mom 1.3,
+  turbulence 116 after 1 h, finding 17). Its dt stays at ~7e-3 (vs 9e-2): cheaper, smaller steps.
+* Not useful: GMRES equation scaling (expensive steps; turbulence residual stuck; on R1 the linear
+  solves fail and dt collapses), `newton update limit = 0.1` (never active: ρ, ρE change < 10 %),
+  free-stream SA value 5ν instead of 3ν on R1 (large transient, dt → 4e-5).
+* Bug fixed: `InflowBC` looked up "Turbulence parameter theta"/"TurbIntensity" in mixed case but the
+  BC reader lowercases keys, so the free-stream SA value could not be set (commit d3fe827).
+
 ### 17. Split-form volume Jacobian (commit 341e854)
 With `inviscid discretization = split-form` the analytical Jacobian now contains the Jacobian of the
 two-point volume term, dR_i/dQ_m = −sharpD(i,m) ∂F#/∂Q_R(Q_i,Q_m) − δ_im Σ_l sharpD(i,l) ∂F#/∂Q_L(Q_i,Q_l)
