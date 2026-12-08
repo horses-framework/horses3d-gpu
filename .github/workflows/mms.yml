@@ -3,6 +3,11 @@ name: MMS convergence
 # Manufactured-solution convergence study, run by hand from the Actions tab.
 # See Solver/test/MMS/README.md. Each case and polynomial order runs in its own job,
 # so a sweep fits in the 6-hour limit of a job; a final job per case merges them.
+#
+# GitHub only, to run fast: by default (sweep: github) each case runs just the two
+# lowest orders on the two coarsest meshes of its default sweep in
+# Solver/test/MMS/sweeps.json. sweep: full runs the whole default sweep, which is
+# also what python3 Solver/test/MMS/run.py CASE runs without --P and --meshes.
 
 on:
   workflow_dispatch:
@@ -12,11 +17,16 @@ on:
         type: choice
         options: [all, NS, MU]
         default: all
+      sweep:
+        description: "github: the two lowest orders on the two coarsest meshes of the default sweep of each case (fast); full: the whole default sweep in Solver/test/MMS/sweeps.json (hours)"
+        type: choice
+        options: [github, full]
+        default: github
       P:
-        description: Polynomial orders; empty for the orders of each case in Solver/test/MMS/sweeps.json
+        description: Polynomial orders, instead of those of the sweep
         default: ""
       meshes:
-        description: Elements per side of the cube meshes; empty for those of each case in sweeps.json
+        description: Elements per side of the cube meshes, instead of those of the sweep
         default: ""
       set:
         description: Control file changes for every selected case, e.g. "Reynolds number = 100; Riemann solver = Roe" with case NS
@@ -48,10 +58,11 @@ jobs:
       - id: lists
         env:
           CASE: ${{ inputs.case }}
+          SWEEP: ${{ inputs.sweep }}
           P: ${{ inputs.P }}
           MESHES: ${{ inputs.meshes }}
         run: |
-          # Orders and meshes separated by spaces or commas; empty for the defaults of each case
+          # Orders and meshes separated by spaces or commas; empty for those of the sweep
           set -f
           P=$(echo ${P//,/ }); MESHES=$(echo ${MESHES//,/ })
           for n in $P $MESHES; do
@@ -66,6 +77,9 @@ jobs:
           sweeps = {}
           for c in cases:
               d = defaults.get(c, defaults["default"])
+              if os.environ["SWEEP"] != "full":
+                  # GitHub only, to run fast: a subset of the default sweep, so it has references
+                  d = {"P": sorted(d["P"])[:2], "meshes": sorted(d["meshes"])[:2]}
               sweeps[c] = {"P": os.environ["P"] or " ".join(map(str, d["P"])),
                            "meshes": os.environ["MESHES"] or " ".join(map(str, d["meshes"]))}
           print("cases=" + json.dumps(cases))

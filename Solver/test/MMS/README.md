@@ -57,19 +57,21 @@ The guide uses three scripts in `Solver/test/MMS`:
 * `run.py` runs a case. It generates and compiles the problem file, makes the meshes,
   runs the solver for each polynomial order P and each mesh, and prints the errors and the
   orders of convergence.
-* `plot.py` draws the errors of the last runs of a case.
+* `plot.py` draws the errors of the last runs of a case, or with `--history` their errors
+  against time.
 * `generate.py` writes the problem file of a case without running it (step 4).
 
 You call `run.py` with the name of a case, `NS` or `MU`, and these options:
 
 | Option | What it does |
 |---|---|
-| `--P 3 4` | Runs these polynomial orders. By default, it runs the orders of the case in `sweeps.json`, 3 to 6. |
+| `--P 3 4` | Runs these polynomial orders. By default, it runs the orders of the case in `sweeps.json`: 2 to 5 for NS, 3 to 5 for MU. |
 | `--meshes 4 8` | Runs these meshes, given by the number N of elements per side of the N x N x N cube. By default, it runs meshes 4, 8 and 16. |
 | `--check` | Compares the errors with `<case>/reference.csv`, and fails if one differs by more than a relative 1e-3. |
 | `--set "KEY = VALUE"` | Changes a key of the control file for this run. Separate several keys with `;`. |
 | `--force` | Runs again the runs that `<case>/errors.csv` already has for the same solver, problem file, control file and build settings. Without it, `run.py` skips them. |
 | `--keep` | Keeps the solution files of the runs that it makes, in `<case>/RESULTS`. |
+| `--history K` | Also writes the L2 error every K time steps, and at the final time, to `<case>/CONTROL/N<N>_P<P>.history.csv`, to check that the runs reach the asymptotic regime (see step 7). Runs again the runs already in `<case>/errors.csv`. |
 | `--write-reference` | Writes `<case>/reference.csv` from the errors of the default sweep. Don't use it in this repository (see step 8). |
 | `--merge FILE ...` | Doesn't run the solver: replaces `<case>/errors.csv` with the rows of these files, such as the `errors.csv` of a GitHub run, and reports them. Give it the `--P`, `--meshes` and `--set` of those runs. |
 | `--home DIR` | Uses the HORSES3D `Solver` directory DIR instead of the one in this checkout. |
@@ -77,8 +79,8 @@ You call `run.py` with the name of a case, `NS` or `MU`, and these options:
 
 For each mesh N and order P, `run.py` writes the control file that it runs and the
 solver log to `<case>/CONTROL/`, as `N<N>_P<P>.control` and `N<N>_P<P>.log`, and adds the
-errors to `<case>/errors.csv`. `plot.py` and `generate.py` take only the name of the case,
-as in `python3 plot.py NS`.
+errors to `<case>/errors.csv`. `plot.py` and `generate.py` take the name of the case, as
+in `python3 plot.py NS`, and `plot.py` also takes `--history`.
 
 `run.py` and the solver also read these environment variables:
 
@@ -251,29 +253,36 @@ These routines in the template do the MMS work:
 
 * `UserDefinedInitialCondition` sets the exact solution at t = 0.
 * `UserDefinedSourceTermNS` adds the source term.
-* `UserDefinedFinalize` computes the L2 error of each variable at the final time, prints
-  it to the log and writes it to `mms_l2_error.dat`, which `run.py` reads.
+* `MMS_Errors`, in the module `MMS_ErrorsModule`, integrates the squared error of each
+  variable over the mesh, with the quadrature of the nodes.
+* `UserDefinedFinalize` computes the L2 error of each variable at the final time with
+  `MMS_Errors`, prints it to the log and writes it to `mms_l2_error.dat`, which `run.py`
+  reads.
+* `UserDefinedPeriodicOperation`, which the solver calls before every time step, writes
+  the L2 errors to `mms_history.dat` every K steps when `run.py --history K` sets
+  `MMS_HISTORY_EVERY=K`. `run.py` moves them to `CONTROL/N<N>_P<P>.history.csv`.
 
 Keep the arguments of these routines the same as in
 `Solver/src/libs/problemfile/ProblemFile.f90`, the solver's own problem file.
 
 #### Example: print the largest nodal error
 
-To print the largest nodal error of each variable as well, edit `UserDefinedFinalize` in
+To print the largest nodal error of each variable as well, edit `MMS_Errors` in
 `ProblemFile.f90.in`. Change the line marked `! changed`, and add the three lines marked
 `! new`:
 
 ```fortran
-            real(kind=RP) :: Qex(NCONS), wq, vol, sq(NCONS), emax(NCONS)    ! changed
-            ...
-            sq   = 0.0_RP
-            emax = 0.0_RP                                                   ! new
-            ...
-                  sq  = sq + wq * (Qex - e % storage % Q(:,i,j,k))**2
-                  emax = max(emax, abs(Qex - e % storage % Q(:,i,j,k)))     ! new
-            ...
-            print *, "MMS L2 error vars  : ", sqrt(sq / vol)
-            print *, "MMS max error vars : ", emax                          ! new
+      real(kind=RP) :: Qex(NCONS), wq, emax(NCONS)                       ! changed
+      ...
+      sq   = 0.0_RP
+      emax = 0.0_RP                                                      ! new
+      ...
+            sq  = sq + wq * (Qex - e % storage % Q(:,i,j,k))**2
+            emax = max(emax, abs(Qex - e % storage % Q(:,i,j,k)))        ! new
+         end do ; end do ; end do
+         end associate
+      end do
+      print *, "MMS max error vars : ", emax                             ! new
 ```
 
 Then run a case and open its log, `NS/CONTROL/N4_P3.log`:
@@ -283,8 +292,8 @@ python3 run.py NS --P 3 --meshes 4
 ```
 
 The log has a line that starts with `MMS max error vars :`, followed by the largest error
-of each variable. This change doesn't alter the L2 errors. To undo it, run
-`git checkout ProblemFile.f90.in`.
+of each variable at the final time (with `--history K`, also every K steps). This change
+doesn't alter the L2 errors. To undo it, run `git checkout ProblemFile.f90.in`.
 
 ### 4. Generate the problem file (optional)
 
@@ -340,8 +349,9 @@ including any units in its name, such as `interface width (m)` in MU.
 `run.py` runs the case for each polynomial order that you give with `--P`, on each mesh of
 N x N x N elements that you give with `--meshes`. It prints the L2 error of each run, and
 then a table of errors and orders of convergence. If you leave out `--P` and `--meshes`,
-`run.py` runs the default sweep in `sweeps.json`, P = 3 to 6 on meshes 4, 8 and 16, which
-takes much longer.
+`run.py` runs the default sweep in `sweeps.json`: P = 2 to 5 for NS and 3 to 5 for MU, on
+meshes 4, 8 and 16. It takes hours on one thread, mostly for mesh 16 at the highest
+orders.
 
 `run.py` skips the runs that it has already done with the same solver, problem file,
 control file and build settings. To run them again, use `--force`. `--keep` keeps the
@@ -358,6 +368,8 @@ python3 run.py NS --P 3 --meshes 4 8 --force        # run again the runs already
 python3 run.py NS --P 3 --meshes 4 --keep --force   # run again, keeping the solution files in NS/RESULTS
 python3 run.py MU --P 3 4 --meshes 4 8 --check      # the MU case (build horses3d.mu first)
 python3 plot.py NS                                  # draw NS/convergence.png
+python3 run.py NS --P 3 --meshes 4 8 --history 25   # also write the error every 25 steps
+python3 plot.py NS --history                        # draw it in NS/history.png
 python3 run.py --help                               # list every option
 ```
 
@@ -368,7 +380,8 @@ the branch to your fork, enable Actions there, and add `-R <your-user>/horses3d-
 the commands.
 
 ```bash
-gh workflow run mms.yml --ref <your-branch>                                   # both cases, compared with the references
+gh workflow run mms.yml --ref <your-branch>                                   # both cases, fast subset, compared with the references
+gh workflow run mms.yml --ref <your-branch> -f sweep=full                     # both cases, whole default sweep
 gh workflow run mms.yml --ref <your-branch> -f case=NS -f P="3 4" -f meshes="4 8 16"
 gh workflow run mms.yml --ref <your-branch> -f case=NS -f set="Reynolds number = 100"
 ```
@@ -378,8 +391,9 @@ The workflow takes these inputs, each given as `-f NAME=VALUE`:
 | Input | Values | Default |
 |---|---|---|
 | `case` | `all`, `NS` or `MU` | `all` |
-| `P` | polynomial orders, such as `"3 4"` | the orders of each case in `sweeps.json` |
-| `meshes` | elements per side, such as `"4 8 16"` | the meshes of each case in `sweeps.json` |
+| `sweep` | `github`: the two lowest orders of each case in `sweeps.json` on its two coarsest meshes, to run fast on GitHub; `full`: the whole default sweep, as `run.py` runs it | `github` |
+| `P` | polynomial orders, such as `"3 4"`, instead of those of the sweep | those of the sweep |
+| `meshes` | elements per side, such as `"4 8 16"`, instead of those of the sweep | those of the sweep |
 | `set` | control-file changes for every selected case, as with `--set` | none |
 | `check` | `true` or `false`: compare the errors with the references | `true` |
 
@@ -508,9 +522,11 @@ the meshes. No mesh files are kept in this repository.
   solver at run time.
 * `ProblemFile.f90.in`: problem file template. It sets the initial condition, adds the
   source term and writes `mms_l2_error.dat` with the total and per-variable L2 errors,
-  normalised by the mesh volume (integral of 1).
+  normalised by the mesh volume (integral of 1), and with `run.py --history K` the same
+  errors every K time steps to `mms_history.dat`.
 * `<case>/control_template.control`: control file of each case.
-* `sweeps.json`: default orders and meshes of each case, used by `run.py` and the workflow.
+* `sweeps.json`: default orders and meshes of each case, used by `run.py` and the workflow
+  (whose default `github` sweep is a subset of them).
 * `<case>/reference.csv`: copied from horses3d, where `run.py --write-reference` writes
   it from a run of its workflow (MU: before horses3d#429, see Maintaining the suite). The
   runs of this repository differ from it by at most 4.1e-9 in NS and 6.7e-8 in MU
