@@ -36,6 +36,10 @@ Second batch (same protocol):
 | split form + split-form Jacobian, every 3 | 1.7 / 73 | 0.62 / 21 | 0.19 / 8.8 | 0.077 / 6.3 | 309 | 8 484 |
 | R1, every 3 (vs Q_R1_ref 4.8e-3 / 2.3) | 3.5e-3 / 2.4 | 4.6e-3 / 2.3 | 4.4e-3 / 2.1 | 4.9e-3 / 2.0 | 64 | 8 412 |
 
+Third batch: `ser jacobian every = 5` replicate 0.028 / 1.5 at 3100 s (95 steps); every 10: 0.076 / 1.8;
+every 20: 0.032 / 1.8; split form + split-form Jacobian every 5: 0.029 / 3.8 (256 steps). Five steps
+is the best interval; split form with lagging matches the standard form in x-momentum.
+
 The two low-Mach runs differ by 2× at 3100 s: run-to-run differences below ~2× are noise. Jacobian
 lagging with 5 steps is 14× better than the baseline at 3100 s. The R1 plateau is unchanged.
 

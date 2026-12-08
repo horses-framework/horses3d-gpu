@@ -19,9 +19,11 @@ wall-modeled (Reichardt wall model) and wall-resolved.
 | Mesh | Sec. 2: dx_LE ≈ 1e-3 L, streamwise growth ≤ 1.2 capped at dx ≈ 0.1 L, 6–8 elements across δ99, modeled h_w⁺ ≈ 100 |
 | Start-up | N = 1, explicit RK + local time stepping (CFL 0.9), ~3000 iterations (the N = 1 implicit solver stalls at dt ~ 2e-4), then 40 SER steps at N = 2 (−30 % N = 4 time, LOG 14) |
 | Main solver | N = 4, BDF1 pseudo-transient, 1 Newton iteration, SER with step rejection (`implicit ser = .true.`, `ser min growth = 1.25`), initial dt 1e-3 |
+| Jacobian reuse | `ser jacobian every = 5`: the Block-Jacobi Jacobian is rebuilt every 5 SER steps (only the shift is refactorized in between, and a rejected step reuses its Jacobian); 5–14× lower residual after 1 h than rebuilding every step (LOG 18). 10–20 steps: smaller gain |
 | Linear solver | matrix-free GMRES (restart 30, max 300) + Block-Jacobi (analytical diagonal blocks), default tolerance |
+| Optional | `pseudo-time preconditioning = .true.` (low-Mach Turkel preconditioning of the pseudo-time term only; steady solution unchanged): 2–4× gain, within 2× noise of single runs. Split form (`inviscid discretization = split-form`, `averaging = Pirozzoli`) is now usable thanks to the split-form Jacobian (LOG 17, 18) and converges like the standard form |
 | Robustness | `autosave interval = 20` (restartable), one run per ~3 GB of memory |
-| Do not use | FAS with RK smoothers at N = 4, BIRK5, alternating FAS/JFNK, blind dt ramps, Block-SGS/ILU on the approximate BR1 neighbour blocks at N ≥ 2, two-level p-multigrid (LOG 13), long N = 2 stages |
+| Do not use | FAS with RK smoothers at N = 4, BIRK5, alternating FAS/JFNK, blind dt ramps, Block-SGS/ILU on the approximate BR1 neighbour blocks at N ≥ 2, two-level p-multigrid (LOG 13), long N = 2 stages, implicit local time stepping with Block-Jacobi (LOG 16), GMRES equation scaling and Newton update limiting (LOG 18) |
 
 ## 2. Meshing for DG RANS
 
