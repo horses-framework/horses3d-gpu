@@ -475,7 +475,7 @@ contains
 !        (a rejected step restarts from the same state: its Jacobian is reused if it was computed
 !        in the first attempt; with "ser jacobian every" = 1 this saves one Jacobian per rejection)
          if (attempt == 1) then
-            computeA = (this % ser_stepsSinceJac >= this % ser_jacEvery - 1) .or. this % LTS .or. this % LMP
+            computeA = (this % ser_stepsSinceJac >= this % ser_jacEvery - 1) .or. this % LTS
             jacThisStep = computeA
          else
             computeA = .not. jacThisStep
