@@ -14,6 +14,27 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 19. Full runs from the N = 1 start with Jacobian reuse (2026-12-08): no clear gain
+Same protocol as finding 14 (N = 1 start-up state → 40 SER steps at N = 2 → N = 4), now with
+`ser jacobian every = 5` (and, on M1, also low-Mach preconditioning); 4 runs on 4 cores, two
+restarted segments of 55 min. Time [s] to reach x-momentum < 1 / 0.1 / 0.01 / 0.001, and residuals
+(x-mom / turb.) at 6500 s:
+
+| case | < 1 | < 0.1 | < 0.01 | < 0.001 | at 6500 s |
+|---|---|---|---|---|---|
+| M1, Jacobian every step (P, finding 14) | 2855 | 4244 | 4905 | 6278 | 4.0e-4 / 0.48 |
+| M1, every 5 | 3408 | 4754 | 5495 | 6561 | 1.5e-3 / 0.54 |
+| M1, every 5 + low Mach | 4189 | – | – | – | 0.25 / 45 |
+| M2, every step (P) | 4700 | 8422 | 10039 | 11765 | 0.89 / 21 |
+| M2, every 5 | 4782 | – | – | – | 0.40 / 12 |
+| R1, every step (P) | – | – | – | – | 11 / 254 |
+| R1, every 5 | – | – | – | – | 7.0 / 219 |
+
+From the start-up, Jacobian reuse is within the run-to-run spread (M1 ~10 % slower, M2 ~2× lower
+residual at 6500 s). The 5–14× gain of finding 18 was measured from one intermediate state and does
+not carry over to the whole run. Low-Mach preconditioning combined with Jacobian reuse is worse (the
+lagged blocks keep an old mass matrix): use low Mach only with the Jacobian rebuilt every step.
+
 ### 18. Clean comparison (4 runs on 4 cores) of the new options, M1 from the L_bj state (2026-12-08)
 Runs of 1 h started together, one core each (an earlier batch with 5–6 runs on 4 cores is not
 comparable in wall time and is discarded). Container restart stopped them at ~3150 s.
