@@ -14,26 +14,30 @@ refinement. The source term is a host routine of the problem file, so the tests 
 CPU builds (gfortran, single-threaded): with OpenACC, the time derivatives that the tests
 use do not call it. The same suite, with more equation sets, is in horses3d.
 
-By default both cases run P = 3 to 6 on meshes with N = 4, 8 and 16, and their errors are
-compared with the reference errors of horses3d (for MU, those of before horses3d#429,
-until this repository has that change of the multiphase solver). Run it to check that a
-change to the code keeps the errors and the orders of convergence of these cases.
+By default NS runs P = 2 to 5 on meshes with N = 4, 8 and 16, and MU P = 3 to 5 on meshes
+with N = 4 and 8. Their errors are compared with the reference errors of horses3d (for MU,
+those of before horses3d#429, until this repository has that change of the multiphase
+solver). Run it to check that a change to the code keeps the errors and the orders of
+convergence of these cases.
 
 ## Running on GitHub
 
-The workflow *MMS convergence* runs by hand: Actions > MMS convergence > Run workflow.
+Each case has a workflow that runs by hand: Actions > MMS NS (or MMS MU) > Run workflow.
 On a branch other than the default one, use the GitHub CLI:
 
 ```bash
-gh workflow run mms.yml --ref <branch>
+gh workflow run mms_NS.yml --ref <branch>
+gh workflow run mms_MU.yml --ref <branch>
 ```
 
-The inputs are the case (or both), the polynomial orders, the meshes, changes to the
-control file (e.g. `Reynolds number = 100`) and whether to compare with the reference
-errors, which is the default. Each case and order runs in its own job. A final job per
-case writes the errors, the orders of convergence between consecutive meshes and the
-result of the comparison to its summary, and uploads the errors, a convergence plot and
-the control files and logs of the runs.
+By default a workflow runs the default sweep of its case, the same runs as `run.py`
+without `--P` and `--meshes`. Its inputs are the polynomial orders and the meshes (which
+replace those of the default sweep), changes to the control file (e.g.
+`Reynolds number = 100`) and whether to compare with the reference errors, which is the
+default. Each run, one order on one mesh, has its own job, and so the whole 6-hour limit
+of a GitHub job. A final job writes the errors, the orders of convergence between
+consecutive meshes and the result of the comparison to its summary, and uploads the
+errors, a convergence plot and the control files and logs of the runs.
 
 ## Running locally
 
@@ -43,7 +47,7 @@ ENABLE_THREADS=NO` in `Solver`, and then, in `Solver/test/MMS`:
 ```bash
 pip install sympy==1.14.0 gmsh==4.15.2 matplotlib   # the versions of the workflow
 python3 run.py NS --check                           # default sweep, compared with NS/reference.csv
-python3 run.py NS --P 3 4 --meshes 4 8              # quick run
+python3 run.py NS --P 3 4 --meshes 4 8              # a short run
 python3 plot.py NS                                  # NS/convergence.png
 ```
 

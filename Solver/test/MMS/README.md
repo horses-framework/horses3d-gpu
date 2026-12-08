@@ -35,7 +35,7 @@ You need:
 To install the Python packages, run:
 
 ```bash
-pip install sympy==1.14.0 gmsh==4.15.2 matplotlib   # the versions that the CI workflow uses
+pip install sympy==1.14.0 gmsh==4.15.2 matplotlib   # the versions that the MMS workflows use
 ```
 
 If pip isn't installed, or refuses to install packages for the system Python, as on
@@ -47,7 +47,7 @@ Ubuntu 24.04, do one of the following:
 * Install venv with `sudo apt install python3-venv`, create a virtual environment with
   `python3 -m venv ~/mms && . ~/mms/bin/activate`, and then run the `pip` command above.
 
-With pip, gmsh also needs the system libraries that the workflow installs:
+With pip, gmsh also needs the system libraries that the workflows install:
 `sudo apt install libglu1-mesa libgl1 libxcursor1 libxft2 libxinerama1 libfontconfig1`.
 
 ### The scripts and their options
@@ -66,7 +66,7 @@ You call `run.py` with the name of a case, `NS` or `MU`, and these options:
 | Option | What it does |
 |---|---|
 | `--P 3 4` | Runs these polynomial orders. By default, it runs the orders of the case in `sweeps.json`: 2 to 5 for NS, 3 to 5 for MU. |
-| `--meshes 4 8` | Runs these meshes, given by the number N of elements per side of the N x N x N cube. By default, it runs meshes 4, 8 and 16. |
+| `--meshes 4 8` | Runs these meshes, given by the number N of elements per side of the N x N x N cube. By default, it runs the meshes of the case in `sweeps.json`: 4, 8 and 16 for NS, 4 and 8 for MU. |
 | `--check` | Compares the errors with `<case>/reference.csv`, and fails if one differs by more than a relative 1e-3. |
 | `--set "KEY = VALUE"` | Changes a key of the control file for this run. Separate several keys with `;`. |
 | `--force` | Runs again the runs that `<case>/errors.csv` already has for the same solver, problem file, control file and build settings. Without it, `run.py` skips them. |
@@ -95,7 +95,7 @@ in `python3 plot.py NS`, and `plot.py` also takes `--history`.
 
 `run.py` runs the solver executable from `Solver/bin`, so you need to build the solver for
 your case first: `ns` for NS, or `mu` for MU. Build it with gfortran and single-threaded,
-as the CI workflow does: only builds without OpenACC call the user source term, and the
+as the MMS workflows do: only builds without OpenACC call the user source term, and the
 tests use one thread. Don't use nvfortran: with it, the solver is always compiled with
 OpenACC (`-acc`).
 
@@ -325,20 +325,20 @@ step 8). For example, `NS/control_template.control` contains these lines:
                     Discretization nodes = Gauss-Lobatto
                           Riemann solver = Matrix dissipation
                  Inviscid discretization = Split-form
-                                      dt = 1.0e-4
-                    Number of time steps = 200
+                                      dt = 4.0e-4
+                    Number of time steps = 1250
 ```
 
 To change keys for one run only, use `--set`:
 
 ```bash
-python3 run.py NS --P 3 --meshes 4 8 --set "Reynolds number = 100"
-python3 run.py NS --P 3 --meshes 4 8 --set "dt = 5.0e-5; Number of time steps = 400"
+python3 run.py NS --P 3 --meshes 4 --set "Reynolds number = 100"
+python3 run.py NS --P 3 --meshes 4 --set "dt = 2.0e-4; Number of time steps = 2500"
 ```
 
-The first command changes the errors: on mesh 4, the L2 error is 4.0069e-04 instead of
-4.2541e-04. The second halves the time step and keeps the final time. Its errors change by
-less than 1e-9 relative, which shows that the time-integration error is negligible.
+The first command changes the error: the L2 error is 1.9099e-03 instead of 1.7010e-03. The
+second halves the time step and keeps the final time. Its error changes by less than 1e-9
+relative, which shows that the time-integration error is negligible.
 
 If you set a key that isn't in the control file, `run.py` adds it and prints a warning,
 because HORSES3D ignores keys that it doesn't read. Check the spelling of the key,
@@ -349,9 +349,10 @@ including any units in its name, such as `interface width (m)` in MU.
 `run.py` runs the case for each polynomial order that you give with `--P`, on each mesh of
 N x N x N elements that you give with `--meshes`. It prints the L2 error of each run, and
 then a table of errors and orders of convergence. If you leave out `--P` and `--meshes`,
-`run.py` runs the default sweep in `sweeps.json`: P = 2 to 5 for NS and 3 to 5 for MU, on
-meshes 4, 8 and 16. It takes hours on one thread, mostly for mesh 16 at the highest
-orders.
+`run.py` runs the default sweep in `sweeps.json`: P = 2 to 5 on meshes 4, 8 and 16 for NS,
+and P = 3 to 5 on meshes 4 and 8 for MU (see Results). On one thread, the NS sweep takes
+about TODO_NS_SWEEP, TODO_NS16P5 of it for mesh 16 at P = 5, and the MU sweep about
+TODO_MU_SWEEP.
 
 `run.py` skips the runs that it has already done with the same solver, problem file,
 control file and build settings. To run them again, use `--force`. `--keep` keeps the
@@ -361,7 +362,7 @@ runs already done. Only one `run.py` at a time can work on a case.
 These are the most common commands:
 
 ```bash
-python3 run.py NS --P 3 4 --meshes 4 8              # quick run
+python3 run.py NS --P 3 4 --meshes 4 8              # a short run
 python3 run.py NS --P 3 4 --meshes 4 8 --check      # the same, compared with NS/reference.csv
 python3 run.py NS --check                           # default sweep, compared with NS/reference.csv
 python3 run.py NS --P 3 --meshes 4 8 --force        # run again the runs already in NS/errors.csv
@@ -373,29 +374,27 @@ python3 plot.py NS --history                        # draw it in NS/history.png
 python3 run.py --help                               # list every option
 ```
 
-To run both cases on GitHub instead, use the workflow (see Checking a change and Run on
-GitHub). The commands below need the GitHub CLI, logged in with `gh auth login`, and your
-branch pushed. Running a workflow needs write access to the repository: without it, push
-the branch to your fork, enable Actions there, and add `-R <your-user>/horses3d-gpu` to
-the commands.
+To run a case on GitHub instead, use its workflow, `mms_NS.yml` or `mms_MU.yml` (see
+Checking a change and Run on GitHub). The commands below need the GitHub CLI, logged in
+with `gh auth login`, and your branch pushed. Running a workflow needs write access to the
+repository: without it, push the branch to your fork, enable Actions there, and add
+`-R <your-user>/horses3d-gpu` to the commands.
 
 ```bash
-gh workflow run mms.yml --ref <your-branch>                                   # both cases, fast subset, compared with the references
-gh workflow run mms.yml --ref <your-branch> -f sweep=full                     # both cases, whole default sweep
-gh workflow run mms.yml --ref <your-branch> -f case=NS -f P="3 4" -f meshes="4 8 16"
-gh workflow run mms.yml --ref <your-branch> -f case=NS -f set="Reynolds number = 100"
+gh workflow run mms_NS.yml --ref <your-branch>                                # default sweep of NS, compared with NS/reference.csv
+gh workflow run mms_MU.yml --ref <your-branch>                                # default sweep of MU, compared with MU/reference.csv
+gh workflow run mms_NS.yml --ref <your-branch> -f P="3 4" -f meshes="4 8"     # fewer runs
+gh workflow run mms_NS.yml --ref <your-branch> -f set="Reynolds number = 100"
 ```
 
-The workflow takes these inputs, each given as `-f NAME=VALUE`:
+Both workflows take these inputs, each given as `-f NAME=VALUE`:
 
 | Input | Values | Default |
 |---|---|---|
-| `case` | `all`, `NS` or `MU` | `all` |
-| `sweep` | `github`: the two lowest orders of each case in `sweeps.json` on its two coarsest meshes, to run fast on GitHub; `full`: the whole default sweep, as `run.py` runs it | `github` |
-| `P` | polynomial orders, such as `"3 4"`, instead of those of the sweep | those of the sweep |
-| `meshes` | elements per side, such as `"4 8 16"`, instead of those of the sweep | those of the sweep |
-| `set` | control-file changes for every selected case, as with `--set` | none |
-| `check` | `true` or `false`: compare the errors with the references | `true` |
+| `P` | polynomial orders, such as `"3 4"`, instead of those of the default sweep | those of the case in `sweeps.json` |
+| `meshes` | elements per side, such as `"4 8"`, instead of those of the default sweep | those of the case in `sweeps.json` |
+| `set` | control-file changes, as with `--set` | none |
+| `check` | `true` or `false`: compare the errors with the reference | `true` |
 
 ### 7. Read the results
 
@@ -407,12 +406,12 @@ mesh with:
 * the order of convergence against the previous mesh, for the total error, for the
   variable with the lowest order (named in parentheses) and for each variable
 
-Between meshes 8 and 16, the orders should be close to P or higher (see Results). With
+Compare the orders between the two finest meshes with those in Results. With
 `--check`, the last lines show how many runs `run.py` compared with the reference,
 followed by `PASS` or `FAILED`.
 
 For example, on a fresh checkout, `python3 run.py NS --P 3 4 --meshes 4 8 --check` prints
-the following; the run times in brackets depend on the machine. If you ran the quick run
+the following; the run times in brackets depend on the machine. If you ran the short run
 first, the first four lines say instead that the runs were skipped.
 
 ```
@@ -441,6 +440,30 @@ PASS
 
 `python3 plot.py NS` draws the results of the last runs in `NS/convergence.png`.
 
+#### Check that the runs are asymptotic
+
+The initial condition is exact, so the error starts at zero. During an initial
+transient it grows, as the truncation error of the scheme accumulates, until the
+dissipation of the scheme balances it; after that it follows the time dependence of the
+solution. Only past this transient do the orders measure the convergence of the scheme
+rather than how fast the truncation error builds up. The control files end the runs
+after it, at t = 0.5 in NS and t = 0.05 in MU, with the exceptions given in Results.
+After a change to the solution, the control file or the scheme, check that this still
+holds:
+
+```bash
+python3 run.py NS --P 3 4 --meshes 4 8 --history 25
+python3 plot.py NS --history
+```
+
+For each P, `NS/history.png` shows the L2 error against time on each mesh (top) and the
+order between consecutive meshes against time (bottom). The transient is over when the
+errors stop growing and the orders settle. In this example, the errors on mesh 8 stop
+growing by t = 0.2. On mesh 4 at P = 4 the error still grows slowly at t = 0.5, so the
+order between meshes 4 and 8 is still rising there (see Results). If the errors on the
+finer meshes still grow at the final time, run longer by raising
+`Number of time steps`.
+
 ### 8. Update the reference
 
 `<case>/reference.csv` contains the errors of the default sweep of horses3d for the
@@ -461,39 +484,37 @@ then compare this solver with itself instead of with horses3d.
 
 ## Checking a change
 
-Run the workflow on the branch with the default inputs (see below). Both cases then run
-the fast GitHub subset of their default sweep, the two lowest orders on meshes 4 and 8,
-and the workflow fails if a run fails or if an error differs from `<case>/reference.csv`
-by more than a relative 1e-3. To check the whole default sweep, use `sweep=full`, or run
-`run.py` on a machine without the 6-hour limit of GitHub jobs. The references are
-those of horses3d, so this also compares the two solvers. The summary of the report job
-of each case gives the errors, the orders of convergence between consecutive meshes and
-the result of the comparison. If a change to a case is intended, check that its orders
-are still those of the Results section and regenerate its reference (see Maintaining
-the suite).
+Run the workflow of each case that the change can affect, `mms_NS.yml` or `mms_MU.yml`,
+on the branch with the default inputs (see below). It runs the default sweep of its case,
+the same runs as `run.py` without `--P` and `--meshes`, and fails if a run fails or if an
+error differs from `<case>/reference.csv` by more than a relative 1e-3. The references
+are those of horses3d, so this also compares the two solvers. The summary of the Report
+job gives the errors, the orders of convergence between consecutive meshes and the result
+of the comparison. If a change to a case is intended, check that its orders are still
+those of the Results section and regenerate its reference (see Maintaining the suite).
 
 ## Run on GitHub
 
-Actions > MMS convergence > Run workflow. Choose the case (or all), the sweep, and
-optionally the polynomial orders and the meshes, which replace those of the sweep, and
-changes to the control file, which apply to every selected case (e.g.
-`Reynolds number = 100; Riemann solver = Roe` with case NS: MU has no Roe solver). The
-default sweep, `github`, is only for GitHub, to run fast: the two lowest orders of each
-case in `sweeps.json` on its two coarsest meshes. `full` runs the whole default sweep,
-as `run.py` does without `--P` and `--meshes`. Each
-case and order runs in its own job, in parallel; a job has a 6-hour limit, which mesh 32
-at high P may exceed. A final job per case merges them, writes the table of errors and
-orders and the result of the comparison to the job summary, fails if a run has no
-result, and uploads `errors.csv`, `convergence.png` and the control files, logs and
-problem files of the runs. With `sweep=full`, the job of the highest order runs mesh 16
-at P = 5 on one thread, which can take longer than the 6-hour limit of a job: run the
-whole sweep locally instead, or pass fewer meshes or orders.
+Each case has its own workflow: Actions > MMS NS (or MMS MU) > Run workflow. By default
+it runs the default sweep of the case in `sweeps.json`, as `run.py` does without `--P` and
+`--meshes`. Optionally, give the polynomial orders and the meshes, which replace those of
+the default sweep, and changes to the control file (e.g.
+`Reynolds number = 100; Riemann solver = Roe` for NS; MU has no Roe solver).
+
+Each run, one order on one mesh, has its own job, so every run has the 6-hour limit of a
+GitHub job to itself. The jobs run in parallel, as many at a time as GitHub allows the
+repository, the longest first. The longest is NS on mesh 16 at P = 5, about RUNTIME_NS16P5
+on one thread. A final Report job merges the runs, writes the table of errors and orders
+and the result of the comparison to the job summary, fails if a run has no result, and
+uploads `errors.csv`, `convergence.png` and the control files, logs and problem files of
+the runs. Before you add a run that is longer than the longest default run, for instance
+on a finer mesh, check that it fits in a job (see Assumptions).
 
 GitHub shows the Run workflow button only for workflows on the default branch. On
 another branch, once the workflow has run in the repository, use the GitHub CLI:
 
 ```
-gh workflow run mms.yml --ref <branch> -f case=NS -f P="2 3 4" -f meshes="4 8 16" -f set="Reynolds number = 100"
+gh workflow run mms_NS.yml --ref <branch> -f P="2 3 4" -f meshes="4 8 16" -f set="Reynolds number = 100"
 ```
 
 ## Run locally
@@ -531,8 +552,10 @@ the meshes. No mesh files are kept in this repository.
   normalised by the mesh volume (integral of 1), and with `run.py --history K` the same
   errors every K time steps to `mms_history.dat`.
 * `<case>/control_template.control`: control file of each case.
-* `sweeps.json`: default orders and meshes of each case, used by `run.py` and the workflow
-  (whose default `github` sweep is a subset of them).
+* `sweeps.json`: default orders and meshes of each case, used by `run.py` and by the
+  workflows.
+* `.github/workflows/mms_NS.yml` and `mms_MU.yml`: the workflow of each case, the same
+  apart from the case (see Run on GitHub).
 * `<case>/reference.csv`: copied from horses3d, where `run.py --write-reference` writes
   it from a run of its workflow (MU: before horses3d#429, see Maintaining the suite). The
   runs of this repository differ from it by at most 4.1e-9 in NS and 6.7e-8 in MU
@@ -597,8 +620,8 @@ them.
   with P and grows with the chemical characteristic time. With 20000 s (a small
   mobility), dt = 1e-6 is stable; at P = 6 on mesh 16, 2.5 times this step is stable and
   5 times diverges (measured in horses3d before horses3d#429; see Maintaining the suite).
-* The default sweeps start at P = 3: at P = 2 the truncation error of the MU momentum
-  does not converge.
+* The MU sweep starts at P = 3: at P = 2 the truncation error of the MU momentum does
+  not converge.
 * The error sums are rank-local, so run without MPI.
 
 ## Maintaining the suite
@@ -607,16 +630,19 @@ them.
 the NS and MU control files and references are the same files as in horses3d, whose
 README explains how the suite works, how to change or add a case and what to watch
 for. Change them in both repositories, regenerate the references in horses3d and copy
-them here; only this README, `doc/pages/user_manual/s-verification.md` and `mms.yml`
-(case lists, thread and library settings) differ.
+them here; only this README, `doc/pages/user_manual/s-verification.md` and the
+workflows `mms_NS.yml` and `mms_MU.yml` (thread and library settings) differ. horses3d has
+one such workflow for each of its cases.
 
-For now, the MU control file and reference are those of horses3d before
-[horses3d#429](https://github.com/horses-framework/horses3d/pull/429). That pull request
-moved the BR1 interface penalty of the Cahn-Hilliard equation from c to the chemical
-potential, which changes the MU errors and needs a time step eight times smaller
-(1.25e-7). The multiphase solver of this repository doesn't have that change yet, so the
-MU case keeps dt = 1e-6 and the old reference, which its runs match. When the change is
-ported, copy `MU/control_template.control` and `MU/reference.csv` from horses3d.
+For now, the MU reference is that of horses3d before
+[horses3d#429](https://github.com/horses-framework/horses3d/pull/429), although the MU
+control file is the same. That pull request moved the BR1 interface penalty of the
+Cahn-Hilliard equation from c to the chemical potential, which changes the MU errors and
+lowers the stable time step: on mesh 8 at P = 5, 2.5e-5 is stable and 5e-5 diverges,
+against 1e-4 and 1.6e-4 before it. The multiphase solver of this repository doesn't have
+that change yet, so its runs match the errors of horses3d before it. The MU time step,
+1.25e-5, is stable in both. When the change is ported, copy `MU/reference.csv` from
+horses3d.
 
 NS calls the user source term in `TimeDerivative_ComputeQDot` and MU in
 `ComputeNSTimeDerivative` only in CPU builds (under `#ifndef _OPENACC`); the NS routines
