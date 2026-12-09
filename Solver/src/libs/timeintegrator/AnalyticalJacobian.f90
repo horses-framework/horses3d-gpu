@@ -37,7 +37,7 @@ module AnalyticalJacobian
 #elif defined(SPALARTALMARAS)
    use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver, TwoPointFlux_Selector
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization, SplitDG_t
-   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc
+   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc, IP_TensorPenalty
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
@@ -1243,7 +1243,15 @@ contains
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                           + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
-            if ( IP_BoundaryPenalty ) then
+            if ( IP_BoundaryPenalty .and. IP_TensorPenalty ) then
+               gradQ(:,IX) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IX,i,j)
+               gradQ(:,IY) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IY,i,j)
+               gradQ(:,IZ) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IZ,i,j)
+               call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
+               f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                           * (fv_3d(:,IX) * f % geom % normal(IX,i,j) + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
+                            + fv_3d(:,IZ) * f % geom % normal(IZ,i,j))
+            else if ( IP_BoundaryPenalty ) then
                f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
                            * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
             end if

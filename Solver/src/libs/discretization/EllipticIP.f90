@@ -25,13 +25,18 @@ module EllipticIP
    public   IP_PenaltyParameter_acc
 #ifdef FLOW
    public   IP_RiemannSolver_acc
-   public   IP_BoundaryPenalty, IP_BoundarySigma
+   public   IP_BoundaryPenalty, IP_BoundarySigma, IP_TensorPenalty
 #endif
 
 !  "ip boundary penalty = .true.": Nitsche penalty -sigma_IP mu (Q - Q_ext) also on boundary faces
 !  (Q_ext: external state of the boundary condition). Without it, the boundary viscous flux is the
 !  interior viscous flux and the boundary values reach it only through the gradient lifting term.
    logical       :: IP_BoundaryPenalty = .FALSE.
+!  "ip tensor penalty = .true.": penalty -sigma_IP {G(Q)}([[U]] x n).n (Hartmann & Houston), i.e. the
+!  viscous flux evaluated with the gradient replaced by the jump times the normal: no penalty on the
+!  continuity equation, and every equation penalised with its own diffusivity (needs gradient
+!  variables = state). Default: scalar penalty -sigma_IP mu [[Q]] on all conservative variables.
+   logical       :: IP_TensorPenalty   = .FALSE.
    real(kind=RP) :: IP_BoundarySigma   = 1.0_RP
 
    integer, parameter   :: SIPG = -1
@@ -133,6 +138,8 @@ module EllipticIP
 
          end if
          IP_BoundarySigma = self % sigma
+         if ( controlVariables % containsKey("ip tensor penalty") ) &
+            IP_TensorPenalty = controlVariables % logicalValueForKey("ip tensor penalty")
          if ( controlVariables % containsKey("ip boundary penalty") ) &
             IP_BoundaryPenalty = controlVariables % logicalValueForKey("ip boundary penalty")
 !
@@ -897,9 +904,22 @@ flux )
 !        diffusivity (eta) for the turbulence variable. With the reference (laminar) viscosity the
 !        penalty is ~1e3 times too small inside the boundary layer and SIPG is unstable.
          mu = 0.5_RP*(mu_left(1) + mu_right(1))
+         if ( IP_TensorPenalty ) then
+!           -sigma_IP {G} ([[Q]] n) . n, with G at the average state and viscosities
+            delta = self % PenaltyParameter(f)
+            Q   = 0.5_RP * (QLeft + QRight)
+            U_x = (QLeft - QRight) * nHat(IX)
+            U_y = (QLeft - QRight) * nHat(IY)
+            U_z = (QLeft - QRight) * nHat(IZ)
+            call EllipticFlux(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, 0.5_RP*(mu_left(2)+mu_right(2)), &
+                              0.5_RP*(mu_left(3)+mu_right(3)), flux_vecL)
+            flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) &
+                 - delta * (flux_vecL(:,IX) * nHat(IX) + flux_vecL(:,IY) * nHat(IY) + flux_vecL(:,IZ) * nHat(IZ))
+         else
          flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * mu * (QLeft - QRight)
          flux(IRHOTHETA) = flux(IRHOTHETA) + self % PenaltyParameter(f) * (mu - 0.5_RP*(mu_left(2) + mu_right(2))) &
                                                                        * (QLeft(IRHOTHETA) - QRight(IRHOTHETA))
+         end if
 #elif defined(NAVIERSTOKES)
          flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * dimensionless % mu * (QLeft - QRight)
 #else
@@ -996,6 +1016,13 @@ flux )
 !              ----------------------------------------------
             
 #if defined(SPALARTALMARAS)
+               if ( IP_TensorPenalty ) then
+!                 d/dq of -sigma_IP G (q n).n with G frozen (at this side's state)
+                  do m = 1, NDIM ; do n = 1, NDIM
+                     dFStar_dq = dFStar_dq + SideSign(side) * self % PenaltyParameter(f) * f % geom % jacobian(i,j) &
+                                             * df_dgradq(:,:,n,m) * nHat(n) * nHat(m)
+                  end do ; end do
+               else
 !              RANS: penalty with the local viscosities (frozen: their dependence on q is neglected)
                sigma = self % PenaltyParameter(f) * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j))
                do n = 1, NCONS
@@ -1004,6 +1031,7 @@ flux )
                dFStar_dq(IRHOTHETA,IRHOTHETA) = dFStar_dq(IRHOTHETA,IRHOTHETA) + SideSign(side) * f % geom % jacobian(i,j) &
                     * self % PenaltyParameter(f) * ( 0.5_RP * (f % storage(1) % mu_NS(3,i,j) + f % storage(2) % mu_NS(3,i,j)) &
                                                    - 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) )
+               end if
 #else
                do n = 1, NCONS
                   dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
