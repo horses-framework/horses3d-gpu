@@ -133,3 +133,75 @@ figure('ip_m1.png', 'SIPG (Gauss nodes) vs BR1 (Gauss-Lobatto) on M1, from the N
     ('SIPG, sigma = 10, Block-Jacobi', ['IPc_s10_bj'], C[1], '-'),
     ('SIPG, sigma = 10, PETSc block-ILU(0) (exact neighbour blocks)', ['IPc_s10_ilu'], C[2], '-'),
 ], xmax=1.0)
+
+
+# 8. Old vs new: x-momentum residual vs wall time of the baseline and of the new options, per mesh
+def panels(name, title, groups, xmax=None):
+    fig, axs = plt.subplots(1, len(groups), figsize=(4.3 * len(groups), 4.2))
+    for ax, (sub, series) in zip(axs, groups):
+        for lab, chain, col, ls in series:
+            T, X, U = load(chain)
+            if not T:
+                print('missing', chain); continue
+            ax.semilogy(T, X, color=col, ls=ls, lw=1.4, label=lab)
+        ax.set_title(sub, fontsize=9.5, loc='left')
+        ax.set_xlabel('wall time [h] (one core per run)'); ax.set_ylabel('x-momentum residual')
+        ax.grid(True, which='major', color='#e3e3e3', lw=0.6); ax.set_axisbelow(True)
+        for s in ('top', 'right'):
+            ax.spines[s].set_visible(False)
+        ax.legend(fontsize=7, frameon=False)
+    fig.suptitle(title, x=0.01, ha='left', fontsize=10.5)
+    fig.tight_layout(); fig.savefig(OUT + name, dpi=140); plt.close(fig)
+    print('wrote', OUT + name)
+
+
+SPM1 = ['SPf_M1', 'SPf_M1c', 'SPf_M1c2', 'SPf_M1c3', 'SPf_M1c4', 'SPf_M1c5', 'SPf_M1c6']
+SPR1 = ['SPf_R1', 'SPf_R1c2', 'SPf_R1c3', 'SPf_R1c4', 'SPf_R1c5', 'SPf_R1c6']
+panels('old_vs_new.png', 'Old (grey) vs new options, whole runs from the N = 1 start-up', [
+    ('M1 (wall model, 672 el.)', [
+        ('old: N = 1 → 4, Jacobian every step (F1)', ['F1_M1_bj', 'F1c_M1_bj'], GREY, '-'),
+        ('N = 1 → 2 (40 steps) → 4 (P)', ['P_M1_n2'], C[0], '-'),
+        ('P + Jacobian every 5 steps', ['K_M1_jac5', 'K_M1_jac5c'], C[2], '-'),
+        ('P + Jacobian every 5 + low-Mach precond.', ['K_M1_lmpjac5', 'K_M1_lmpjac5c'], C[3], '-'),
+        ('P + split form, split Jacobian', SPM1, C[1], '-')]),
+    ('M2 (wall model, 1008 el.)', [
+        ('old: N = 1 → 4 (G)', ['G_M2_bj'], GREY, '-'),
+        ('N = 1 → 2 → 4 (P)', ['P_M2_n2'], C[0], '-'),
+        ('P + Jacobian every 5 steps', ['K_M2_jac5', 'K_M2_jac5c'], C[2], '-')]),
+    ('R1 (wall-resolved, 1152 el.)', [
+        ('old: N = 1 → 4, 4 restarts (H)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj', 'Hc3_R1_bj'], GREY, '-'),
+        ('N = 1 → 2 → 4 (P)', ['P_R1_n2'], C[0], '-'),
+        ('P + Jacobian every 5 steps', ['K_R1_jac5', 'K_R1_jac5c'], C[2], '-'),
+        ('P + split form, split Jacobian', SPR1, C[1], '-')]),
+])
+
+# 9. IP variants with the corrected q-hat Jacobian, Gauss vs Gauss-Lobatto, same settings
+#    (M1, N = 2, sigma = 10, tensor + boundary penalty, Block-Jacobi, 200 SER steps; 4 runs on 4 cores)
+def ip_steps(name, title, series):
+    fig, axs = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    for lab, d, col, ls in series:
+        try:
+            r = parse(D + d + '/run.log')
+        except FileNotFoundError:
+            print('missing', d); continue
+        n = list(range(len(r['xm'])))
+        axs[0].semilogy(n, r['xm'], color=col, ls=ls, lw=1.3, label=lab)
+        axs[1].semilogy(n, r['tu'], color=col, ls=ls, lw=1.3, label=lab)
+        axs[2].semilogy([t / 60 for t in r['t']], r['xm'], color=col, ls=ls, lw=1.3, label=lab)
+    for ax, xl, yl in zip(axs, ['time step', 'time step', 'wall time [min]'],
+                          ['x-momentum residual', 'turbulence (ρν̃) residual', 'x-momentum residual']):
+        ax.set_xlabel(xl); ax.set_ylabel(yl)
+        ax.grid(True, which='major', color='#e3e3e3', lw=0.6); ax.set_axisbelow(True)
+        for s in ('top', 'right'):
+            ax.spines[s].set_visible(False)
+    axs[0].legend(fontsize=7.5, frameon=False)
+    fig.suptitle(title, x=0.01, ha='left', fontsize=10.5)
+    fig.tight_layout(); fig.savefig(OUT + name, dpi=140); plt.close(fig)
+    print('wrote', OUT + name)
+
+
+ip_steps('ip_variants.png', 'SIPG / NIPG / IIPG (corrected q̂ Jacobian), Gauss (solid) vs Gauss-Lobatto (dashed), M1, N = 2', [
+    ('SIPG, Gauss', 'IPq_SIPG_G', C[0], '-'), ('NIPG, Gauss', 'IPq_NIPG_G', C[1], '-'), ('IIPG, Gauss', 'IPq_IIPG_G', C[2], '-'),
+    ('SIPG, Gauss-Lobatto', 'IPq_SIPG_L', C[0], '--'), ('NIPG, Gauss-Lobatto', 'IPq_NIPG_L', C[1], '--'),
+    ('IIPG, Gauss-Lobatto', 'IPq_IIPG_L', C[2], '--'),
+])

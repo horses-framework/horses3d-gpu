@@ -14,6 +14,43 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 23. AMG works with plain aggregation and a strong smoother (2026-12-09)
+PETSc on the p = 0 system (finding 22) and on the N = 2 IP system, GMRES its per SER step:
+* default GAMG (smoothed aggregation), BoomerAMG (nodal, AIR): 30–300 its, 10–15 rejected steps, also at p = 0
+  → the failure is not the high order but the anisotropic, convection-dominated boundary-layer system.
+* GAMG plain aggregation + 1 bjacobi/ILU(0) sweep per level (`-pc_type gamg -pc_gamg_sym_graph true
+  -pc_gamg_agg_nsmooths 0 -pc_gamg_threshold 0.02 -mg_levels_ksp_type richardson -mg_levels_ksp_max_it 1
+  -mg_levels_pc_type bjacobi -mg_levels_sub_pc_type ilu`): p = 0: 4–17 / 3–8 / 3–12 its on 1 / 2 / 4 ranks
+  (bjacobi+ILU(0): 4–14 / 4–18 / 5–29). N = 2 IP: not robust – 1 rank several 300-its steps (7 rejected),
+  2 ranks 3–17, 4 ranks 8–41 (bjacobi+ILU(0): 3–15 / 9–72); ILU-free smoother 23–300. AMG belongs on p = 0.
+* ILU-free (GPU-capable) smoother `-mg_levels_ksp_type gmres -mg_levels_ksp_max_it 4 -mg_levels_pc_type
+  pbjacobi`: p = 0, 2 ranks: 3–20 its. SOR smoother 3–11; BoomerAMG + Euclid smoother 3–12; Euclid alone 3–10.
+* smoothed aggregation + ILU smoother: erratic (many 300-its steps).
+Scripts: scratch `mp_p0.sh`, `mp_p0b.sh`, `mp_p0c.sh`, `mp_n2*.sh`; runs Z*, MS_*.
+
+### 22. Polynomial order 0 (commit 051ea2e)
+Geometry of order-0 elements/faces built at order max(N,1) and L2-projected (exact volumes and face area
+vectors for (bi/tri)linear maps → free-stream preserved: continuity residual 1.6e-15). Also: nodal storage
+always up to order 1, time-step estimate with element size for N = 0, BR1 lifting Jacobian face list (6
+faces per node at p = 0), `mg minimum order` (FAS down to p = 0; a 5-level 4→0 FAS cycle runs).
+p = 0 SER from the M1 N = 1 state: Block-Jacobi (= point Jacobi) 45–140 GMRES its, 125 steps to x-mom 1e-5;
+PETSc ILU(0) on the full p = 0 Jacobian: x-mom 1.6e3 → 5e-6 in 16 steps (4–14 its, 9 s). BR1 (approximate
+neighbour blocks) and IP (exact) behave the same at p = 0.
+
+### 21. Old vs new options over whole runs (figure old_vs_new.png)
+Only the 40-step N = 2 stage is a clear gain, with a wall model (M1 x-mom 1e-3 at 1.74 h vs 2.59 h; M2
+converges). On R1 every new option (N = 2 stage, Jacobian reuse, split form) stalls at x-mom 3–7, while the
+old direct N = 1 → 4 run reaches 1e-2 at 8.3 h. Final split-form chains (5.3 h): M1 1e-3 at 3.02 h (standard
+1.74 h), same final level 2e-5; R1 stalls at 2.7 (standard with N = 2 stage: 3.6).
+
+### 20. Fair IP comparison with the corrected q-hat Jacobian (2026-12-09)
+M1, N = 2 from the N = 1 start-up, sigma = 10, tensor + boundary penalty, Block-Jacobi, SER, 200 steps/1500 s,
+SIPG/NIPG/IIPG × Gauss/GL (runs IPq_*). No variant converges: x-mom drops to 3–20 in ~25 steps, then drifts up
+(Gauss) or stays flat (NIPG/IIPG with GL, x-mom 3.7–6.5); SIPG blows up in the turbulence equation with both
+node sets. GL needs more GMRES its per step; the SER dt is the same (3.3–3.7e-3) for both node sets – in
+pseudo-transient runs dt is set by the globalization, not by a stability limit. The earlier "IP stable at
+N = 2" (30–100 steps) does not hold over 200 steps.
+
 ### 19. Full runs from the N = 1 start with Jacobian reuse (2026-12-08): no clear gain
 Same protocol as finding 14 (N = 1 start-up state → 40 SER steps at N = 2 → N = 4), now with
 `ser jacobian every = 5` (and, on M1, also low-Mach preconditioning); 4 runs on 4 cores, two
