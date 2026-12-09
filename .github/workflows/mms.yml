@@ -1,28 +1,34 @@
-name: MMS MU
+name: MMS convergence
 
-# Manufactured-solution convergence study of the multiphase solver (horses3d.mu), run by hand
-# from the Actions tab. See Solver/test/MMS/README.md. mms_NS.yml is the same workflow for
-# the Navier-Stokes solver: apart from the case, keep the two files the same.
+# Manufactured-solution convergence study of the Navier-Stokes (NS, horses3d.ns) and
+# multiphase (MU, horses3d.mu) solvers, run by hand from the Actions tab or with
+# gh workflow run mms.yml --ref <branch>. See Solver/test/MMS/README.md.
 #
-# By default it runs the default sweep of the case in Solver/test/MMS/sweeps.json, the same
-# runs as python3 Solver/test/MMS/run.py MU. Each run, one polynomial order on one mesh, has
-# its own job and so its own 6-hour limit; the longest runs are listed first. A final job
-# merges the runs, compares the errors with the references and draws the convergence plot.
+# By default it runs the default sweep of each selected case in Solver/test/MMS/sweeps.json,
+# the same runs as python3 Solver/test/MMS/run.py CASE. Each run, one polynomial order on one
+# mesh, has its own job and so its own 6-hour limit; the longest runs are listed first. A
+# final job per case merges its runs, compares the errors with the references and draws the
+# convergence plot. The solver is built with gfortran, without OpenMP and without OpenACC.
 
 on:
   workflow_dispatch:
     inputs:
+      case:
+        description: Equation set
+        type: choice
+        options: [all, NS, MU]
+        default: all
       P:
-        description: Polynomial orders, e.g. "2 3", instead of those of the default sweep
+        description: Polynomial orders, e.g. "2 3", instead of those of the default sweep of each case
         default: ""
       meshes:
-        description: Elements per side of the cube meshes, e.g. "4 8", instead of those of the default sweep
+        description: Elements per side of the cube meshes, e.g. "4 8", instead of those of the default sweep of each case
         default: ""
       set:
-        description: Control file changes, e.g. "fluid 1 viscosity (Pa.s) = 0.2; interface width (m) = 0.25"
+        description: Control file changes for every selected case, e.g. "Reynolds number = 100; Riemann solver = Roe" with case NS
         default: ""
       check:
-        description: Also compare the errors with reference.csv (committed control file only); a failed run always fails
+        description: Also compare the errors with reference.csv (committed control files only); a failed run always fails
         type: boolean
         default: true
 
@@ -30,16 +36,15 @@ permissions:
   contents: read
 
 env:
-  CASE: MU
   SET: ${{ inputs.set }}
 
 jobs:
   setup:
     runs-on: ubuntu-latest
     outputs:
+      cases: ${{ steps.lists.outputs.cases }}
       runs: ${{ steps.lists.outputs.runs }}
-      P: ${{ steps.lists.outputs.P }}
-      meshes: ${{ steps.lists.outputs.meshes }}
+      sweeps: ${{ steps.lists.outputs.sweeps }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +53,7 @@ jobs:
 
       - id: lists
         env:
+          CASE: ${{ inputs.case }}
           P: ${{ inputs.P }}
           MESHES: ${{ inputs.meshes }}
         run: |
@@ -57,20 +63,26 @@ jobs:
           for n in $P $MESHES; do
             [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "::error::P and meshes must be positive integers, not '$n'"; exit 1; }
           done
-          # The orders and meshes, and one job per run: the largest mesh and the highest order first
+          # The cases, the orders and meshes of each, and one job per run: per case, the largest
+          # mesh and the highest order first
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json, os
           sweeps = json.load(open("Solver/test/MMS/sweeps.json"))
-          default = sweeps.get(os.environ["CASE"], sweeps["default"])
-          P = sorted({int(p) for p in os.environ["P"].split()} or set(default["P"]))
-          meshes = sorted({int(n) for n in os.environ["MESHES"].split()} or set(default["meshes"]))
-          print("P=" + " ".join(map(str, P)))
-          print("meshes=" + " ".join(map(str, meshes)))
-          print("runs=" + json.dumps([{"N": n, "P": p} for n in reversed(meshes) for p in reversed(P)]))
+          cases = ["NS", "MU"] if os.environ["CASE"] == "all" else [os.environ["CASE"]]
+          lists, runs = {}, []
+          for case in cases:
+              default = sweeps.get(case, sweeps["default"])
+              P = sorted({int(p) for p in os.environ["P"].split()} or set(default["P"]))
+              meshes = sorted({int(n) for n in os.environ["MESHES"].split()} or set(default["meshes"]))
+              lists[case] = {"P": " ".join(map(str, P)), "meshes": " ".join(map(str, meshes))}
+              runs += [{"case": case, "N": n, "P": p} for n in reversed(meshes) for p in reversed(P)]
+          print("cases=" + json.dumps(cases))
+          print("sweeps=" + json.dumps(lists))
+          print("runs=" + json.dumps(runs))
           EOF
 
   run:
-    name: P=${{ matrix.P }} N=${{ matrix.N }}
+    name: ${{ matrix.case }} P=${{ matrix.P }} N=${{ matrix.N }}
     needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -79,6 +91,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.setup.outputs.runs) }}
     env:
+      CASE: ${{ matrix.case }}
       ORDER: ${{ matrix.P }}
       MESH: ${{ matrix.N }}
       CHECK: ${{ inputs.check }}
@@ -114,21 +127,26 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: run-P${{ matrix.P }}-N${{ matrix.N }}
+          name: run-${{ matrix.case }}-P${{ matrix.P }}-N${{ matrix.N }}
           path: |
-            Solver/test/MMS/${{ env.CASE }}/errors.csv
-            Solver/test/MMS/${{ env.CASE }}/CONTROL/
-            Solver/test/MMS/${{ env.CASE }}/SETUP/make.log
-            Solver/test/MMS/${{ env.CASE }}/SETUP/ProblemFile.f90
+            Solver/test/MMS/${{ matrix.case }}/errors.csv
+            Solver/test/MMS/${{ matrix.case }}/CONTROL/
+            Solver/test/MMS/${{ matrix.case }}/SETUP/make.log
+            Solver/test/MMS/${{ matrix.case }}/SETUP/ProblemFile.f90
 
   report:
-    name: Report
+    name: Report ${{ matrix.case }}
     needs: [setup, run]
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.setup.outputs.cases) }}
     env:
-      P: ${{ needs.setup.outputs.P }}
-      MESHES: ${{ needs.setup.outputs.meshes }}
+      CASE: ${{ matrix.case }}
+      P: ${{ fromJSON(needs.setup.outputs.sweeps)[matrix.case].P }}
+      MESHES: ${{ fromJSON(needs.setup.outputs.sweeps)[matrix.case].meshes }}
       CHECK: ${{ inputs.check }}
     steps:
       - uses: actions/checkout@v7
@@ -142,7 +160,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: run-*
+          pattern: run-${{ matrix.case }}-P*
           path: runs
 
       - name: Merge, report and plot
@@ -150,7 +168,7 @@ jobs:
           # A single artifact is extracted into runs/ itself, several into runs/<name>/
           shopt -s globstar nullglob
           csvs=(runs/**/errors.csv)
-          if [ ${#csvs[@]} -eq 0 ]; then echo "::error::No errors.csv from the run jobs"; exit 1; fi
+          if [ ${#csvs[@]} -eq 0 ]; then echo "::error::No errors.csv from the run jobs of $CASE"; exit 1; fi
           args=(--P $P --meshes $MESHES --merge "${csvs[@]}")
           if [ -n "$SET" ]; then args+=(--set "$SET"); fi
           if [ "$CHECK" = "true" ]; then args+=(--check); fi
@@ -164,5 +182,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mms-${{ env.CASE }}
+          name: mms-${{ matrix.case }}
           path: runs/
