@@ -226,17 +226,19 @@ proportional to $\delta$. NS takes its density from `FLOW`; MU
 computes its own from $c$.
 
 Run the case without `--check`, because the reference errors are for the default
-solution:
+solution. The orders below are for short runs to t = 0.02, 200 steps of 1.0e-4, which
+`--set` selects; they weren't measured at the default final time, t = 0.5, by which the
+front has moved 25 times as far:
 
 ```bash
-python3 run.py NS --P 3 --meshes 4 8 16
+python3 run.py NS --P 3 --meshes 4 8 16 --set "dt = 1.0e-4; Number of time steps = 200"
 ```
 
-In horses3d, with $\delta = 0.3$, the order of the total error at P = 3 is 0.6 between
-meshes 4 and 8, and 2.4 between meshes 8 and 16. The total is mostly the energy error,
-though: the density, which carries the front, converges at only about order 1 between
-meshes 8 and 16, because mesh 16 only starts to resolve the front. With $\delta = 0.1$, the
-order of the total between meshes 8 and 16 is 0.2, so a steeper front needs finer meshes.
+With $\delta = 0.3$, the order of the total error at P = 3 is 0.6 between meshes 4 and 8,
+and 2.4 between meshes 8 and 16. The total is mostly the energy error, though: the
+density, which carries the front, converges at only about order 1 between meshes 8 and
+16, because mesh 16 only starts to resolve the front. With $\delta = 0.1$, the order of the
+total between meshes 8 and 16 is 0.2, so a steeper front needs finer meshes.
 
 Undo the change before you go on, or the `--check` runs of step 6 fail:
 
@@ -380,8 +382,10 @@ python3 run.py --help                               # list every option
 
 To run the cases on GitHub instead, use the workflow `mms.yml` (see Checking a change and
 Run on GitHub). The commands below need the GitHub CLI, logged in with `gh auth login`, and
-your branch pushed. Running a workflow needs write access to the repository: without it,
-push the branch to your fork, enable Actions there, and add `-R <your-user>/horses3d-gpu`
+your branch pushed. Running a workflow needs write access to the repository. Without it,
+run the cases locally (see Checking a change), or use your fork: enable Actions there,
+add `mms.yml` to the fork's default branch, since `gh workflow run` finds a workflow in
+the fork only once it is there, push your branch, and add `-R <your-user>/horses3d-gpu`
 to the commands.
 
 ```bash
@@ -523,8 +527,9 @@ gh workflow run mms.yml --ref <branch> -f case=NS -f P="2 3 4" -f meshes="4 8 16
 
 Each run, one order on one mesh, has its own job, so every run has the 6-hour limit of a
 GitHub job to itself. The jobs run in parallel, as many at a time as GitHub allows the
-repository, the longest first. The longest is NS on mesh 16 at P = 5, about 2 hours on
-one thread. A final Report job for each case merges its runs, writes the table of errors
+repository; for each case, the largest mesh and the highest order are listed first. The
+longest is NS on mesh 16 at P = 5, about 1.5 hours on one thread of the Xeon of step 6.
+A final Report job for each case merges its runs, writes the table of errors
 and orders and the result of the comparison to the job summary, fails if a run has no
 result or, with `check`, if the comparison fails, and uploads `errors.csv`,
 `convergence.png` and the control files, logs and problem files of the runs. Before you
@@ -630,8 +635,8 @@ variable.
   conditions; meshes other than uniform Cartesian ones (all elements are equal cubes
   with the same orientation, so the metric terms are constant and diagonal),
   non-conforming meshes, and orders that differ between elements or directions (mortars,
-  p-adaptation); LES, SVV and shock capturing; the clipping of c in MU (c stays in [0.1, 0.9]); gravity; MPI; OpenMP; the
-  OpenACC paths of this repository.
+  p-adaptation); LES, SVV and shock capturing; the clipping of c in MU (c stays in
+  [0.1, 0.9]); gravity; MPI; OpenMP; the OpenACC paths of this repository.
 
 ## Assumptions
 
@@ -658,7 +663,8 @@ the NS and MU control files are the same files as in horses3d, whose README expl
 the suite works, how to change or add a case and what to watch for. Change them in both
 repositories, regenerate the references in horses3d and copy them here. Only this README,
 `doc/pages/user_manual/s-verification.md`, the workflow `mms.yml` (cases, thread and
-library settings) and, for now, `MU/reference.csv` differ.
+library settings, and one job per mesh and order of each case, where horses3d has one per
+case and order) and, for now, `MU/reference.csv` differ.
 
 For now, the MU reference is that of horses3d before
 [horses3d#429](https://github.com/horses-framework/horses3d/pull/429), although the MU

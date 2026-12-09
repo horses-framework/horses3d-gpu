@@ -14,11 +14,11 @@ refinement. The source term is a host routine of the problem file, so the tests 
 CPU builds (gfortran, single-threaded): with OpenACC, the time derivatives that the tests
 use do not call it. The same suite, with more equation sets, is in horses3d.
 
-By default NS runs P = 2 to 5 on meshes with N = 4, 8 and 16, to t = 0.5, and MU P = 3 to 5
-on meshes with N = 4 and 8, to t = 0.05. Their errors are compared with the reference errors of horses3d (for MU,
-those of before horses3d#429, until this repository has that change of the multiphase
-solver). Run it to check that a change to the code keeps the errors and the orders of
-convergence of these cases.
+By default NS runs P = 2 to 5 on meshes with N = 4, 8 and 16, to t = 0.5, and MU P = 3
+to 5 on meshes with N = 4 and 8, to t = 0.05. Their errors are compared with the
+reference errors of horses3d (for MU, those of before horses3d#429, until this
+repository has that change of the multiphase solver). Run it to check that a change to
+the code keeps the errors and the orders of convergence of these cases.
 
 ## Running on GitHub
 

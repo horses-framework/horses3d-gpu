@@ -6,9 +6,10 @@ name: MMS convergence
 #
 # By default it runs the default sweep of each selected case in Solver/test/MMS/sweeps.json,
 # the same runs as python3 Solver/test/MMS/run.py CASE. Each run, one polynomial order on one
-# mesh, has its own job and so its own 6-hour limit; the longest runs are listed first. A
-# final job per case merges its runs, compares the errors with the references and draws the
-# convergence plot. The solver is built with gfortran, without OpenMP and without OpenACC.
+# mesh, has its own job and so its own 6-hour limit; for each case, the largest mesh and the
+# highest order are listed first. A final job per case merges its runs, compares the errors
+# with the references and draws the convergence plot. The solver is built with gfortran,
+# without OpenMP and without OpenACC.
 
 on:
   workflow_dispatch:
