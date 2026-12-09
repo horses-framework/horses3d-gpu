@@ -37,6 +37,7 @@ module AnalyticalJacobian
 #elif defined(SPALARTALMARAS)
    use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver, TwoPointFlux_Selector
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization, SplitDG_t
+   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
@@ -1215,12 +1216,14 @@ contains
       integer      , intent(in)    :: kGrad, dirGrad
       real(kind=RP), intent(in)    :: eps
       !--------------------------------------------
-      integer       :: zonefID, fID, i, j
+      integer       :: zonefID, fID, i, j, k
       real(kind=RP) :: mu, beta, kappa
       real(kind=RP) :: gradQ(NCONS,NDIM), fv_3d(NCONS,NDIM)
       !--------------------------------------------
 
       beta  = 0._RP
+!     IP boundary penalty: the external state must follow the (perturbed) interior state
+      if ( IP_BoundaryPenalty ) call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
 
       do zonefID = 1, mesh % zones(zoneID) % no_of_faces
          fID = mesh % zones(zoneID) % faces(zonefID)
@@ -1240,6 +1243,10 @@ contains
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                           + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+            if ( IP_BoundaryPenalty ) then
+               f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                           * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
+            end if
          end do              ; end do
          end associate
          !$acc update device(mesh % faces(fID) % storage(1) % Q)

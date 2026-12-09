@@ -25,7 +25,14 @@ module EllipticIP
    public   IP_PenaltyParameter_acc
 #ifdef FLOW
    public   IP_RiemannSolver_acc
+   public   IP_BoundaryPenalty, IP_BoundarySigma
 #endif
+
+!  "ip boundary penalty = .true.": Nitsche penalty -sigma_IP mu (Q - Q_ext) also on boundary faces
+!  (Q_ext: external state of the boundary condition). Without it, the boundary viscous flux is the
+!  interior viscous flux and the boundary values reach it only through the gradient lifting term.
+   logical       :: IP_BoundaryPenalty = .FALSE.
+   real(kind=RP) :: IP_BoundarySigma   = 1.0_RP
 
    integer, parameter   :: SIPG = -1
    integer, parameter   :: IIPG = 0
@@ -125,6 +132,9 @@ module EllipticIP
             self % sigma = 1.0_RP
 
          end if
+         IP_BoundarySigma = self % sigma
+         if ( controlVariables % containsKey("ip boundary penalty") ) &
+            IP_BoundaryPenalty = controlVariables % logicalValueForKey("ip boundary penalty")
 !
 !        Request the interior penalty variant
 !        ------------------------------------
