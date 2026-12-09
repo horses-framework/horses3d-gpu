@@ -52,7 +52,8 @@ module AnalyticalJacobian
    type RightMetricsT_t
       real(kind=RP), allocatable :: T(:,:,:,:)   ! T(d,c,i,j) = [G_R G_L^-1](d,c) at face node (i,j)
    end type RightMetricsT_t
-   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:,:)   ! (face, slot): two slots, e.g. fine and p-multigrid coarse meshes
+   integer, parameter :: NRMSLOTS = 6                                 ! face orders cached per face (multigrid levels)
+   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:,:)   ! (face, slot): one slot per face order, e.g. fine and p-multigrid coarse meshes
    
    private
    public AnJacobian_t
@@ -833,16 +834,16 @@ contains
       if ( eID <= 0 ) return
 
       if ( .not. allocated(RightMetricsT) ) then
-         allocate( RightMetricsT(size(mesh % faces), 2) )
+         allocate( RightMetricsT(size(mesh % faces), NRMSLOTS) )
       else if ( size(RightMetricsT,1) < size(mesh % faces) ) then
          deallocate( RightMetricsT )
-         allocate( RightMetricsT(size(mesh % faces), 2) )
+         allocate( RightMetricsT(size(mesh % faces), NRMSLOTS) )
       end if
 !
 !     Slot holding this face order (else the first empty one, else slot 2)
 !
       slot = 0
-      do sl = 1, 2
+      do sl = 1, NRMSLOTS
          if ( allocated(RightMetricsT(f % ID, sl) % T) ) then
             if ( all(ubound(RightMetricsT(f % ID, sl) % T) == [NDIM, NDIM, f % Nf(1), f % Nf(2)]) ) then
                slot = sl ; exit
@@ -850,8 +851,10 @@ contains
          end if
       end do
       if ( slot == 0 ) then
-         slot = 2
-         if ( .not. allocated(RightMetricsT(f % ID, 1) % T) ) slot = 1
+         slot = NRMSLOTS
+         do sl = NRMSLOTS, 1, -1
+            if ( .not. allocated(RightMetricsT(f % ID, sl) % T) ) slot = sl
+         end do
       end if
 
       associate ( TC => RightMetricsT(f % ID, slot) )

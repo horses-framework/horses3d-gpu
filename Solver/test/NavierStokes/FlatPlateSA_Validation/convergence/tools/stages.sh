@@ -8,6 +8,9 @@
 #     fas  : 4-level FAS, RKOpt + LTS smoother, param = CFL
 #     jfnk : BDF1, 1 Newton it, matrix-free GMRES + Block-Jacobi, fixed dt = param
 #     ser  : as jfnk, with "implicit ser" (param = initial dt)
+#     jf   : FAS p-multigrid N -> 0 ($JF_LEVELS levels, default N+1) with the JFNK smoother (one BDF1 Newton
+#            step per sweep, Block-Jacobi; coarsest level preconditioner $JF_COARSE_PC, default PETSc);
+#            param = initial pseudo dt, adapted per V-cycle as in SER
 #   The first stage restarts from RESULTS/start.hsol, whose order is $START_N (default 1); set
 #   NORESTART=1 to start the first stage from the uniform flow instead.
 #   Extra keywords: $SERARGS_STR (";"-separated key=value, added to every stage) and the trailing
@@ -36,6 +39,11 @@ for st in $stages; do
     fas)
       args=("time integration=fas" "multigrid levels=4" "mg sweeps exact=[2,1,1,1]" "mg smoother=RKOpt"
             "mg preconditioner=LTS" "cfl=$par" "dcfl=$par") ;;
+    jf)
+      L=${JF_LEVELS:-$((N+1))}
+      args=("time integration=fas" "multigrid levels=$L" "mg smoother=JFNK" "mg minimum order=0"
+            "mg jfnk coarse preconditioner=${JF_COARSE_PC:-PETSc}" "br1 off-diagonal blocks=.true."
+            "linsolver max iter=300" "cfl=DEL" "dcfl=DEL" "dt=$par") ;;
     rk)
       args=("time integration=fas" "multigrid levels=1" "mg sweeps exact=[1]" "mg smoother=RKOpt"
             "mg preconditioner=LTS" "cfl=$par" "dcfl=$par" "Output Interval=50") ;;
