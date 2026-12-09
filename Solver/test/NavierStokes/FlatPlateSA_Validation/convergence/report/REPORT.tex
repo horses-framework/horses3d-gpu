@@ -22,14 +22,55 @@
 \newcommand{\hw}{h_w}
 \newcommand{\ARw}{\mathrm{AR}_w}
 \newcommand{\dxLE}{\Delta x_{\mathrm{LE}}}
-% ---- results-dependent text (filled in when the last runs finish) ----
-\newcommand{\SPLITVERDICT}{PENDING.}
-\newcommand{\IPVERDICT}{PENDING}
-\newcommand{\SPLITSHORT}{PENDING}
-\newcommand{\SPLITSECTION}{}
-\newcommand{\IPSECTION}{}
-\newcommand{\COSTROWS}{M1 & standard & 201600 & 4900\,s & 6300\,s & \\}
-\newcommand{\OPENRONE}{PENDING}
+% ---- results-dependent text ----
+\newcommand{\SPLITVERDICT}{converges at least as fast as the standard form: much faster through the start-up (about 3 times fewer GMRES iterations), similar afterwards (Sec.~\ref{sec:splitstart}). Its accuracy has not been compared yet.}
+\newcommand{\IPVERDICT}{GL nodes: diverges explicitly, far behind BR1 on R1; Gauss nodes: tests with larger penalty and exact-neighbour ILU(0) running (Sec.~\ref{sec:ip})}
+\newcommand{\SPLITSHORT}{like the standard form from the L\_bj state; faster start-up}
+\newcommand{\SPLITSECTION}{%
+\subsection{Split form versus standard form from the start-up}\label{sec:splitstart}
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{split_startup.png}
+\caption{Standard form vs split form (Pirozzoli averaging, split-form Jacobian), whole runs from the $N=1$ start-up (40 steps at $N=2$, then $N=4$).}\label{fig:splitstart}
+\end{figure}
+Same protocol for both forms (Fig.~\ref{fig:splitstart}). On M1 the split form goes through the start-up much faster:
+x-momentum residual 8.5 vs 450 after 10\,min and 1.9 vs 260 after 20\,min, with 5400 instead of about 14000 GMRES
+iterations in the first 55\,min. After 53\,min both are at the same level (x-momentum / turbulence 1.1\,/\,74 split,
+0.83\,/\,39 standard). The standard form then drops below $10^{-2}$ after 82\,min; the continuation of the split-form
+run, which shows whether it does the same, is running. On R1 the two forms are equivalent (14\,/\,130 split,
+15\,/\,160 standard after 53\,min); the split form runs at a larger pseudo time step ($\Delta t$ up to $6\times10^{-2}$).
+Standard DGSEM was the starting point of this study only because the analytical Jacobian existed only for it; with
+the split-form Jacobian the split form is at least as good and, being more robust to aliasing, is the better default.}
+\newcommand{\IPSECTION}{%
+\subsection{Interior penalty (SIPG)}\label{sec:ip}
+IP has exact neighbour Jacobian blocks in the code, which makes it attractive for a coupled preconditioner (e.g.\ on
+the coarsest level of a $p$-multigrid). Results so far:
+\begin{itemize}
+\item IP with GL nodes diverges even with explicit time stepping and its Jacobian unit test fails: it is not usable
+with GL nodes in the present implementation. IP with Gauss nodes is stable at $N=1$ (implicit $\Delta t$ grows to
+$10^{-2}$, better than BR1), but its $\Delta t$ collapsed at $N=2$ with every preconditioner (penalty $\sigma=1$).
+\item The boundary viscous flux had no penalty term (only the gradient lifting carried the boundary values). An
+optional Nitsche penalty, \kw{ip boundary penalty}, was added: on R1 (GL nodes) it makes things worse (divergence),
+while IP without it reaches only x-momentum 64 and turbulence $5\times10^4$ after 53\,min, vs 15\,/\,160 for BR1 (Fig.~\ref{fig:ipr1}).
+\item Differences with the literature (Hartmann \& Houston; Hartmann \& Leicht; Burgess \& Mavriplis, who use SIPG
+implicitly for RANS): (i) the penalty there is $\sigma\{G(Q)\}[\![Q]\!]$ with $G$ the homogeneity tensor of the viscous flux,
+so there is no penalty on the continuity equation and the energy and SA penalties use their own diffusivities; here
+the jump of every conservative variable is penalised with a scalar $\mu$; (ii) the penalty constant there is
+$C(N+1)^2/h$ with $C\approx10$--20 or Shahbazi's bound, while here $0.5\,\sigma(N+1)(N+2)/h$ with $\sigma=1$ is at the
+edge of coercivity on stretched elements; (iii) Gauss quadrature, often over-integrated.
+\item Running (M1, Gauss nodes, whole runs from the start-up): $\sigma=1$ and $\sigma=10$ with Block-Jacobi, and $\sigma=10$
+with PETSc block-ILU(0) on the exact neighbour blocks. The ILU(0) run collapses to $\Delta t=10^{-6}$ already at $N=2$.
+\end{itemize}
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{ip_r1.png}
+\caption{IP (GL nodes) with and without the boundary penalty vs BR1, R1, whole runs from the $N=1$ start-up.}\label{fig:ipr1}
+\end{figure}}
+\newcommand{\COSTROWS}{%
+M1 & standard & 201600 & 4900\,s & 6300\,s & $N=1\to2\to4$\\
+M1 & standard & 201600 & 7060\,s & -- & $N=1\to4$\\
+M2 & standard & 302400 & 10000\,s & 11800\,s & $N=1\to2\to4$\\
+R1 & standard & 345600 & 8.3\,h & -- & plateau at $3\times10^{-3}$\\
+M1, R1 & split & & running & & faster start-up (Sec.~\ref{sec:splitstart})\\}
+\newcommand{\OPENRONE}{Wall-resolved meshes with the standard form: plateau at x-momentum $\approx3\times10^{-3}$ after about 10\,h, unchanged by linear tolerance, implicit LTS and Jacobian reuse; long split-form runs on R1 are pending.}
 
 \title{Steady RANS--Spalart--Allmaras simulations with \textsc{horses3d-gpu}:\\
 mesh generation, set-up and solution strategy}
