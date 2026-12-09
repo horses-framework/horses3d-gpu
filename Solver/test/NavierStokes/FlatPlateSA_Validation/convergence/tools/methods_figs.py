@@ -1,0 +1,113 @@
+"""Residual vs CPU time figures of the methods tried on the flat plate (REPORT.md, Sec. 5).
+
+    python3 methods_figs.py <scratch cmp3 dir> <figs dir>
+
+Every run used one core (wall time = CPU time) unless marked "shared core" in the legend.
+Logs with a time-stamp prefix (stages.sh) are read with cmpplot.parse (wall time); direct runs
+without it with lparse (sum of the Newton iteration times, which omits I/O and residual output).
+Restarted runs are chained (the time axis continues).
+"""
+import sys
+sys.path.insert(0, sys.argv[0].rsplit('/', 1)[0])
+from cmpplot import parse
+from lparse import lparse
+import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+
+D = sys.argv[1].rstrip('/') + '/'
+OUT = sys.argv[2].rstrip('/') + '/'
+C = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17']
+GREY = '#8a8a8a'
+plt.rcParams.update({'font.size': 9.5, 'axes.edgecolor': '#999', 'xtick.color': '#555', 'ytick.color': '#555'})
+
+
+def load(chain):
+    T, X, U, off = [], [], [], 0.0
+    for d in chain:
+        try:
+            r = parse(D + d + '/run.log')
+            t, x, u = r['t'], r['xm'], r['tu']
+            if not t:
+                t, x, u, _, _ = lparse(D + d + '/run.log')
+        except FileNotFoundError:
+            continue
+        if not t:
+            continue
+        T += [v + off for v in t]; X += x; U += u
+        off = T[-1]
+    return [v / 3600 for v in T], X, U
+
+
+def figure(name, title, series, xmax=None):
+    fig, axs = plt.subplots(1, 2, figsize=(12.5, 4.4), sharex=True)
+    for lab, chain, col, ls in series:
+        T, X, U = load(chain)
+        if not T:
+            print('missing', chain); continue
+        for ax, Y in zip(axs, (X, U)):
+            ax.semilogy(T, Y, color=col, ls=ls, lw=1.4, label=lab)
+    for ax, yl in zip(axs, ['x-momentum residual', 'turbulence (ρν̃) residual']):
+        ax.set_xlabel('CPU time [h] (one core)'); ax.set_ylabel(yl)
+        ax.grid(True, which='major', color='#e3e3e3', lw=0.6); ax.set_axisbelow(True)
+        for s in ('top', 'right'):
+            ax.spines[s].set_visible(False)
+        if xmax:
+            ax.set_xlim(0, xmax)
+    axs[0].legend(fontsize=7.5, frameon=False)
+    fig.suptitle(title, x=0.01, ha='left', fontsize=10.5)
+    fig.tight_layout(); fig.savefig(OUT + name, dpi=140); plt.close(fig)
+    print('wrote', OUT + name)
+
+
+# 1. Whole runs from the N = 1 start-up (time axis = N >= 2 stages)
+figure('m1_startup.png', 'Whole runs from the N = 1 start-up, M1 (wall model, 672 elements)', [
+    ('N = 1 → 4, Jacobian every step (F1)', ['F1_M1_bj', 'F1c_M1_bj'], C[0], '-'),
+    ('N = 1 → 2 (40 steps) → 4 (P)', ['P_M1_n2'], C[1], '-'),
+    ('N = 1 → 2 → 4, Jacobian every 5 steps (K)', ['K_M1_jac5', 'K_M1_jac5c'], C[2], '-'),
+    ('same + low-Mach preconditioning', ['K_M1_lmpjac5', 'K_M1_lmpjac5c'], C[3], '-'),
+    ('Block-SGS, approx. BR1 blocks (F2)', ['F2_M1_sgs'], C[4], '-'),
+], xmax=3.2)
+figure('meshes_startup.png', 'Whole runs from the N = 1 start-up: M2 (wall model, 1008 el.) and R1 (wall-resolved, 1152 el.)', [
+    ('M2, N = 1 → 4 (G)', ['G_M2_bj'], C[0], '-'),
+    ('M2, N = 1 → 2 → 4 (P)', ['P_M2_n2'], C[1], '-'),
+    ('M2, N = 1 → 2 → 4, Jacobian every 5', ['K_M2_jac5', 'K_M2_jac5c'], C[2], '-'),
+    ('R1, N = 1 → 4, 4 restarts (H)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj', 'Hc3_R1_bj'], C[0], '--'),
+    ('R1, N = 1 → 2 → 4 (P)', ['P_R1_n2'], C[1], '--'),
+    ('R1, N = 1 → 2 → 4, Jacobian every 5', ['K_R1_jac5', 'K_R1_jac5c'], C[2], '--'),
+])
+# 2. Preconditioners from the same M1 N = 4 state
+figure('m1_preconditioners.png', 'Preconditioners, M1, from the same N = 4 state (x-mom ≈ 2)', [
+    ('Block-Jacobi, default linear tolerance (L_bj)', ['L_bj'], C[0], '-'),
+    ('two-level p-multigrid, coarse N = 1 + PETSc ILU(1), rel tol 1e-2', ['L_pmg_done'], C[1], '-'),
+])
+# 3. New options from the same M1 state (4 runs on 4 cores)
+figure('m1_jacobian_reuse.png', 'Jacobian reuse ("ser jacobian every"), M1, from the L_bj state', [
+    ('rebuilt every step (baseline)', ['F_base'], GREY, '-'),
+    ('every 3 steps', ['F_jac3'], C[0], '-'),
+    ('every 5 steps', ['G_jac5'], C[1], '-'),
+    ('every 5 steps (repeat)', ['H_jac5b'], C[1], '--'),
+    ('every 10 steps', ['H_jac10'], C[2], '-'),
+    ('every 20 steps', ['H_jac20'], C[3], '-'),
+], xmax=0.95)
+figure('m1_lowmach_split.png', 'Low-Mach pseudo-time preconditioning and split form, M1, from the L_bj state', [
+    ('baseline (standard form)', ['F_base'], GREY, '-'),
+    ('low-Mach preconditioning', ['F_lmp'], C[0], '-'),
+    ('low-Mach preconditioning (repeat)', ['G_lmpjac3'], C[0], '--'),
+    ('split form (Pirozzoli), standard-form Jacobian (shared core)', ['S_pir'], C[4], '-'),
+    ('split form, split-form Jacobian', ['F_split'], C[1], '-'),
+    ('split form, split-form Jacobian, every 5 steps', ['H_splitjac5'], C[2], '-'),
+], xmax=0.95)
+figure('m1_rejected.png', 'Options that did not help, M1, from the L_bj state (runs on shared cores: time axis stretched ~1.5×)', [
+    ('reference: Block-Jacobi (L_bj, own core)', ['L_bj'], GREY, '-'),
+    ('local time stepping, adv.+visc. CFL', ['T_M1_lts1'], C[0], '-'),
+    ('local time stepping, advective CFL', ['T_M1_ltsc'], C[1], '-'),
+    ('GMRES equation scaling', ['E1_M1_eqscale'], C[2], '-'),
+    ('Newton update limit 0.1 (never active)', ['E2_M1_ulim'], C[3], '-'),
+], xmax=1.0)
+# 4. Resolved R1 plateau
+figure('r1_plateau.png', 'R1 (wall-resolved) from the plateau state (x-mom ≈ 3e-3)', [
+    ('Block-Jacobi, default tolerance', ['Q_R1_ref'], GREY, '-'),
+    ('linsolver rel tol = 1e-2', ['Q_R1_tol'], C[0], '-'),
+    ('local time stepping, advective CFL (shared core)', ['T_R1_ltsc'], C[1], '-'),
+    ('local time stepping, adv.+visc. CFL (shared core)', ['T_R1_lts1'], C[2], '-'),
+    ('Jacobian every 3 steps', ['G_R1_jac3'], C[3], '-'),
+])
