@@ -15,7 +15,7 @@ module MatrixFreeGMRESClass
    use SMConstants            , only: RP, STD_OUT, LINE_LENGTH
    use DGSEMClass             , only: DGSem, ComputeTimeDerivative_f
    use FTValueDictionaryClass , only: FTValueDictionary
-   use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t, csrMat_t
+   use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t, csrMat_t, PETSCMatrix_t
    use AnalyticalJacobian     , only: AnJacobian_t
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
    use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
@@ -40,6 +40,7 @@ module MatrixFreeGMRESClass
       integer, allocatable       :: rows(:), cols(:), perm(:)
       real(kind=RP), allocatable :: vals(:)
       logical                    :: ready = .FALSE.
+      logical                    :: external = .FALSE.   ! the Mat belongs to a PETSCMatrix_t (MPI path)
       character(len=32)          :: prefix = ""
 #ifdef HAS_PETSC
       Mat                        :: A
@@ -183,6 +184,9 @@ contains
          integer                                    :: nelem
          integer                                    :: k, Nx, Ny, Nz
          integer, allocatable                       :: ndofelm(:)
+#ifdef HAS_PETSC
+         PetscErrorCode                             :: ierrPC
+#endif
          !------------------------------------------------
          
          call this % GenericLinSolver_t % construct(DimPrb, globalDimPrb, nEqn,controlVariables,sem,MatrixShiftFunc)
@@ -301,9 +305,19 @@ contains
                case('PETSc')
 #ifdef HAS_PETSC
                   if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "PETSc" preconditioner'
-                  if ( this % withMPI ) error stop 'MatFreeGMRES: "PETSc" preconditioner is not implemented with MPI'
-                  allocate(csrMat_t :: this % BlockA)
-                  call this % BlockA % construct (num_of_Rows = DimPrb)
+                  if ( this % withMPI ) then
+!                    distributed (MPIAIJ) Jacobian: PETSCMatrix_t with global block indices
+                     allocate(PETSCMatrix_t :: this % BlockA)
+                     call this % BlockA % construct (num_of_Rows = DimPrb, num_of_TotalRows = globalDimPrb)
+!                    point blocks of NCONS unknowns (used by AMG: nodal aggregation)
+                     select type (BlkA => this % BlockA)
+                     type is (PETSCMatrix_t)
+                        call MatSetBlockSize(BlkA % A, NCONS, ierrPC)
+                     end select
+                  else
+                     allocate(csrMat_t :: this % BlockA)
+                     call this % BlockA % construct (num_of_Rows = DimPrb)
+                  end if
                   call PETScPC_Init(this % petscPC, controlVariables, "petsc options", &
                                     "-ksp_type preonly -pc_type ilu", "")
                   this % Preconditioner = PC_PETSc
@@ -1424,8 +1438,26 @@ contains
                call KSPSetUp(pc % ksp, ierr)
                if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed'
             end if
+         type is (PETSCMatrix_t)
+!           MPI path: use the assembled MPIAIJ matrix directly
+            if ( .not. pc % ready ) then
+               pc % external = .TRUE.
+               pc % A = A % A
+               call MatCreateVecs(pc % A, pc % x, pc % b, ierr)
+               call KSPCreate(PETSC_COMM_WORLD, pc % ksp, ierr)
+               if ( len_trim(pc % prefix) > 0 ) call KSPSetOptionsPrefix(pc % ksp, trim(pc % prefix), ierr)
+               call KSPSetOperators(pc % ksp, pc % A, pc % A, ierr)
+               call KSPSetFromOptions(pc % ksp, ierr)
+               call KSPSetUp(pc % ksp, ierr)
+               if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed (MPI)'
+               pc % ready = .TRUE.
+            else
+               call KSPSetOperators(pc % ksp, pc % A, pc % A, ierr)
+               call KSPSetUp(pc % ksp, ierr)
+               if ( ierr /= 0 ) error stop 'PETScPC: KSPSetUp failed (MPI)'
+            end if
          class default
-            error stop 'PETScPC: needs a CSR matrix'
+            error stop 'PETScPC: needs a CSR or PETSc matrix'
          end select
 #endif
       end subroutine PETScPC_Update
@@ -1457,7 +1489,7 @@ contains
             call KSPDestroy(pc % ksp, ierr)
             call VecDestroy(pc % b, ierr)
             call VecDestroy(pc % x, ierr)
-            call MatDestroy(pc % A, ierr)
+            if ( .not. pc % external ) call MatDestroy(pc % A, ierr)
          end if
 #endif
          if ( allocated(pc % rows) ) deallocate( pc % rows )
