@@ -130,7 +130,6 @@ module getTask
          use Storage
          use OutputVariables       , only: outScale, hasVariablesFlag, askedVariables, Lreference
          use Utilities, only: toLower
-         use PhysicsStorage        , only: GRADVARS_STATE, GRADVARS_ENTROPY, GRADVARS_ENERGY, SetGradientVariables
          implicit none
          integer,                                 intent(out) :: taskType
          character(len=*),                        intent(out) :: meshName
@@ -155,7 +154,7 @@ module getTask
 		 character(len=LINE_LENGTH)								:: inputResultName
          real(kind=RP)                                          :: r
          integer                                                :: pos, pos2
-         character(len=LINE_LENGTH)                             :: additionalVariablesStr, addVar, gradient_variables
+         character(len=LINE_LENGTH)                             :: additionalVariablesStr, addVar
          character(len=LINE_LENGTH), dimension(:), allocatable  :: additionalVariablesArr
          integer                                                :: i, fID, reason
          integer                                                :: fileType
@@ -334,23 +333,6 @@ module getTask
          oldStats = controlVariables % logicalValueForKey("legacy stats")
          Lreference = controlVariables % getValueOrDefault("reference length (m)", 1.0_RP)
          hasExtraGradients = controlVariables % logicalValueForKey("has gradients")
-
-         if (controlVariables % containsKey("gradient variables")) then
-            gradient_variables = controlVariables % stringValueForKey("gradient variables", LINE_LENGTH)
-            call toLower(gradient_variables)
-            select case (trim(gradient_variables))
-            case ("state")
-               call SetGradientVariables(GRADVARS_STATE)
-            case ("entropy")
-               call SetGradientVariables(GRADVARS_ENTROPY)
-            case ("energy")
-               call SetGradientVariables(GRADVARS_ENERGY)
-            case default
-               write(STD_OUT,'(A,A,A)') "Gradient variables '", trim(gradient_variables), &
-                                        "' not recognized, defaulting to state"
-               call SetGradientVariables(GRADVARS_STATE)
-            end select
-         end if
          if (controlVariables % containsKey("flow equations")) then
             flowEq = controlVariables%stringValueForKey("flow equations", LINE_LENGTH)
             call toLower(flowEq)
@@ -358,9 +340,8 @@ module getTask
              flowEq = "ns"
          end if
 !
-!        Gradient variables of the saved gradients. The iNS and multiphase
-!        solvers store the velocity gradients directly (as "energy" does).
-!        -----------------------------------------------------------------
+!        Gradient variables of the saved gradients: by default "energy" for iNS and
+!        multiphase (they store the velocity gradients), "state" otherwise
          if (controlVariables % containsKey("gradient variables")) then
             call SetGradientVariablesOfSolution(controlVariables % stringValueForKey("gradient variables", LINE_LENGTH))
          else
@@ -431,6 +412,7 @@ module getTask
          integer                                              :: i, sol, pos, pos2
          integer                                              :: io, fid
          logical                                              :: meshFilePresent
+         logical                                              :: hasGradVarsFlag
          logical                                              :: basisPresent
          character(len=LINE_LENGTH)                           :: auxiliarName, basisName, modeName
          character(len=LINE_LENGTH)                           :: fileTypeName
@@ -568,6 +550,7 @@ module getTask
 !        -----------------------------------
          fixedOrder = .false.
          Nout = 0
+         hasGradVarsFlag = .false.
          do i = 1, no_of_arguments
             call get_command_argument(i, auxiliarName)
             pos = index(trim(auxiliarName), OUTPUT_ORDER_FLAG)
@@ -675,9 +658,19 @@ module getTask
             pos = index(trim(auxiliarName),GRADIENT_VARIABLES_FLAG)
             if ( pos .ne. 0 ) then
                call SetGradientVariablesOfSolution(auxiliarName(pos+len_trim(GRADIENT_VARIABLES_FLAG):len_trim(auxiliarName)))
+               hasGradVarsFlag = .true.
                cycle
             end if
          end do
+!
+!        Without --gradient-variables the solver is unknown (no flag for "flow
+!        equations"): assume the NS default, state, and say so
+         if (.not. hasGradVarsFlag) then
+            call SetGradientVariablesOfSolution("state")
+            write(STD_OUT,'(A)') "Gradient variables of the saved gradients: state (default). If the solution has " // &
+                                 "gradients, pass --gradient-variables= with the solver's gradient variables " // &
+                                 "(energy for iNS and multiphase solutions)."
+         end if
 		 if ((fileType == OUTPUT_IS_FOAM).and. .not.(hasBoundaries)) then
 			write(STD_OUT,'(A)') "foam Output files need boundary file"
                 errorMessage(STD_OUT)
