@@ -26,7 +26,7 @@ Contents
 | Wall treatment | **wall model** whenever acceptable: AR of the wall elements is ~17× smaller (N = 4) and it converges 4–5× faster than wall-resolved |
 | SA model | `sa negative production = standard` (**mandatory**: the default `gn` branch stalls every implicit solver), `sa ft2 = .true.`, `sa rmax = 10.0` |
 | Discretization | standard DGSEM, BR1 + Gauss–Lobatto nodes, Lax–Friedrichs (no flux smoothing). Split form (Pirozzoli) also works now (Sec. 5.4) |
-| Mesh | Sec. 3: dx_LE ≈ 1e-3 L, streamwise growth ≤ 1.2 capped at dx ≈ 0.05–0.1 L, ≥ 6–8 elements across δ99, modeled h_w⁺ ≈ 100 (resolved: h_w⁺ ≈ 1/ξ₁(N)) |
+| Mesh | Sec. 3 (L = plate length, dx = streamwise element length): dx_LE ≈ 1e-3 L, streamwise growth ≤ 1.2 capped at dx ≈ 0.05–0.1 L, ≥ 6–8 elements across δ99, modeled h_w⁺ ≈ 100 (resolved: h_w⁺ ≈ 1/ξ₁(N)) |
 | Start-up | N = 1 explicit RK + local time stepping, CFL 0.9, ~3000 iterations → **40 SER steps at N = 2** → N = 4 |
 | Main solver | BDF1 pseudo-transient, 1 Newton iteration, **SER with step rejection** (`implicit ser`, `ser min growth = 1.25`), matrix-free GMRES(30, max 300) + **Block-Jacobi** (analytical blocks), default linear tolerance |
 | Optional | `ser jacobian every = 5` (fewer Jacobian evaluations, no harm); `pseudo-time preconditioning = .true.` (low Mach, Jacobian every step) |
@@ -109,6 +109,12 @@ tools/stages.sh RUNDIR modeled:M1 horses3d.nssa 14400 "rk:0.9:3000:1 ser:1e-3:40
 * After a crash or a time limit: restart from the newest `RESULTS/s3_*.hsol` with the last dt.
 
 ## 3. Mesh generation for DG RANS-SA
+
+Notation: L = plate length (reference length of Re_L; L = 1 here); x = distance from the leading edge;
+dx = streamwise length of an element along the plate (dx_LE: at the leading edge); h_w = wall-normal
+height of the first (wall) element; AR_w = dx / h_w = aspect ratio of a wall element. Example, M1
+(modeled, h_w ≈ 5.5e-4 L): AR_w ≈ 2 at the leading edge (dx_LE = 1e-3 L), ≈ 190 where dx reaches its
+cap 0.1 L. R1 (resolved, h_w ≈ 3.2e-5 L): ≈ 30 at the leading edge, ≈ 4100 downstream.
 
 ### 3.1 Wall-normal size of the first element
 For DGSEM of order N with Gauss–Lobatto nodes, the first interior node sits at ξ₁(N)·h_w:
