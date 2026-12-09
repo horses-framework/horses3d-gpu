@@ -37,7 +37,8 @@ module AnalyticalJacobian
 #elif defined(SPALARTALMARAS)
    use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver, TwoPointFlux_Selector
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization, SplitDG_t
-   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc, IP_TensorPenalty
+   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc, IP_TensorPenalty, &
+                                               InteriorPenalty_t
    use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
@@ -1657,8 +1658,7 @@ contains
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
          ! TODO: Read this from Viscous discretization
-         dqHat_dqp = 0.5_RP
-         dqHat_dqm = 0.5_RP
+         call QHatDerivatives(dqHat_dqp, dqHat_dqm)
          
          call AnJac_GetFaceJac(fF, sideF, JacF, dqHat_dqp, dqHat_dqm)
          call AnJac_GetFaceJac(fB, sideB, JacB, dqHat_dqp, dqHat_dqm)
@@ -2346,7 +2346,7 @@ contains
       real(kind=RP)       , pointer :: df_dGradQ_e(:,:,:,:,:,:,:) ! Pointer to the Jacobian with respect to gradQ on face
       real(kind=RP) :: dtan1, dtan2             ! Kronecker deltas in the tangent directions
       real(kind=RP) :: dtan1_minus, dtan2_minus ! Kronecker deltas in the tangent directions in the reference frame of e⁻ (only needed for viscous fluxes)
-      real(kind=RP) :: a_minus
+      real(kind=RP) :: a_minus, a_plus_unused
       real(kind=RP) :: normAux(NCONS,NCONS)
       real(kind=RP), pointer :: Gvec_norm(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the direction normal to the face
       real(kind=RP), pointer :: Gvec_tan1(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the first tangent direction to the face
@@ -2358,7 +2358,7 @@ contains
 !     Definitions
 !     ***********
 !
-      a_minus = 0.5_RP  ! Temp... TODO: read from ViscousDiscretization
+      call QHatDerivatives(a_plus_unused, a_minus)
       
       ! Entry spacing for element e⁺
       nXi1     = e_plus % Nxyz(1) + 1
@@ -2666,6 +2666,24 @@ contains
 !  Get face Jacobian... This routine is used for the surface integrals of the grad (inner) equation
 !  Perform the matrix operation only on boundaries....
 !  ----------------------------------------------------------------------
+   subroutine QHatDerivatives(dqp, dqm)
+!     Derivatives of the gradient numerical flux qHat with respect to q+ (own side) and q- (other side).
+!     BR1: qHat = (q+ + q-)/2. IP: qHat = q+ + f/2 (q+ - q-), f = -1 (SIPG), 0 (IIPG), 1 (NIPG)
+!     (the lifting of IP_GradientInterfaceSolution is 0.5 f (q+ - q-)).
+      implicit none
+      real(kind=RP), intent(out) :: dqp, dqm
+      real(kind=RP) :: f
+      dqp = 0.5_RP ; dqm = 0.5_RP
+#if defined(NAVIERSTOKES)
+      select type (VD => ViscousDiscretization)
+      type is (InteriorPenalty_t)
+         f   = real(VD % IPmethod, kind=RP)
+         dqp = 1.0_RP + 0.5_RP * f
+         dqm = -0.5_RP * f
+      end select
+#endif
+   end subroutine QHatDerivatives
+!
    subroutine AnJac_GetFaceJac(f, faceSide, faceJac, dqHat_dqp, dqHat_dqm)
       implicit none
       !-arguments-----------------------------------------------------

@@ -23,54 +23,72 @@
 \newcommand{\ARw}{\mathrm{AR}_w}
 \newcommand{\dxLE}{\Delta x_{\mathrm{LE}}}
 % ---- results-dependent text ----
-\newcommand{\SPLITVERDICT}{converges at least as fast as the standard form: much faster through the start-up (about 3 times fewer GMRES iterations), similar afterwards (Sec.~\ref{sec:splitstart}). Its accuracy has not been compared yet.}
-\newcommand{\IPVERDICT}{GL nodes: diverges explicitly, far behind BR1 on R1; Gauss nodes: tests with larger penalty and exact-neighbour ILU(0) running (Sec.~\ref{sec:ip})}
-\newcommand{\SPLITSHORT}{like the standard form from the L\_bj state; faster start-up}
+\newcommand{\SPLITVERDICT}{converges (split-form Jacobian): much faster through the start-up, but slower in the asymptotic phase on M1, and equivalent on R1 (Sec.~\ref{sec:splitstart}). Its accuracy has not been compared yet.}
+\newcommand{\IPVERDICT}{corrected penalty (tensor + boundary) stable at $N\le2$, diverges at $N=4$ (Sec.~\ref{sec:ip})}
+\newcommand{\SPLITSHORT}{converges; faster start-up, slower asymptotic phase on M1}
 \newcommand{\SPLITSECTION}{%
 \subsection{Split form versus standard form from the start-up}\label{sec:splitstart}
 \begin{figure}[h]\centering
 \includegraphics[width=\textwidth]{split_startup.png}
-\caption{Standard form vs split form (Pirozzoli averaging, split-form Jacobian), whole runs from the $N=1$ start-up (40 steps at $N=2$, then $N=4$).}\label{fig:splitstart}
+\caption{Standard form vs split form (Pirozzoli averaging, split-form Jacobian), whole runs from the $N=1$ start-up (40 steps at $N=2$, then $N=4$); restarted segments are chained. Grey: the direct $N=1\to4$ standard-form runs.}\label{fig:splitstart}
 \end{figure}
-Same protocol for both forms (Fig.~\ref{fig:splitstart}). On M1 the split form goes through the start-up much faster:
-x-momentum residual 8.5 vs 450 after 10\,min and 1.9 vs 260 after 20\,min, with 5400 instead of about 14000 GMRES
-iterations in the first 55\,min. After 53\,min both are at the same level (x-momentum / turbulence 1.1\,/\,74 split,
-0.83\,/\,39 standard). The standard form then drops below $10^{-2}$ after 82\,min; the continuation of the split-form
-run, which shows whether it does the same, is running. On R1 the two forms are equivalent (14\,/\,130 split,
-15\,/\,160 standard after 53\,min); the split form runs at a larger pseudo time step ($\Delta t$ up to $6\times10^{-2}$).
-Standard DGSEM was the starting point of this study only because the analytical Jacobian existed only for it; with
-the split-form Jacobian the split form is at least as good and, being more robust to aliasing, is the better default.}
+Same protocol for both forms (Fig.~\ref{fig:splitstart}). Time to reach an x-momentum residual of 1, $10^{-1}$, $10^{-2}$, $10^{-3}$:
+\begin{center}\small
+\begin{tabular}{lrrrrl}\toprule
+case & $<1$ & $<10^{-1}$ & $<10^{-2}$ & $<10^{-3}$ & at 7200\,s (x-mom.\ / turb.)\\\midrule
+M1, standard form & 2855\,s & 4244\,s & 4905\,s & 6278\,s & $2.4\times10^{-4}$ / 0.32\\
+M1, split form & 3827\,s & 6180\,s & 8696\,s & 10863\,s & 0.18 / 6.0\\
+R1, standard form & -- & -- & -- & -- & 10 / 240\\
+R1, split form & -- & -- & -- & -- & 12 / 220\\\bottomrule
+\end{tabular}
+\end{center}
+On M1 the split form goes through the start-up much faster (x-momentum 8.5 vs 450 after 10\,min, with about 3 times
+fewer GMRES iterations), then sits at x-momentum $\approx1$ for about 40\,min and finally converges, reaching $10^{-3}$
+after 10900\,s instead of 6300\,s for the standard form. The segments of the split-form runs partly shared the cores
+with other runs (up to $\approx1.3\times$ slower), so the gap is somewhat overestimated. On R1 the two forms are
+equivalent over the first 2.7\,h. Standard DGSEM was the starting point of this study only because the analytical
+Jacobian existed only for it; with the split-form Jacobian the split form is competitive. Whether its robustness to
+aliasing pays off (and its accuracy) remains to be compared on the same meshes.}
 \newcommand{\IPSECTION}{%
 \subsection{Interior penalty (SIPG)}\label{sec:ip}
-IP has exact neighbour Jacobian blocks in the code, which makes it attractive for a coupled preconditioner (e.g.\ on
-the coarsest level of a $p$-multigrid). Results so far:
+IP has exact neighbour Jacobian blocks in the code, which makes it the natural candidate for a coupled (coarse-level)
+preconditioner. Changes and results (M1, from the $N=1$ start-up, 40 steps at $N=2$ then $N=4$, Block-Jacobi unless noted):
+\begin{center}\small
+\begin{tabular}{llll}\toprule
+nodes & penalty & $N=2$ & $N=4$\\\midrule
+GL & scalar ($\mu[\![Q]\!]$), $\sigma=1$ & diverges (also explicitly) & --\\
+Gauss & scalar, $\sigma=1,10,100,1000$ & $\Delta t\to10^{-6}$, diverges & diverges\\
+Gauss & tensor, $\sigma=10$ & $\Delta t\to10^{-6}$ & --\\
+Gauss & tensor + boundary, $\sigma=10$ & stable, residual 0.011 at step 30 (BR1: 0.089) & diverges\\
+Gauss & tensor + boundary, $\sigma=10$, ILU(0) & stable, no drift (0.003 after 80 steps) & --\\
+Gauss & tensor + boundary, $\sigma=30$ & stable ($\Delta t\approx4\times10^{-5}$) & diverges\\
+GL & tensor + boundary, $\sigma=30$ & stable ($\Delta t=3$--$6\times10^{-3}$) & diverges\\\bottomrule
+\end{tabular}
+\end{center}
 \begin{itemize}
-\item IP with GL nodes diverges even with explicit time stepping and its Jacobian unit test fails: it is not usable
-with GL nodes in the present implementation. IP with Gauss nodes is stable at $N=1$ (implicit $\Delta t$ grows to
-$10^{-2}$, better than BR1), but its $\Delta t$ collapsed at $N=2$ with every preconditioner (penalty $\sigma=1$).
-\item The boundary viscous flux had no penalty term (only the gradient lifting carried the boundary values). An
-optional Nitsche penalty, \kw{ip boundary penalty}, was added: on R1 (GL nodes) it makes things worse (divergence),
-while IP without it reaches only x-momentum 64 and turbulence $5\times10^4$ after 53\,min, vs 15\,/\,160 for BR1 (Fig.~\ref{fig:ipr1}).
-\item Differences with the literature (Hartmann \& Houston; Hartmann \& Leicht; Burgess \& Mavriplis, who use SIPG
-implicitly for RANS): (i) the penalty there is $\sigma\{G(Q)\}[\![Q]\!]$ with $G$ the homogeneity tensor of the viscous flux,
-so there is no penalty on the continuity equation and the energy and SA penalties use their own diffusivities; here
-the jump of every conservative variable is penalised with a scalar $\mu$; (ii) the penalty constant there is
-$C(N+1)^2/h$ with $C\approx10$--20 or Shahbazi's bound, while here $0.5\,\sigma(N+1)(N+2)/h$ with $\sigma=1$ is at the
-edge of coercivity on stretched elements; (iii) Gauss quadrature, often over-integrated.
-\item Running (M1, Gauss nodes, whole runs from the start-up): $\sigma=1$ and $\sigma=10$ with Block-Jacobi, and $\sigma=10$
-with PETSc block-ILU(0) on the exact neighbour blocks. The ILU(0) run collapses to $\Delta t=10^{-6}$ already at $N=2$.
-\end{itemize}
-\begin{figure}[h]\centering
-\includegraphics[width=\textwidth]{ip_r1.png}
-\caption{IP (GL nodes) with and without the boundary penalty vs BR1, R1, whole runs from the $N=1$ start-up.}\label{fig:ipr1}
-\end{figure}}
+\item Tensor penalty (\kw{ip tensor penalty}): $-\sigma_{\mathrm{IP}}\{G(Q)\}([\![Q]\!]\otimes n)\cdot n$ (Hartmann \& Houston), i.e.\ the viscous flux
+evaluated with the gradient replaced by the jump times the normal: no penalty on the continuity equation and every
+equation penalised with its own diffusivity. The previous scalar penalty $-\sigma_{\mathrm{IP}}\mu[\![Q]\!]$ acted on all conservative
+variables, including the density.
+\item Boundary penalty (\kw{ip boundary penalty}): the boundary viscous flux had no penalty term; the Nitsche term
+with the external state of the boundary condition was added. Both changes are needed for stability at $N=2$.
+\item With the corrected penalty, IP works with GL nodes ($\Delta t$ 100 times larger than with Gauss nodes at $N=2$);
+the earlier failure with GL came from the formulation, not from the nodes.
+\item IP still diverges at $N=4$ for every penalty tested ($\sigma=10,30,100$) and both node sets. It is therefore
+considered for the coarse levels ($N\le2$) only, with BR1 or the split form on the fine level; in FAS or as a
+preconditioner the converged solution is that of the fine discretization.
+\item The analytical Jacobian assumed $\partial\hat q/\partial q^\pm=1/2$ (correct for BR1 and SIPG) for every IP variant.
+For IIPG ($\partial\hat q/\partial q^+=1$, $\partial\hat q/\partial q^-=0$) and NIPG ($1.5$, $-0.5$) the preconditioner was wrong;
+this was fixed after the tests, so the NIPG/IIPG results (stable but slow at $N=2$) are biased against them and must be repeated.
+\end{itemize}}
 \newcommand{\COSTROWS}{%
 M1 & standard & 201600 & 4900\,s & 6300\,s & $N=1\to2\to4$\\
 M1 & standard & 201600 & 7060\,s & -- & $N=1\to4$\\
 M2 & standard & 302400 & 10000\,s & 11800\,s & $N=1\to2\to4$\\
 R1 & standard & 345600 & 8.3\,h & -- & plateau at $3\times10^{-3}$\\
-M1, R1 & split & & running & & faster start-up (Sec.~\ref{sec:splitstart})\\}
-\newcommand{\OPENRONE}{Wall-resolved meshes with the standard form: plateau at x-momentum $\approx3\times10^{-3}$ after about 10\,h, unchanged by linear tolerance, implicit LTS and Jacobian reuse; long split-form runs on R1 are pending.}
+M1 & split & 201600 & 8700\,s & 10900\,s & partly shared cores\\
+R1 & split & 345600 & -- & -- & as standard over 2.7\,h\\}
+\newcommand{\OPENRONE}{Wall-resolved meshes: plateau at x-momentum $\approx3\times10^{-3}$ after about 10\,h with the standard form, unchanged by linear tolerance, implicit LTS and Jacobian reuse; the split form behaves the same over the first 2.7\,h.}
 
 \title{Steady RANS--Spalart--Allmaras simulations with \textsc{horses3d-gpu}:\\
 mesh generation, set-up and solution strategy}
@@ -408,6 +426,7 @@ JFNK with prescribed $\Delta t$ & \kw{dt}, \kw{implicit adaptive dt} & blows up 
 $f_{t2}$, $r_{\max}=10$ & \kw{sa ft2}, \kw{sa rmax} & equal or slightly better\\
 smoothed flux switches & \kw{riemann smoothing} & harmful ($\Delta t$ collapses)\\
 IP viscous scheme & \kw{viscous discretization = IP} & \IPVERDICT\\
+PETSc preconditioners with MPI & \kw{preconditioner = "PETSc"} & bjacobi/ASM + ILU(0) as serial ILU; AMG not yet effective (Sec.~\ref{sec:parallel})\\
 Block-SGS, approximate BR1 blocks & \kw{preconditioner = "Block-SGS"} & diverges at $N=4$ (Fig.~\ref{fig:m1start})\\
 PETSc ILU($k$)/ASM, approximate BR1 blocks & \kw{preconditioner = "PETSc"} & good at $N=1$ only\\
 two-level $p$-multigrid & \kw{preconditioner = "p-multigrid"} & 2.5$\times$ fewer GMRES iterations, 2.5$\times$ dearer each; stalls (Fig.~\ref{fig:prec})\\
@@ -512,6 +531,8 @@ d3fe827, bb7eedb & Jacobian reuse in SER (a rejected step reuses its Jacobian) &
 d3fe827 & GMRES per-equation scaling & \kw{linsolver equation scaling}\\
 d3fe827 & low-Mach (Turkel, Weiss--Smith) preconditioning of the pseudo-time term & \kw{pseudo-time preconditioning}, \kw{lmp mach cut}\\
 5de6c8e & IP: Nitsche penalty also on boundary faces & \kw{ip boundary penalty}\\
+0a09fcc & IP: tensor penalty $\sigma\{G(Q)\}([\![Q]\!]\otimes n)\cdot n$, interior and boundary, with Jacobian & \kw{ip tensor penalty}\\
+e17654b & PETSc preconditioner with MPI on the distributed analytical Jacobian (block size \kw{NCONS}) & \kw{preconditioner = "PETSc"} with MPI\\
 \bottomrule
 \end{longtable}
 \normalsize
@@ -546,6 +567,8 @@ e1f634d & analytical Jacobian leaked the right-face metric transforms at every e
 13200d4 & $p$-multigrid: $R(Q)$ not re-evaluated after the coarse Jacobian & inconsistent matrix-free products\\
 d3fe827 & inflow BC: \kw{Turbulence parameter theta} and \kw{TurbIntensity} looked up in mixed case while the reader stores lower-case keys & free-stream SA value and turbulence intensity could not be set\\
 5de6c8e & IP: no penalty term on boundary faces (only the gradient lifting carried the boundary values) & now optional, \kw{ip boundary penalty}\\
+(this update) & analytical Jacobian: $\partial\hat q/\partial q^\pm=1/2$ hard-coded for all IP variants (correct for SIPG only) & wrong preconditioner for IIPG/NIPG\\
+e17654b & \kw{PETScMatrix\_t}: local column size left to PETSc & wrong matrix layout with uneven MPI partitions\\
 a21a38b (tools) & \kw{stages.sh}: change of order restarted with $N_z=N$ & crash when restarting $N=2\to4$\\
 323a484 (tools) & \kw{lparse.py} read the continuity/energy columns & wrong numbers in an earlier comparison (corrected)\\
 \bottomrule
@@ -563,6 +586,41 @@ case & form & DOFs ($N=4$) & x-mom.\ $<10^{-2}$ & x-mom.\ $<10^{-3}$ & notes\\\m
 \bottomrule
 \end{tabular}
 \end{table}
+
+%==================================================================================================
+\section{Towards a parallel coarse-level solver}\label{sec:parallel}
+%==================================================================================================
+Plan: FAS $p$-multigrid with an implicit smoother on the high-$p$ levels (one or a few BDF1/SER steps with matrix-free
+GMRES and Block-Jacobi; the FAS forcing term already enters the time derivative through \kw{S\_NS}) and an almost exact
+solve on the coarsest level, where the corrected IP provides the exact neighbour Jacobian blocks. ILU is the serial
+baseline; the target is a coarse solver that works with MPI and on GPUs.
+
+\paragraph{MPI path.} The PETSc preconditioner now works with MPI on the distributed (MPIAIJ) analytical Jacobian of
+\kw{PETScMatrixClass} (block size \kw{NCONS}), so that every PETSc preconditioner can be selected at run time:
+block-Jacobi or ASM with ILU($k$) per rank, point-block Jacobi, GAMG, hypre BoomerAMG.
+
+\paragraph{Comparison} (M1, IP with tensor + boundary penalty, $N=2$, 8 SER steps from the start-up,
+\kw{linsolver rel tol = 1e-4}, GMRES iterations per Newton step and total solve time):
+\begin{center}\small
+\begin{tabular}{llrlr}\toprule
+preconditioner & PETSc options & ranks & GMRES its per step & solve time\\\midrule
+ILU(0) & \kw{-pc\_type ilu} & 1 & 3--15 & 48\,s\\
+block-Jacobi + ILU(0) & \kw{-pc\_type bjacobi -sub\_pc\_type ilu} & 2 & 3--15 (identical) & 20\,s\\
+ASM(1) + ILU(0) & \kw{-pc\_type asm -pc\_asm\_overlap 1 -sub\_pc\_type ilu} & 2 & 3--15 (identical) & 32\,s\\
+point-block Jacobi & \kw{-pc\_type pbjacobi} & 2 & 150--300 & 127\,s\\
+GAMG, unsmoothed aggregation, pbjacobi smoothers & see text & 2 & 29--300 & slow\\
+hypre BoomerAMG (nodal / AIR) & see text & 2 & \multicolumn{2}{l}{running}\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+\item On 2 ranks the partition does not change the iterations of block-Jacobi/ILU(0) for this case.
+\item With default settings both AMG packages fail on this nonsymmetric $6\times6$-block system (GAMG: residual grows,
+$\Delta t\to10^{-5}$; BoomerAMG: GMRES hits 300 iterations). Unsmoothed aggregation with point-block-Jacobi smoothers
+(\kw{-pc\_type gamg -pc\_gamg\_agg\_nsmooths 0 -pc\_gamg\_sym\_graph true -mg\_levels\_ksp\_type gmres -mg\_levels\_pc\_type pbjacobi})
+still needs 29--300 iterations. AMG variants for convection (hypre AIR restriction, nodal coarsening) are being tested.
+\item Option strings longer than the control-file line limit (132 characters) are silently dropped; long PETSc option
+lists must be passed through the \kw{PETSC\_OPTIONS} environment variable (or a PETSc options file).
+\end{itemize}
 
 %==================================================================================================
 \section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}

@@ -114,9 +114,11 @@ figure('r1_plateau.png', 'R1 (wall-resolved) from the plateau state (x-mom ≈ 3
 # 5. Split form vs standard form, whole runs from the N = 1 start-up (same protocol)
 figure('split_startup.png', 'Standard vs split form (Pirozzoli, split-form Jacobian), whole runs from the N = 1 start-up', [
     ('M1, standard form (P)', ['P_M1_n2'], C[0], '-'),
-    ('M1, split form', ['SPf_M1', 'SPf_M1c'], C[1], '-'),
+    ('M1, split form', ['SPf_M1', 'SPf_M1c', 'SPf_M1c2', 'SPf_M1c3', 'SPf_M1c4', 'SPf_M1c5', 'SPf_M1c6'], C[1], '-'),
     ('R1, standard form (P)', ['P_R1_n2'], C[0], '--'),
-    ('R1, split form', ['SPf_R1'], C[1], '--'),
+    ('R1, standard form, N = 1 -> 4 (H, 4 restarts)', ['H_R1_bj', 'Hc_R1_bj.2', 'Hc2_R1_bj', 'Hc3_R1_bj'], GREY, ':'),
+    ('M1, standard form, N = 1 -> 4 (F1)', ['F1_M1_bj', 'F1c_M1_bj'], GREY, '-'),
+    ('R1, split form', ['SPf_R1', 'SPf_R1c2', 'SPf_R1c3', 'SPf_R1c4', 'SPf_R1c5', 'SPf_R1c6'], C[1], '--'),
 ])
 # 6. IP on R1, with and without the boundary penalty, vs BR1
 figure('ip_r1.png', 'Interior penalty (SIPG) vs BR1 on R1, from the N = 1 start-up (40 steps at N = 2, then N = 4)', [
