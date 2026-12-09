@@ -608,8 +608,10 @@ ILU(0) & \kw{-pc\_type ilu} & 1 & 3--15 & 48\,s\\
 block-Jacobi + ILU(0) & \kw{-pc\_type bjacobi -sub\_pc\_type ilu} & 2 & 3--15 (identical) & 20\,s\\
 ASM(1) + ILU(0) & \kw{-pc\_type asm -pc\_asm\_overlap 1 -sub\_pc\_type ilu} & 2 & 3--15 (identical) & 32\,s\\
 point-block Jacobi & \kw{-pc\_type pbjacobi} & 2 & 150--300 & 127\,s\\
-GAMG, unsmoothed aggregation, pbjacobi smoothers & see text & 2 & 29--300 & slow\\
-hypre BoomerAMG (nodal / AIR) & see text & 2 & \multicolumn{2}{l}{running}\\\bottomrule
+GAMG, default & \kw{-pc\_type gamg} & 2 & mostly 300 (not converged) & 692\,s\\
+GAMG, unsmoothed aggregation, pbjacobi smoothers & see text & 2 & 29--300 & 794\,s\\
+BoomerAMG, nodal coarsening, l1-Jacobi & see text & 2 & 107--300 & 661\,s\\
+BoomerAMG, AIR restriction & see text & 2 & 300, then crash & --\\\bottomrule
 \end{tabular}
 \end{center}
 \begin{itemize}
@@ -617,7 +619,10 @@ hypre BoomerAMG (nodal / AIR) & see text & 2 & \multicolumn{2}{l}{running}\\\bot
 \item With default settings both AMG packages fail on this nonsymmetric $6\times6$-block system (GAMG: residual grows,
 $\Delta t\to10^{-5}$; BoomerAMG: GMRES hits 300 iterations). Unsmoothed aggregation with point-block-Jacobi smoothers
 (\kw{-pc\_type gamg -pc\_gamg\_agg\_nsmooths 0 -pc\_gamg\_sym\_graph true -mg\_levels\_ksp\_type gmres -mg\_levels\_pc\_type pbjacobi})
-still needs 29--300 iterations. AMG variants for convection (hypre AIR restriction, nodal coarsening) are being tested.
+still needs 29--300 iterations; BoomerAMG with nodal coarsening 107--300; BoomerAMG with AIR restriction (designed for
+advection) did not converge and crashed. Off-the-shelf AMG is 15--40 times slower than ILU(0) here: a parallel coarse
+solver needs either a better-suited AMG set-up (e.g.\ AMG on a $p=0$/$p=1$ scalar-like subproblem, or block smoothers)
+or a further $p$-coarsening (down to $p=0$) where the system resembles a finite-volume one.
 \item Option strings longer than the control-file line limit (132 characters) are silently dropped; long PETSc option
 lists must be passed through the \kw{PETSC\_OPTIONS} environment variable (or a PETSc options file).
 \end{itemize}
