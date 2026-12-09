@@ -52,9 +52,10 @@ python3 run.py NS --P 3 4 --meshes 4 8              # a short run
 python3 plot.py NS                                  # NS/convergence.png
 ```
 
-Where pip refuses to install packages for the system Python (e.g. Ubuntu 24.04), use a
-virtual environment: `python3 -m venv ~/mms && . ~/mms/bin/activate`. The README lists the
-system libraries that gmsh needs.
+Where pip refuses to install packages for the system Python (e.g. Ubuntu 24.04), install
+venv with `sudo apt install python3-venv`, create a virtual environment with
+`python3 -m venv ~/mms && . ~/mms/bin/activate`, and run the `pip` command again. The
+README lists the system libraries that gmsh needs.
 
 `run.py` generates and builds the problem file of the case, makes the meshes with Gmsh,
 runs the solver for every mesh and order with the control file of the case and prints

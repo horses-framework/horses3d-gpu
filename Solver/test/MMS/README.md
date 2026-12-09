@@ -41,9 +41,10 @@ pip install sympy==1.14.0 gmsh==4.15.2 matplotlib   # the versions that the MMS 
 If pip isn't installed, or refuses to install packages for the system Python, as on
 Ubuntu 24.04, do one of the following:
 
-* On Ubuntu, install the system packages with
+* On Ubuntu 24.04 or later, install the system packages with
   `sudo apt install python3-sympy python3-gmsh python3-matplotlib`. These versions are
-  older, but they work.
+  older, but they work. The mesh generator needs gmsh 4.10 or later, so on Ubuntu 22.04
+  (gmsh 4.8) use a virtual environment instead.
 * Install venv with `sudo apt install python3-venv`, create a virtual environment with
   `python3 -m venv ~/mms && . ~/mms/bin/activate`, and then run the `pip` command above.
 
@@ -57,8 +58,9 @@ The guide uses three scripts in `Solver/test/MMS`:
 * `run.py` runs a case. It generates and compiles the problem file, makes the meshes,
   runs the solver for each polynomial order P and each mesh, and prints the errors and the
   orders of convergence.
-* `plot.py` draws the errors of the last runs of a case, or with `--history` their errors
-  against time.
+* `plot.py` draws the errors of the last runs of a case. With `--history`, it draws instead
+  the errors against time of every `<case>/CONTROL/N<N>_P<P>.history.csv`, including those
+  left by earlier `--history` runs of other meshes or orders.
 * `generate.py` writes the problem file of a case without running it (step 4).
 
 You call `run.py` with the name of a case, `NS` or `MU`, and these options:
@@ -73,7 +75,7 @@ You call `run.py` with the name of a case, `NS` or `MU`, and these options:
 | `--keep` | Keeps the solution files of the runs that it makes, in `<case>/RESULTS`. |
 | `--history K` | Also writes the L2 error every K time steps, and at the final time, to `<case>/CONTROL/N<N>_P<P>.history.csv`, to check that the runs reach the asymptotic regime (see step 7). Runs again the runs already in `<case>/errors.csv`. |
 | `--write-reference` | Writes `<case>/reference.csv` from the errors of the default sweep. Don't use it in this repository (see step 8). |
-| `--merge FILE ...` | Doesn't run the solver: replaces `<case>/errors.csv` with the rows of these files, such as the `errors.csv` of a GitHub run, and reports them. Give it the `--P`, `--meshes` and `--set` of those runs. |
+| `--merge FILE ...` | Doesn't run the solver: replaces `<case>/errors.csv` with the rows of these files, such as the `errors.csv` of a GitHub run, and reports them. Of each file it takes the rows of its last build, and of a mesh and order in several files, the row of the last file. Give it the `--P`, `--meshes` and `--set` of those runs. |
 | `--home DIR` | Uses the HORSES3D `Solver` directory DIR instead of the one in this checkout. |
 | `-h`, `--help` | Lists the options and exits. |
 
@@ -95,8 +97,8 @@ in `python3 plot.py NS`, and `plot.py` also takes `--history`.
 
 `run.py` runs the solver executable from `Solver/bin`, so you need to build the solver for
 your case first: `ns` for NS, or `mu` for MU. Build it with gfortran and single-threaded,
-as the MMS workflows do: only builds without OpenACC call the user source term, and the
-tests use one thread. Don't use nvfortran: with it, the solver is always compiled with
+as the MMS workflows do: only builds without OpenACC call the user source term in the NS
+and MU time derivatives that the tests use, and the tests use one thread. Don't use nvfortran: with it, the solver is always compiled with
 OpenACC (`-acc`).
 
 ```bash
@@ -313,9 +315,10 @@ the physical parameters, the scheme, `dt` and the number of time steps. `run.py`
 the mesh, the solution file and the polynomial order, which appear in the file as
 `{MESH_FILE}`, `{SOLUTION_FILE}` and `{P}`.
 
-Use a fixed time step. With `cfl` instead, the runs fail: NS stops at start-up unless
-`dcfl` is also set, and with both the runs stop at another time, which `run.py` reports
-as a failure.
+Use a fixed time step: `run.py` stops at once if the control file has no `dt`. If you add
+`cfl`, for example with `--set`, HORSES3D uses it instead of `dt` and the runs fail: NS
+stops at start-up unless `dcfl` is also set, and with both the runs stop at another time,
+which `run.py` reports as a failure.
 
 To change a case permanently, edit its control file, and then update its reference (see
 step 8). For example, `NS/control_template.control` contains these lines:
@@ -505,9 +508,9 @@ Each run, one order on one mesh, has its own job, so every run has the 6-hour li
 GitHub job to itself. The jobs run in parallel, as many at a time as GitHub allows the
 repository, the longest first. The longest is NS on mesh 16 at P = 5, about RUNTIME_NS16P5
 on one thread. A final Report job merges the runs, writes the table of errors and orders
-and the result of the comparison to the job summary, fails if a run has no result, and
-uploads `errors.csv`, `convergence.png` and the control files, logs and problem files of
-the runs. Before you add a run that is longer than the longest default run, for instance
+and the result of the comparison to the job summary, fails if a run has no result or,
+with `check`, if the comparison fails, and uploads `errors.csv`, `convergence.png` and the
+control files, logs and problem files of the runs. Before you add a run that is longer than the longest default run, for instance
 on a finer mesh, check that it fits in a job (see Assumptions).
 
 GitHub shows the Run workflow button only for workflows on the default branch. On
@@ -547,7 +550,8 @@ the meshes. No mesh files are kept in this repository.
   that is neither divergence-free nor irrotational, so that the terms of the equations
   are active from the first step. The source term is the residual of the solution,
   emitted without symbolic simplification. The physical parameters are read from the
-  solver at run time.
+  solver at run time, except the Sutherland constants of NS, which must keep their
+  defaults (see Assumptions).
 * `ProblemFile.f90.in`: problem file template. It sets the initial condition, adds the
   source term and writes `mms_l2_error.dat` with the total and per-variable L2 errors,
   normalised by the mesh volume (integral of 1), and with `run.py --history K` the same
@@ -638,7 +642,7 @@ one such workflow for each of its cases.
 GitHub runs a workflow by hand only if its file is on the default branch, or if the
 workflow has already run in the repository. A new workflow file, such as the one of a new
 case, has neither until it reaches the default branch. To make it run once without running
-its jobs, push a commit that adds `push: branches: [<your-branch>]` to its `on:` and
+its jobs, push a commit that adds `push: {branches: [<your-branch>]}` to its `on:` and
 `if: github.event_name == 'workflow_dispatch'` to its `setup` job, wait until the run
 appears in the Actions tab, and then push a commit that removes both. Push the two
 commits separately: a push starts only the workflows of its last commit.
