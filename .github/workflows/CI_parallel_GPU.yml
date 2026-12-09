@@ -201,6 +201,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: GMM FIT OF THE GMM SHOCK SENSOR (cluster sort and overlap test)
+# --------------------------------------------------------------------------
+
+      - name: Build unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestGMMClustering_Parallel mpirun -np 1 --bind-to none ./bin/TestGMMClustering
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check
@@ -1000,7 +1016,68 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSLimiterTest mpirun -np 2 --bind-to none ./horses3d.ns LimiterTest.control
         if: '!cancelled()'
 #
-# 51) Single rotating reference frame blade
+# 51) Forward facing step with SVV
+# --------------------------------
+      - name: Build NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+      - name: Run NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSForwardFacingStepSVV mpirun -np 2 --bind-to none ./horses3d.ns FFS_SVV.control
+        if: '!cancelled()'
+#
+# 52) Taylor-Green vortex with SVV-LES
+# ------------------------------------
+      - name: Build NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+      - name: Run NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSTaylorGreenSVVLES mpirun -np 2 --bind-to none ./horses3d.ns TaylorGreenSVVLES.control
+        if: '!cancelled()'
+#
+# 53) Mach 2 cylinder with GMM shock capturing
+# --------------------------------------------
+      - name: Build NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+      - name: Run NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMM mpirun -np 2 --bind-to none ./horses3d.ns CylinderGMM.control
+        if: '!cancelled()'
+#
+# 54) Cylinder with shock-capturing AV on wall boundaries (standard DG)
+# ---------------------------------------------------------------------
+      - name: Build NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWall mpirun -np 2 --bind-to none ./horses3d.ns CylinderSCWall.control
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWallFunction
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWallFunction mpirun -np 2 --bind-to none ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
+
+#
+# 55) Single rotating reference frame blade
 # -----------------------------------------
       - name: Generate SRFBlade mesh
         working-directory: ./Solver/test/NavierStokes/SRFBlade
@@ -1024,7 +1101,7 @@ jobs:
         if: '!cancelled()'
 
 #
-# 52) Single rotating reference frame with periodic revolution boundaries
+# 56) Single rotating reference frame with periodic revolution boundaries
 # -----------------------------------------------------------------------
       - name: Generate SRFPeriodic mesh
         working-directory: ./Solver/test/NavierStokes/SRFPeriodic
@@ -1048,7 +1125,7 @@ jobs:
         if: '!cancelled()'
 
 #
-# 53) Periodic revolution boundaries
+# 57) Periodic revolution boundaries
 # ----------------------------------
       - name: Generate RotaryPeriodic mesh
         working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
@@ -1072,7 +1149,7 @@ jobs:
         if: '!cancelled()'
 
 #
-# 54) Isentropic vortex in a single rotating reference frame
+# 58) Isentropic vortex in a single rotating reference frame
 # ----------------------------------------------------------
       - name: Generate IsentropicVortexSRF mesh
         working-directory: ./Solver/test/Euler/IsentropicVortexSRF

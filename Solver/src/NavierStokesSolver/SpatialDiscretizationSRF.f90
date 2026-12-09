@@ -12,6 +12,7 @@ module SpatialDiscretizationSRF
       use Physics
       use FluidData
       use DGIntegrals
+      use ShockCapturing, only: SCdev_isActive
       implicit none
 
       private
@@ -86,6 +87,24 @@ module SpatialDiscretizationSRF
                end do
             end do               ; end do                ; end do
 
+!
+!           Artificial viscosity, with the sign of the viscous flux
+!           -------------------------------------------------------
+            if (SCdev_isActive) then
+               !$acc loop vector collapse(3)
+               do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IX)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IY)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IZ)
+                  end do
+               end do               ; end do                ; end do
+            end if
+
             call ScalarWeakIntegrals_StdVolumeGreen( mesh % elements(eID) % Nxyz, NCONS, mesh % elements(eID) % storage % contravariantFlux, &
                                                      mesh % elements(eID) % storage % QDot)
    
@@ -146,6 +165,24 @@ module SpatialDiscretizationSRF
                      mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                   end do
             end do               ; end do                ; end do
+
+!
+!           Artificial viscosity, with the sign of the viscous flux
+!           -------------------------------------------------------
+            if (SCdev_isActive) then
+               !$acc loop vector collapse(3)
+               do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IX)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IY)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IZ)
+                  end do
+               end do               ; end do                ; end do
+            end if
 
          call ScalarWeakIntegrals_StdVolumeGreen( mesh % elements(eID) % Nxyz, NCONS, mesh % elements(eID) % storage % contravariantFlux, &
                                                   mesh % elements(eID) % storage % QDot)

@@ -95,6 +95,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/FlatPlateSA \
             ./NavierStokes/BIRK5NumJac \
             ./NavierStokes/CylinderGMM \
+            ./NavierStokes/CylinderSCWall \
             ./NavierStokes/Cylinder_pAdaptationRL \
             ./NavierStokes/IBM_Cylinder_pAdaptationRL \
             ./NavierStokes/Cylinder_Overenriching_pAdaptationRL \
