@@ -59,8 +59,10 @@ module MultigridTypes
 !  ----------
 
    ! Node type
-   integer, parameter :: NMIN_GAUSS        = 1 ! Minimum polynomial order when using Gauss nodes .... The threshold should actually be zero... Using 1 because code doesn't support 0
-   integer, parameter :: NMIN_GAUSSLOBATTO = 1 ! Minimum polynomial order when using Gauss-Lobatto nodes
+   ! Minimum polynomial order of the multigrid levels. Default 1; "mg minimum order = 0" allows a p=0 coarsest level
+   ! (the element/face geometry of order-0 elements is constructed with order 1 and projected, see MappedGeometry)
+   integer            :: NMIN_GAUSS        = 1 ! Minimum polynomial order when using Gauss nodes
+   integer            :: NMIN_GAUSSLOBATTO = 1 ! Minimum polynomial order when using Gauss-Lobatto nodes
 
    ! smoothers
    integer, parameter :: Euler_SMOOTHER   = 0 !

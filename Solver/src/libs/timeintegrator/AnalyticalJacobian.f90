@@ -2774,7 +2774,7 @@ contains
       !-local-variables-----------------------------------------------
       integer       :: Nmax, ef, fID, side, oside, fi, fj, ii, jj, nii, njj, i, j, k, b, m
       integer       :: eq1, eq2, baseRow, EtaSpa, ZetaSpa
-      integer       :: efList(3), nFaces, iList
+      integer       :: efList(6), nFaces, iList     ! up to 6 faces per node (order 0)
       real(kind=RP) :: Jf, nHat(NDIM), nbFactor
       real(kind=RP) :: df(NCONS,NCONS,NDIM,NDIM), dfq(NCONS,NCONS,NDIM), Cb(NCONS,NCONS,NDIM)
       real(kind=RP) :: bEnd(6), dG(NCONS,NCONS,NDIM), MatEntries(NCONS,NCONS)

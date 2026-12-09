@@ -493,6 +493,11 @@ module FASMultigridClass
 !     ------------------------------------------
 !
       NMIN = 1
+      if ( controlVariables % containsKey("mg minimum order") ) then
+         NMIN = max(0, controlVariables % integerValueForKey("mg minimum order"))
+      end if
+      NMIN_GAUSS        = NMIN
+      NMIN_GAUSSLOBATTO = NMIN
 !
 !     -----------------------
 !     Update module variables

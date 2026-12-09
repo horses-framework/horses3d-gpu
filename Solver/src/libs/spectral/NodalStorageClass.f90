@@ -85,14 +85,14 @@ MODULE NodalStorageClass
       select case ( trim(controlVariables % stringValueForKey(trim(discretizationNodesKey), requestedLength = LINE_LENGTH)) )
          case("Gauss")
             safedeallocate(NodalStorage_Gauss)
-            allocate ( NodalStorage_Gauss (0:Nmax) )
+            allocate ( NodalStorage_Gauss (0:max(Nmax,1)) )   ! order 1 is always constructed (also used for the geometry of order-0 elements)
 
             NodalStorage => NodalStorage_Gauss
             CurrentNodes = GAUSS
 
          case("Gauss-Lobatto")
             safedeallocate(NodalStorage_GaussLobatto)
-            allocate ( NodalStorage_GaussLobatto (0:Nmax) )
+            allocate ( NodalStorage_GaussLobatto (0:max(Nmax,1)) )
 
             NodalStorage => NodalStorage_GaussLobatto
             CurrentNodes = GAUSSLOBATTO
@@ -119,14 +119,14 @@ MODULE NodalStorageClass
       select case ( nodeType )
          case(GAUSS)
             safedeallocate(NodalStorage_Gauss)
-            allocate ( NodalStorage_Gauss (0:Nmax) )
+            allocate ( NodalStorage_Gauss (0:max(Nmax,1)) )   ! order 1 is always constructed (also used for the geometry of order-0 elements)
 
             NodalStorage => NodalStorage_Gauss
 
 
          case(GAUSSLOBATTO)
             safedeallocate(NodalStorage_GaussLobatto)
-            allocate ( NodalStorage_GaussLobatto (0:Nmax) )
+            allocate ( NodalStorage_GaussLobatto (0:max(Nmax,1)) )
 
             NodalStorage => NodalStorage_GaussLobatto
          case default
