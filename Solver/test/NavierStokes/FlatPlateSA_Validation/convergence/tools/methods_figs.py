@@ -15,7 +15,7 @@ import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 
 D = sys.argv[1].rstrip('/') + '/'
 OUT = sys.argv[2].rstrip('/') + '/'
-C = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17']
+C = ['#1f5fbf', '#d62728', '#2a9d3a', '#7b3fbf', '#8c564b', '#e69f00']   # blue, red, green, purple, brown, amber
 GREY = '#8a8a8a'
 plt.rcParams.update({'font.size': 9.5, 'axes.edgecolor': '#999', 'xtick.color': '#555', 'ytick.color': '#555'})
 
@@ -110,4 +110,17 @@ figure('r1_plateau.png', 'R1 (wall-resolved) from the plateau state (x-mom ≈ 3
     ('local time stepping, advective CFL (shared core)', ['T_R1_ltsc'], C[1], '-'),
     ('local time stepping, adv.+visc. CFL (shared core)', ['T_R1_lts1'], C[2], '-'),
     ('Jacobian every 3 steps', ['G_R1_jac3'], C[3], '-'),
+])
+# 5. Split form vs standard form, whole runs from the N = 1 start-up (same protocol)
+figure('split_startup.png', 'Standard vs split form (Pirozzoli, split-form Jacobian), whole runs from the N = 1 start-up', [
+    ('M1, standard form (P)', ['P_M1_n2'], C[0], '-'),
+    ('M1, split form', ['SPf_M1', 'SPf_M1c'], C[1], '-'),
+    ('R1, standard form (P)', ['P_R1_n2'], C[0], '--'),
+    ('R1, split form', ['SPf_R1', 'SPf_R1c'], C[1], '--'),
+])
+# 6. IP on R1, with and without the boundary penalty, vs BR1
+figure('ip_r1.png', 'Interior penalty (SIPG) vs BR1 on R1, from the N = 1 start-up (40 steps at N = 2, then N = 4)', [
+    ('BR1 (P)', ['P_R1_n2'], GREY, '-'),
+    ('IP, no boundary penalty', ['IPb_R1_nopen'], C[0], '-'),
+    ('IP, boundary penalty', ['IPb_R1_pen'], C[1], '-'),
 ])
