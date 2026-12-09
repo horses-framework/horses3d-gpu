@@ -116,7 +116,7 @@ figure('split_startup.png', 'Standard vs split form (Pirozzoli, split-form Jacob
     ('M1, standard form (P)', ['P_M1_n2'], C[0], '-'),
     ('M1, split form', ['SPf_M1', 'SPf_M1c'], C[1], '-'),
     ('R1, standard form (P)', ['P_R1_n2'], C[0], '--'),
-    ('R1, split form', ['SPf_R1', 'SPf_R1c'], C[1], '--'),
+    ('R1, split form', ['SPf_R1'], C[1], '--'),
 ])
 # 6. IP on R1, with and without the boundary penalty, vs BR1
 figure('ip_r1.png', 'Interior penalty (SIPG) vs BR1 on R1, from the N = 1 start-up (40 steps at N = 2, then N = 4)', [
@@ -124,3 +124,10 @@ figure('ip_r1.png', 'Interior penalty (SIPG) vs BR1 on R1, from the N = 1 start-
     ('IP, no boundary penalty', ['IPb_R1_nopen'], C[0], '-'),
     ('IP, boundary penalty', ['IPb_R1_pen'], C[1], '-'),
 ])
+# 7. SIPG with Gauss nodes on M1: penalty parameter and exact-neighbour ILU(0)
+figure('ip_m1.png', 'SIPG (Gauss nodes) vs BR1 (Gauss-Lobatto) on M1, from the N = 1 start-up (40 steps at N = 2, then N = 4)', [
+    ('BR1, Block-Jacobi (P)', ['P_M1_n2'], GREY, '-'),
+    ('SIPG, sigma = 1, Block-Jacobi', ['IPc_s1_bj'], C[0], '-'),
+    ('SIPG, sigma = 10, Block-Jacobi', ['IPc_s10_bj'], C[1], '-'),
+    ('SIPG, sigma = 10, PETSc block-ILU(0) (exact neighbour blocks)', ['IPc_s10_ilu'], C[2], '-'),
+], xmax=1.0)

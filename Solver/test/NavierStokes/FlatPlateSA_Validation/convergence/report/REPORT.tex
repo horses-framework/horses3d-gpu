@@ -524,6 +524,40 @@ case & form & DOFs ($N=4$) & x-mom.\ $<10^{-2}$ & x-mom.\ $<10^{-3}$ & notes\\\m
 \end{table}
 
 %==================================================================================================
+\section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}
+%==================================================================================================
+Implicit finite-volume RANS codes (e.g.\ OpenFOAM, Fluent) typically converge a 2D flat plate in minutes on
+one core; the present set-up needs about 1.4\,h of $N\ge2$ CPU time for M1 (x-momentum residual $10^{-2}$).
+This comparison is indicative only: those codes were not run here, and the accuracy per degree of freedom
+was not matched. The measurements point to three causes:
+\begin{enumerate}
+\item \textbf{Element-local preconditioner.} Block-Jacobi needs 40--300 GMRES iterations per pseudo time step
+(0.26\,s each on M1). Finite-volume codes use multigrid or ILU that couple the whole mesh.
+\item \textbf{Small pseudo time step, hence many steps.} 300--500 SER steps with $\Delta t=0.02$--0.1 (wall
+model) or $\approx10^{-2}$ (wall-resolved, standard form), where coupled commercial solvers run at local CFL numbers
+of $10^2$--$10^3$ and converge in $\sim100$ iterations. Implicit LTS and long Jacobian reuse did not help because
+Block-Jacobi cannot solve the large-$\Delta t$ systems.
+\item \textbf{Expensive steps.} The analytical Jacobian costs about 25\,s of a 30--50\,s step: it is assembled entry
+by entry, and it is inexact for BR1 (approximate neighbour blocks).
+\end{enumerate}
+In addition, $2\times10^5$ degrees of freedom at $N=4$ may be more than this case needs, and all timings are serial.
+
+Improvements, by expected pay-off:
+\begin{enumerate}
+\item A preconditioner that couples elements, at least on the coarsest level of a $p$-multigrid: exact
+neighbour Jacobian blocks with block-ILU(0) and a good ordering, or AMG (the standard in the DG-RANS literature:
+Persson \& Peraire; Diosady \& Darmofal; Bassi \emph{et al.}). Routes: SIPG with a correct penalty (Sec.~\ref{sec:ip}),
+BR2 (compact stencil, used by Bassi and the MIT group for RANS; not yet in the analytical Jacobian) or exact BR1
+neighbour blocks. The PETSc interface (block-ILU, ASM, GAMG/hypre) is in place.
+\item With it, large CFL numbers (the implicit LTS option) and near-Newton convergence: the literature reports
+DG-RANS flat plates in $\sim50$--100 Newton steps.
+\item A cheaper Jacobian: dense block-wise assembly and reuse across steps.
+\item A better start-up: converge each order ($N=1\to2\to3\to4$) cheaply with a coupled preconditioner (ILU(1)
+already removes the $N=1$ stall).
+\item Accuracy-matched comparisons (coarsest mesh and $N$ for a given $c_f$ error) and parallel/GPU runs.
+\end{enumerate}
+
+%==================================================================================================
 \section{Open items}
 %==================================================================================================
 \begin{itemize}
