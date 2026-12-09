@@ -167,6 +167,7 @@ module FASMultigridClass
    real(kind=RP) :: jf_dt = -1.0_RP, jf_res = -1.0_RP
    real(kind=RP) :: jf_dtMin, jf_dtMax, jf_exponent, jf_maxGrowth, jf_minGrowth, jf_rejectFactor
    real(kind=RP) :: jf_coarseFactor = 1.0_RP, jf_relTol = 1.0e-2_RP
+   logical       :: jf_dtScaling = .false.   ! "mg jfnk dt scaling": dt of a level times (N_fine+1)/(N_level+1)
    integer       :: jf_maxIter = 300, jf_maxRejections = 5, jf_jacEvery = 1, jf_cycle = 0
    real(kind=RP), allocatable :: jf_resRef(:)
 !========
@@ -414,6 +415,7 @@ module FASMultigridClass
             jf_relTol        = controlVariables % getValueOrDefault("linsolver rel tol", 1.0e-2_RP)
             jf_jacEvery      = controlVariables % getValueOrDefault("mg jfnk jacobian every", 1)
             jf_coarseFactor  = controlVariables % getValueOrDefault("mg jfnk coarse dt factor", 1.0_RP)
+            if (controlVariables % containsKey("mg jfnk dt scaling")) jf_dtScaling = controlVariables % logicalValueForKey("mg jfnk dt scaling")
          case default
             if (MPI_Process % isRoot) write(STD_OUT,*) '"mg smoother" not recognized. Defaulting to RK3.'
             Smoother = RK3_SMOOTHER
@@ -1043,6 +1045,7 @@ module FASMultigridClass
       real(kind=RP)                 :: invdt
       integer                       :: k, stat
       real(kind=RP), pointer :: fasvcycle_dt, fasvcycle_cfl, fasvcycle_dcfl
+      real(kind=RP)          :: jfPreRes
       !----------------------------------------------------------------------------
 #if defined(NAVIERSTOKES)
 !
@@ -1104,6 +1107,7 @@ module FASMultigridClass
       end do
 
       PrevRes = MAXVAL(ComputeMaxResiduals(this % p_sem % mesh))
+      if (Smoother == JFNK_SMOOTHER) jfPreRes = JFNK_LevelNorm(this)
 
 
       if (lvl > 1) then
@@ -1142,6 +1146,7 @@ module FASMultigridClass
          end DO
 !$omp end do
 !$omp end parallel
+         if (Smoother == JFNK_SMOOTHER) call JFNK_SafeguardCorrection(this, t, jfPreRes, ComputeTimeDerivative)
 
       end if
 
@@ -1937,7 +1942,8 @@ module FASMultigridClass
       !-------------------------------------------------------------
 
       dtl = jf_dt
-      if (this % MGlevel == 1) dtl = jf_dt * jf_coarseFactor
+      if (jf_dtScaling) dtl = jf_dt * real(MaxN + 1, RP) / real(maxval(this % p_sem % mesh % elements(1) % Nxyz(1:2)) + 1, RP)
+      if (this % MGlevel == 1) dtl = dtl * jf_coarseFactor
 
       computeA = (this % jfJacCycle < 0) .or. (jf_cycle - this % jfJacCycle >= jf_jacEvery)
       if (computeA) then
@@ -1964,6 +1970,8 @@ module FASMultigridClass
          write(STD_OUT,'(A,I0)') ' FAS-JFNK WARNING: non-finite update not applied on level ', this % MGlevel
       end if
       call sem % mesh % storage % global2LocalQ
+!     Residual at the updated solution: the restriction to the coarser level uses Qdot
+      call ComputeTimeDerivative(sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
       if (MPI_Process % isRoot) write(STD_OUT,'(A,I0,A,I5,A,ES10.3)') ' FAS-JFNK:   level ', this % MGlevel, ' its ', &
                                                                      this % linsolver % niter, ' |dQ| ', xnorm
       end associate
@@ -2001,6 +2009,68 @@ module FASMultigridClass
       end if
       res = sqrt( sum( (globSq / jf_resRef) ** 2 ) / NCONS )
    end function JFNK_ResidualNorm
+!
+!  Scaled L2 norm of the current Qdot (R + S) of a level
+!
+   function JFNK_LevelNorm(this) result(res)
+#ifdef _HAS_MPI_
+      use mpi
+#endif
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)                        :: res
+      integer       :: i, ierr
+      real(kind=RP) :: locSq(NCONS), globSq(NCONS), ref(NCONS)
+      call this % p_sem % mesh % storage % local2GlobalQdot(this % p_sem % NDOF)
+      locSq = 0.0_RP
+      do i = 1, NCONS * this % p_sem % NDOF
+         locSq(mod(i-1, NCONS) + 1) = locSq(mod(i-1, NCONS) + 1) + this % p_sem % mesh % storage % Qdot(i) ** 2
+      end do
+      globSq = locSq
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) call mpi_allreduce(locSq, globSq, NCONS, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+      ref = 1.0_RP
+      if (allocated(jf_resRef)) ref = jf_resRef
+      res = sqrt( sum( (sqrt(globSq) / ref) ** 2 ) / NCONS )
+   end function JFNK_LevelNorm
+!
+!  Coarse-grid correction safeguard: if Q + E raises the residual of the level, use Q + E/2, Q + E/4, or discard E
+!
+   subroutine JFNK_SafeguardCorrection(this, t, res0, ComputeTimeDerivative)
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)        , intent(in)    :: t, res0
+      procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+      integer       :: k, iEl
+      real(kind=RP) :: res, w
+      call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, t, CTD_IGNORE_MODE)
+      res = JFNK_LevelNorm(this)
+      w = 1.0_RP
+      do k = 1, 3
+         if ( (.not. ieee_is_nan(res)) .and. (res <= res0) ) exit
+         ! remove half of the remaining correction (k = 3: remove it all)
+         do iEl = 1, nelem
+            if (k < 3) then
+               this % p_sem % mesh % elements(iEl) % storage % Q = this % p_sem % mesh % elements(iEl) % storage % Q &
+                                                                - 0.5_RP * w * this % MGStorage(iEl) % E
+            else
+               this % p_sem % mesh % elements(iEl) % storage % Q = this % p_sem % mesh % elements(iEl) % storage % Q &
+                                                                - w * this % MGStorage(iEl) % E
+            end if
+         end do
+         if (k < 3) then
+            w = 0.5_RP * w
+         else
+            w = 0.0_RP
+         end if
+         call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, t, CTD_IGNORE_MODE)
+         res = JFNK_LevelNorm(this)
+      end do
+      if ( (w < 1.0_RP) .and. MPI_Process % isRoot ) write(STD_OUT,'(A,I0,A,F5.2,A,ES10.3,A,ES10.3)') &
+         ' FAS-JFNK:   level ', this % MGlevel, ' coarse correction weight ', w, ', residual ', res0, ' -> ', res
+   end subroutine JFNK_SafeguardCorrection
 !
 !  One V-cycle with JFNK smoothing, accepted or rejected (halved dt) as an SER step
 !
