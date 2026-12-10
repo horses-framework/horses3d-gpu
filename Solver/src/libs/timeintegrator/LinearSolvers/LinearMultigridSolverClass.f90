@@ -328,26 +328,31 @@ contains
         nEqnMG = nEqn
 !       ------------------------------------------------------------------
 
-        ! Read user-specified polynomial order on each level
+        ! Polynomial order on each level (coarsest first): "define levels x/y/z" (one digit per level),
+        ! or, by default, the fine order lowered by one per level (not below 0)
 !       ------------------------------------------------------------------
-        if ( controlVariables % containsKey("multigrid levels") ) then
-            ! Levels in X
+        do i = 1, no_levels
+           MG_levels_x(i) = max(sem % mesh % elements(1) % Nxyz(1) - (no_levels - i), 0)
+           MG_levels_y(i) = max(sem % mesh % elements(1) % Nxyz(2) - (no_levels - i), 0)
+           MG_levels_z(i) = max(sem % mesh % elements(1) % Nxyz(3) - (no_levels - i), 0)
+        end do
+        if ( controlVariables % containsKey("define levels x") ) then
             pc = controlVariables % StringValueForKey("define levels x",LINE_LENGTH)
-            do i = 1, len_trim(pc)
+            do i = 1, min(len_trim(pc), no_levels)
               read(pc(i:i),'(i1)') MG_levels_x(i)
             end do
-            ! Levels in Y
+        end if
+        if ( controlVariables % containsKey("define levels y") ) then
             pc = controlVariables % StringValueForKey("define levels y",LINE_LENGTH)
-            do i = 1, len_trim(pc)
+            do i = 1, min(len_trim(pc), no_levels)
               read(pc(i:i),'(i1)') MG_levels_y(i)
             end do
-            ! Levels in Z
+        end if
+        if ( controlVariables % containsKey("define levels z") ) then
             pc = controlVariables % StringValueForKey("define levels z",LINE_LENGTH)
-            do i = 1, len_trim(pc)
+            do i = 1, min(len_trim(pc), no_levels)
               read(pc(i:i),'(i1)') MG_levels_z(i)
             end do
-        else
-            error stop ':: FIXME: Default multigrid levels NOT defined.' ! TODO
         end if
 !       ------------------------------------------------------------------
 
