@@ -181,7 +181,7 @@ MODULE convertVTK2Horses
 !        Each node of the horses mesh takes the data of the closest VTK point (max-norm distance).
 !        The tree is only read inside the parallel region; MAX_ERR and nOutTol are reductions.
 !$omp parallel default(private) shared(mesh, VTKresult, perm, counter, nPrint, nPts, OutofTol) reduction(max:MAX_ERR) reduction(+:nOutTol)
-!$omp do schedule(dynamic,256)
+!$omp do schedule(static)
 		 DO eID=1, mesh % no_of_elements
 !$omp atomic capture
 			counter = counter + 1
