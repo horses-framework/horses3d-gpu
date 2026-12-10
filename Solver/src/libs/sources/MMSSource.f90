@@ -21,7 +21,7 @@ module MMSSource
    implicit none
 
    private
-   public initializeMMSSource, mmsSource
+   public initializeMMSSource, mmsSourceTerm
 
    logical :: mmsIsActive = .false.
 
@@ -42,7 +42,7 @@ contains
       write(STD_OUT,'(30X,A,A28)') "->","MMS source term activated"
    end subroutine initializeMMSSource
 
-   subroutine mmsSource(mesh, t)
+   subroutine mmsSourceTerm(mesh, t)
 !
 !     Assigns S_NS instead of adding to it: S_NS is not reset in this path.
 !
@@ -62,7 +62,7 @@ contains
          end do ; end do ; end do
       end do
 !$acc end parallel loop
-   end subroutine mmsSource
+   end subroutine mmsSourceTerm
 
    subroutine MMS_SourcePoint(x, t, S)
       !$acc routine seq
