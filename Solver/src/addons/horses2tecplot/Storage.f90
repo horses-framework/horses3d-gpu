@@ -306,7 +306,8 @@ module Storage
 !        -------------------------------------------------------------------------------------
          if ( self % isStatistics .and. .not. isOldStats ) then
             call getNVARS(0, .true.)
-            self % hasGradients = getStatsFileHasGradients(solutionName, NSTAT, NVARS, NVARS)
+            call getStatsFileLayout(solutionName, 9, NVARS, NFAVRE_VARS, NVARS, &
+                                    statsHasReynolds, statsHasFavre, self % hasGradients)
             if ( hasExtraGradients .and. .not. self % hasGradients ) then
                write(STD_OUT,'(30X,A)') "-> WARNING: 'has gradients = .true.' ignored: the statistics file stores no gradients."
             end if
