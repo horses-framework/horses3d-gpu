@@ -2368,6 +2368,11 @@ contains
       real(kind=RP), pointer :: Gvec_tan1(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the first tangent direction to the face
       real(kind=RP), pointer :: Gvec_tan2(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the second tangent direction to the face
       real(kind=RP), allocatable :: nHat(:,:,:)
+#if defined(SPALARTALMARAS)
+      real(kind=RP), allocatable :: nPlus(:,:,:)                 ! Normal vectors of f in the indexing of e⁺ (outward of e⁺)
+      real(kind=RP) :: dSdQaux(NCONS,NCONS), dSdGradQ(NCONS,NCONS,NDIM), Grow(NCONS), coef
+      integer       :: fi, fj, rm, ip(3), im(3), faceInd_p2m(2)
+#endif
       !--------------------------------------------------------------------------------
 !
 !     ***********
@@ -2632,6 +2637,46 @@ contains
          nullify(df_dGradQ_f)
          nullify(df_dGradQ_e)
       end if
+#if defined(SPALARTALMARAS)
+!
+!     ******************************************************************************************
+!     Spalart-Allmaras source term: dS/d∇Q · d∇Q/dQ⁻. The (lifted) gradient at the nodes of e⁺ on
+!     the lines normal to f depends on Q⁻ through qHat (d qHat/dQ⁻ = a⁻ I), as in the viscous
+!     volume term above; the diagonal-block counterpart is in Local_SetDiagonalBlock:
+!        dS(p)/dQ⁻(m) = invJ(p) b(p,f) v(m,f) a⁻ Σ_d dS/d(∂Q/∂x_d)(p) n_d(f)
+!     with n the outward normal of e⁺ scaled with the surface Jacobian.
+!     ******************************************************************************************
+!
+      if ( flowIsNavierStokes .and. (SASourceJacMode == SA_SOURCE_JAC_FULL) ) then
+         allocate ( nPlus(3,0:NxyFace_plus(1),0:NxyFace_plus(2)) )
+         call AnJac_GetNormalVec(f, side, nPlus)
+         do fj = 0, NxyFace_plus(2) ; do fi = 0, NxyFace_plus(1)
+            call indexesOnOtherFace(fi, fj, NxyFace_plus(1), NxyFace_plus(2), f % rotation, side, faceInd_p2m(1), faceInd_p2m(2))
+            do r = 0, e_plus % Nxyz(normAx_plus)
+               ip(tanAx_plus(1)) = fi ; ip(tanAx_plus(2)) = fj ; ip(normAx_plus) = r
+               coef = a_minus * spAnorm_plus % b(r, normAxSide_plus) * e_plus % geom % invJacobian(ip(1),ip(2),ip(3))
+               if ( coef == 0.0_RP ) cycle
+               call SAmodel % ComputeSourceJacobian(e_plus % storage % Q  (:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_x(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_y(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_z(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % geom % dWall(ip(1),ip(2),ip(3)), SASourceJacMode, dSdQaux, dSdGradQ)
+               Grow = dSdGradQ(IRHOTHETA,:,1) * nPlus(1,fi,fj) + dSdGradQ(IRHOTHETA,:,2) * nPlus(2,fi,fj) &
+                    + dSdGradQ(IRHOTHETA,:,3) * nPlus(3,fi,fj)
+               baseRow = ip(1)*NCONS + ip(2)*EtaSpa1 + ip(3)*ZetaSpa1
+               do rm = 0, e_minus % Nxyz(normAx_minus)
+                  im(tanAx_minus(1)) = faceInd_p2m(1) ; im(tanAx_minus(2)) = faceInd_p2m(2) ; im(normAx_minus) = rm
+                  baseCol = im(1)*NCONS + im(2)*EtaSpa2 + im(3)*ZetaSpa2
+                  do eq2 = 1, NCONS
+                     if ( Grow(eq2) == 0.0_RP ) cycle
+                     call Matrix % AddToBlockEntry (e_plus % globID, e_minus % globID, IRHOTHETA + baseRow, eq2 + baseCol, &
+                                                    coef * spAnorm_minus % v(rm, normAxSide_minus) * Grow(eq2))
+                  end do
+               end do
+            end do
+         end do ; end do
+      end if
+#endif
 !
 !     *********
 !     Finish up

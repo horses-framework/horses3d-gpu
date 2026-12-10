@@ -44,11 +44,12 @@
 !
 !     Built with -DSPALARTALMARAS (make unittest-nssa), it tests the Spalart-Allmaras
 !     solver: the state also has a smooth, positive SA variable (chi = 1.5-4.5, where fv1
-!     varies strongly). The analytical Jacobian of the SA source term is computed at constant
-!     gradients: its dependence through the gradients (vorticity, |∇nuTilde|²), which the
-!     numerical Jacobian sees, is neglected. Therefore, in the SA case:
+!     varies strongly). In the SA case:
 !        - the NS equations (rows 1-5) are compared with the numerical Jacobian as above;
-!        - the SA equation (row 6) is only reported;
+!        - the SA equation (row 6) is compared separately, relative to its own largest entry
+!          (its entries can be much smaller than those of the NS equations, so a relative error
+!          against max|J| would hide errors in it). This includes the dependence of the source
+!          term on the gradients of the neighbouring elements (lifting), in the off-diagonal blocks;
 !        - the pointwise Jacobians used for the SA equation (source term at constant
 !          gradients, viscous flux and Lax-Friedrichs flux) are compared with central
 !          finite differences of the corresponding residual routines.
@@ -113,6 +114,7 @@ program TestAnalyticalJacobian
    integer, allocatable       :: elemOf(:)            ! Element (local eID) of each matrix row/column
    integer, allocatable       :: firstIdx(:)          ! First matrix index of each local element
    real(kind=RP)              :: scale, errDiag, errOff, maxOff
+   real(kind=RP)              :: scaleSA = 1.0_RP, errDiagSA = 0.0_RP, errOffSA = 0.0_RP   ! SA equation (row 6), own scale
    logical                    :: blockDiagonal        ! Only the diagonal blocks (BR1)
    character(len=LINE_LENGTH) :: viscousScheme
 
@@ -264,9 +266,10 @@ program TestAnalyticalJacobian
 
    if ( blockDiagonal ) then
       write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
-      success = ( errDiag / scale <= TOL )
+      success = ( errDiag / scale <= TOL ) .and. ( errDiagSA / scaleSA <= TOL )
    else
-      success = ( errDiag / scale <= TOL ) .and. ( errOff / scale <= TOL ) .and. ( maxOff > 0.0_RP )
+      success = ( errDiag / scale <= TOL ) .and. ( errOff / scale <= TOL ) .and. ( maxOff > 0.0_RP ) &
+          .and. ( errDiagSA / scaleSA <= TOL ) .and. ( errOffSA / scaleSA <= TOL )
    end if
 
    if ( .not. success ) then
@@ -501,9 +504,26 @@ contains
       scale   = maxval(abs(Jref))
       errDiag = 0.0_RP ; errOff = 0.0_RP ; maxDiag = 0.0_RP ; maxOff = 0.0_RP
       worstDiag = 1    ; worstOff = 1
+#if defined(SPALARTALMARAS)
+!     SA equation, relative to its own largest entry
+      scaleSA = 0.0_RP ; errDiagSA = 0.0_RP ; errOffSA = 0.0_RP
+      do col = 1, nDOF ; do row = 1, nDOF
+         if ( eqOf(row) /= IRHOTHETA ) cycle
+         scaleSA = max(scaleSA, abs(Jref(row,col)))
+         if ( elemOf(row) == elemOf(col) ) then
+            errDiagSA = max(errDiagSA, abs(Jdiff(row,col)))
+         else
+            errOffSA  = max(errOffSA , abs(Jdiff(row,col)))
+         end if
+      end do ; end do
+      scaleSA = max(scaleSA, tiny(1.0_RP))
+      write(STD_OUT,'(A,ES12.4)') "   SA equation: max|J| in its rows            : ", scaleSA
+      write(STD_OUT,'(A,ES12.4)') "   SA equation: max|Jan - Jnum|/max|J_SA|, diag: ", errDiagSA / scaleSA
+      write(STD_OUT,'(A,ES12.4)') "   SA equation: max|Jan - Jnum|/max|J_SA|, off : ", errOffSA  / scaleSA
+#endif
       do col = 1, nDOF ; do row = 1, nDOF
 #if defined(SPALARTALMARAS)
-         if ( eqOf(row) == IRHOTHETA ) cycle      ! SA equation: only reported (see the header)
+         if ( eqOf(row) == IRHOTHETA ) cycle      ! SA equation: checked above with its own scale
 #endif
          if ( elemOf(row) == elemOf(col) ) then
             maxDiag = max(maxDiag, abs(Jref(row,col)))
