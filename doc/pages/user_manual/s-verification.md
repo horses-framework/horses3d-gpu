@@ -44,13 +44,14 @@ fails, run the cases locally.
 
 ## Running locally
 
-Build the solver of the case, e.g. `./configure && make ns COMPILER=gfortran
-ENABLE_THREADS=NO` in `Solver`, and then, in `Solver/test/MMS`:
+Build the solver of each case with gfortran and without OpenMP, in `Solver`:
+`./configure && make ns COMPILER=gfortran ENABLE_THREADS=NO` for NS and
+`make mu COMPILER=gfortran ENABLE_THREADS=NO` for MU. Then, in `Solver/test/MMS`:
 
 ```bash
 pip install sympy==1.14.0 gmsh==4.15.2 matplotlib   # the versions of the workflow
 python3 run.py NS --check                           # default sweep, compared with NS/reference.csv (about 3.7 h)
-python3 run.py MU --check                           # the same for MU (about 1.6 h; build it first: make mu)
+python3 run.py MU --check                           # the same for MU (about 1.6 h)
 python3 run.py NS --P 3 4 --meshes 4 8              # a short run
 python3 plot.py NS                                  # NS/convergence.png
 ```

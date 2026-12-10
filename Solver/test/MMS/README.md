@@ -84,7 +84,7 @@ solver log to `<case>/CONTROL/`, as `N<N>_P<P>.control` and `N<N>_P<P>.log`, and
 errors to `<case>/errors.csv`. `plot.py` and `generate.py` take the name of the case, as
 in `python3 plot.py NS`, and `plot.py` also takes `--history`.
 
-`run.py` and the solver also read these environment variables:
+`run.py` also reads these environment variables:
 
 | Variable | What it does |
 |---|---|
@@ -356,7 +356,7 @@ including any units in its name, such as `interface width (m)` in MU.
 N x N x N elements that you give with `--meshes`. It prints the L2 error of each run, and
 then a table of errors and orders of convergence. If you leave out `--P` and `--meshes`,
 `run.py` runs the default sweep in `sweeps.json`: P = 2 to 5 on meshes 4, 8 and 16 for NS,
-and P = 3 to 5 on meshes 4 and 8 for MU (see Results). On one thread of a 2.1 GHz Xeon,
+and P = 3 to 5 on meshes 4 and 8 for MU (see Results). On one thread of a 2.3 GHz Xeon,
 the NS sweep takes about 3.7 hours, 1.5 of them for mesh 16 at P = 5, and the MU sweep
 about 1.6 hours.
 
@@ -420,8 +420,9 @@ Compare the orders between the two finest meshes with those in Results. With
 followed by `PASS` or `FAILED`.
 
 For example, on a fresh checkout, `python3 run.py NS --P 3 4 --meshes 4 8 --check` prints
-the following; the run times in brackets depend on the machine. If you ran the short run
-first, the first four lines say instead that the runs were skipped.
+the following; the run times in brackets depend on the machine. Before the first run on
+each new mesh, the mesh generator also prints a line that starts with `Mesh with`. If you
+ran the short run first, the first four lines say instead that the runs were skipped.
 
 ```
 NS N=4 P=3: L2 = 1.7010e-03 (30 s)
@@ -456,8 +457,8 @@ transient it grows, as the truncation error of the scheme accumulates, until the
 dissipation of the scheme balances it; after that it follows the time dependence of the
 solution. Only past this transient do the orders measure the convergence of the scheme
 rather than how fast the truncation error builds up. The NS runs end at t = 0.5, past
-the transient at P = 3 and 5 between meshes 8 and 16, and close to its end at the other
-orders. The MU runs end at t = 0.05, still inside it (see Results).
+the transient at P = 3 and 5 between meshes 8 and 16, and close to its end at P = 2 and 4
+and between meshes 4 and 8. The MU runs end at t = 0.05, still inside it (see Results).
 After a change to the solution, the control file or the scheme, check where the
 transient ends:
 
@@ -588,8 +589,8 @@ the meshes. No mesh files are kept in this repository.
 * `<case>/reference.csv`: written by `run.py --write-reference` from local runs of
   horses3d (gfortran, RELEASE, without OpenMP). `NS/reference.csv` is the same file as in
   horses3d. `MU/reference.csv` comes from horses3d before horses3d#429 (691afd671; see
-  Maintaining the suite). The runs of this repository match them within the tolerance
-  of the check.
+  Maintaining the suite). The runs of this repository match them to about 1e-10
+  (relative), far inside the tolerance of the check.
 
 ## Results
 
@@ -608,24 +609,29 @@ variable.
 
 * NS runs to t = 0.5 (1250 steps of 4e-4), and MU to t = 0.05 (4000 steps of 1.25e-5),
   whose explicit time step is limited by Cahn-Hilliard. Doubling the NS time step changes
-  the errors on mesh 16 at P = 2 to 4 by at most 5.1e-8 (relative), so the errors are
+  the errors on mesh 16 at P = 2 to 4 by at most 1.3e-7 (relative), so the errors are
   those of the spatial discretization.
 * NS between meshes 8 and 16, at P = 3 and 5: the orders have settled. They change by
   at most 0.01 between t = 0.4 and 0.5.
 * NS at P = 2 and 4, and between meshes 4 and 8: the orders haven't fully settled at
-  t = 0.5. Between t = 0.4 and 0.5, they still change by up to 0.07 between meshes 8 and
-  16 and by up to 0.12 between meshes 4 and 8. At P = 4, the error on mesh 4 still grows
-  at t = 0.5. Read these orders as close to, but not yet, their asymptotic values.
+  t = 0.5. Between t = 0.4 and 0.5, the orders of the total error still change by up to
+  0.07 between meshes 8 and 16 and by up to 0.12 between meshes 4 and 8, and the lowest
+  order at P = 4 between meshes 4 and 8 (4.66) by 0.19. At P = 4, the error on mesh 4
+  still grows at t = 0.5. Read these orders as close to, but not yet, their asymptotic
+  values.
 * MU isn't in the asymptotic regime at t = 0.05. Between t = 0.04 and 0.05, the order of
   its total error changes by -0.14, -0.07 and -0.06 at P = 3, 4 and 5. In longer runs,
-  the error of c on mesh 4 keeps growing almost linearly up to t = 0.25. The MU sweep
+  the error of c on mesh 4 keeps growing up to t = 0.25: from t = 0.05 to 0.25 it grows
+  4.2 times at P = 3, almost linearly, and 2.8 and 3.2 times at P = 4 and 5. The MU sweep
   checks that the multiphase solver gives the same errors as horses3d: its orders aren't
   convergence rates.
 * In MU the total is mostly the pressure error (92 to 96% of the squared total), so the
   order of the total is that of the pressure. c converges slowest at P = 4 (2.59).
 * MU runs only on meshes 4 and 8. Its time-step limit scales like $h^4$, so mesh 16
-  needs a much smaller step: at P = 5, 2e-5 diverges within 20 steps. With one step
-  small enough for mesh 16, the MU sweep would take more than a day on one thread.
+  needs a much smaller step: at P = 5, 2e-5 diverges within 20 steps, and with 1e-5,
+  below the step of the sweep, the error grows 160-fold between steps 40 and 60. With
+  one step small enough for mesh 16, the MU sweep would take more than a day on one
+  thread.
 * NS runs at Re = 10, so that the viscous terms are about a fifth of the momentum source.
   The two MU fluids have different densities, viscosities and sound speeds, so that the
   mixture laws, which weight each property by the concentration, are exercised.
