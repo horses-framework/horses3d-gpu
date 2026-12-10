@@ -167,6 +167,8 @@ module LinearMultigridSolverClass
       integer                                       :: Ny                    ! Polynomial in Y
       integer                                       :: Nz                    ! Polynomial in Z
       logical                                       :: matrixBased = .false. ! assembled (CSR) Jacobian on this level
+      type(NumJacobian_t)                           :: NJchk                 ! "pmg check jacobians": finite-difference Jacobian
+      type(AnJacobian_t)                            :: AJchk                 ! "pmg check jacobians": analytical Jacobian
       logical                                       :: isPrecLinearized = .false. ! Ur and F_Ur set by MG_PrecSetup
       type(LinearMultigridSolver_t), pointer        :: Child                 ! Coarser level: MGlevel-1
       type(LinearMultigridSolver_t), pointer        :: Parent                ! Finer level: MGlevel+1
@@ -269,6 +271,7 @@ module LinearMultigridSolverClass
    integer                            :: S_SOLVER         ! Solver type
    integer                            :: S_PRECONDITIONER ! Preconditioner type
    integer                            :: S_MATCOMP        ! matrix free/matrix based
+   logical                            :: checkJac = .false. ! "pmg check jacobians": analytical vs finite-difference Jacobian on every level
    logical                            :: mbCoarse = .true. ! "pmg matrix-based coarse levels": CSR Jacobians on the coarse levels
    integer                            :: nEqnMG = 0       ! number of equations (for PrecApply)
 contains
@@ -323,6 +326,7 @@ contains
         S_SOLVER    = SOLVER_GMRES_PMG
         pre_smooths = 1
         pos_smooths = 1
+        checkJac = controlVariables % getValueOrDefault("pmg check jacobians", .false.)
         if ( controlVariables % containsKey("pmg matrix-based coarse levels") ) &
            mbCoarse = controlVariables % logicalValueForKey("pmg matrix-based coarse levels")
         nEqnMG = nEqn
@@ -480,6 +484,10 @@ contains
 !     Full (assembled) Jacobian only on the coarsest level (coarse solve); the other levels only need the
 !     diagonal blocks (Block-Jacobi smoother) and use matrix-free products
       Me % matrixBased = (S_MATCOMP == JACOBIANCOMP_MB) .or. ( mbCoarse .and. (lvl == 1) .and. (no_levels > 1) )
+      if ( checkJac .and. (lvl < no_levels) ) then
+         call Me % NJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
+         call Me % AJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
+      end if
       if ( Me % matrixBased ) then
             call Me % A % Construct(num_of_Rows = Me % DimPrb, withMPI = .false.)
             call Me % Jacobian % Configure (Me % p_sem % mesh, nEqn, Me % A)
@@ -1121,6 +1129,8 @@ contains
          error stop "No smoother selected."
       end select
 
+      if ( checkJac .and. (lvl < no_levels) ) call MG_CheckJacobian(Me, lvl, ComputeTimeDerivative, time, nEqn)   ! coarse levels
+
       if (lvl > 1) then
          Child_p => Me % Child ! set local pointer to a child
          Me % Child % Parent => Me ! set child's parent pointer to this level (Me)
@@ -1136,6 +1146,152 @@ contains
 !
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  ------------------------------------------------------------------------------------------------
+!  MG_CheckJacobian ("pmg check jacobians = .true."): compares the analytical Jacobian of this level
+!  (the one assembled for the coarsest level; its diagonal blocks are the Block-Jacobi smoother of the
+!  other levels) with finite differences of this level's own residual, at this level's state.
+!  Reference: central difference (Jf + Jb)/2 of forward and backward differences; |Jf - Jb| flags
+!  non-differentiable points (kinks), where a discrepancy is not a Jacobian error.
+!  Errors are reported per equation pair (row eq., column eq.), for diagonal and off-diagonal blocks,
+!  relative to the largest reference entry of that pair, together with the worst entries.
+!  ------------------------------------------------------------------------------------------------
+   subroutine MG_CheckJacobian(Me, lvl, ComputeTimeDerivative, time, nEqn)
+      use JacobianComputerClass, only: local2ijk
+      implicit none
+      type(LinearMultigridSolver_t), target :: Me
+      integer                , intent(in)   :: lvl, nEqn
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      real(kind=RP)          , intent(in)   :: time
+      !-------------------------------------------------------------------
+      integer, parameter       :: NWORST = 10
+      real(kind=RP), parameter :: EPSFD = 1.0e-7_RP
+      type(csrMat_t)           :: Jf, Jb, Ja
+      integer                  :: n, eID, row, col, k, m, ijkl(4), nCols, iw, nMis
+      integer, allocatable     :: elemOf(:), eqOf(:), cols(:)
+      logical, allocatable     :: seen(:)
+      real(kind=RP), allocatable :: wf(:), wb(:), wa(:), Q0(:)
+      real(kind=RP)            :: c, d, kink, scaleAll
+      real(kind=RP)            :: errD(nEqn,nEqn), errO(nEqn,nEqn), refD(nEqn,nEqn), refO(nEqn,nEqn)
+      real(kind=RP)            :: kinkD(nEqn,nEqn), kinkO(nEqn,nEqn)
+      real(kind=RP)            :: wVal(NWORST), wInfo(NWORST,4)
+      integer                  :: wIdx(NWORST,2)
+      character(len=2)         :: blk
+      !-------------------------------------------------------------------
+      n = Me % DimPrb
+      associate( sem => Me % p_sem, mesh => Me % p_sem % mesh, NJ => Me % NJchk, AJ => Me % AJchk )
+      call mesh % storage % local2GlobalQ(sem % NDOF)
+      Q0 = mesh % storage % Q
+
+!     Finite-difference Jacobians (forward, backward) and the analytical one
+      call Jf % construct(num_of_Rows = n, withMPI = .false.)
+      call NJ % Configure(mesh, nEqn, Jf)
+      call NJ % Compute(sem, nEqn, time, Jf, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = EPSFD)
+      call Jf % Assembly()
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+      call Jb % construct(num_of_Rows = n, withMPI = .false.)
+      call NJ % Compute(sem, nEqn, time, Jb, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = -EPSFD)
+      call Jb % Assembly()
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+      call Ja % construct(num_of_Rows = n, withMPI = .false.)
+      call AJ % Configure(mesh, nEqn, Ja)
+      call AJ % Compute(sem, nEqn, time, Ja, ComputeTimeDerivative, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+
+!     Element and equation of every row/column
+      allocate(elemOf(n), eqOf(n))
+      do eID = 1, size(mesh % elements)
+         do k = 1, AJ % ndofelm_l(eID)
+            row = AJ % firstIdx(mesh % elements(eID) % GlobID) + k - 1
+            elemOf(row) = eID
+            associate( e => mesh % elements(eID) )
+            ijkl = local2ijk(k, nEqn, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+            end associate
+            eqOf(row) = ijkl(1)
+         end do
+      end do
+
+      allocate(wf(n), wb(n), wa(n), seen(n), cols(n))
+      wf = 0.0_RP ; wb = 0.0_RP ; wa = 0.0_RP ; seen = .false.
+      errD = 0.0_RP ; errO = 0.0_RP ; refD = 0.0_RP ; refO = 0.0_RP ; kinkD = 0.0_RP ; kinkO = 0.0_RP
+      wVal = -1.0_RP ; wIdx = 0 ; wInfo = 0.0_RP ; scaleAll = 0.0_RP ; nMis = 0
+
+      do row = 1, n
+         nCols = 0
+         call Scatter(Jf, wf) ; call Scatter(Jb, wb) ; call Scatter(Ja, wa)
+         do m = 1, nCols
+            col  = cols(m)
+            c    = 0.5_RP * (wf(col) + wb(col))
+            d    = abs(wa(col) - c)
+            kink = abs(wf(col) - wb(col))
+            scaleAll = max(scaleAll, abs(c))
+            if ( elemOf(row) == elemOf(col) ) then
+               refD(eqOf(row),eqOf(col)) = max(refD(eqOf(row),eqOf(col)), abs(c))
+               if ( d > errD(eqOf(row),eqOf(col)) ) then
+                  errD(eqOf(row),eqOf(col)) = d ; kinkD(eqOf(row),eqOf(col)) = kink
+               end if
+            else
+               refO(eqOf(row),eqOf(col)) = max(refO(eqOf(row),eqOf(col)), abs(c))
+               if ( d > errO(eqOf(row),eqOf(col)) ) then
+                  errO(eqOf(row),eqOf(col)) = d ; kinkO(eqOf(row),eqOf(col)) = kink
+               end if
+            end if
+            if ( d > 10.0_RP * kink + 1.0e-6_RP * abs(c) ) nMis = nMis + 1
+!           Worst entries (by d, excluding kinks)
+            if ( d > 10.0_RP * kink ) then
+               iw = minloc(wVal, 1)
+               if ( d > wVal(iw) ) then
+                  wVal(iw) = d ; wIdx(iw,:) = [row, col] ; wInfo(iw,:) = [wa(col), c, wf(col), wb(col)]
+               end if
+            end if
+         end do
+         do m = 1, nCols
+            wf(cols(m)) = 0.0_RP ; wb(cols(m)) = 0.0_RP ; wa(cols(m)) = 0.0_RP ; seen(cols(m)) = .false.
+         end do
+      end do
+
+      write(STD_OUT,'(/,A,I0,A,3I2,A,I0,A)') ' MG Jacobian check, level ', lvl, ' (N = ', Me % Nx, Me % Ny, Me % Nz, ', ', n, ' DOFs)'
+      write(STD_OUT,'(A,ES10.3)') '   max|J| = ', scaleAll
+      write(STD_OUT,'(A,I0)')     '   entries with |Jan - Jfd| > 10 |Jf - Jb| + 1e-6|J|: ', nMis
+      write(STD_OUT,'(A)') '   max|Jan - Jfd| / max|Jfd| per pair (row eq, col eq), [kink |Jf-Jb| at that entry / max|Jfd|]'
+      do k = 1, 2
+         blk = merge('D ', 'O ', k == 1)
+         write(STD_OUT,'(A,A)') '   block type: ', merge('diagonal    ', 'off-diagonal', k == 1)
+         do row = 1, nEqn
+            if ( k == 1 ) then
+               write(STD_OUT,'(5X,I1,A,*(ES9.1,"[",ES7.0,"]"))') row, ':', &
+                  ( errD(row,col) / max(refD(row,col), tiny(1.0_RP)), kinkD(row,col) / max(refD(row,col), tiny(1.0_RP)), col = 1, nEqn )
+            else
+               write(STD_OUT,'(5X,I1,A,*(ES9.1,"[",ES7.0,"]"))') row, ':', &
+                  ( errO(row,col) / max(refO(row,col), tiny(1.0_RP)), kinkO(row,col) / max(refO(row,col), tiny(1.0_RP)), col = 1, nEqn )
+            end if
+         end do
+      end do
+      write(STD_OUT,'(A)') '   worst entries (not kinks): elem(row) eq  elem(col) eq   x_row   y_row     Jan          Jfd          Jf           Jb'
+      do m = 1, NWORST
+         if ( wIdx(m,1) == 0 ) cycle
+         associate( e => mesh % elements(elemOf(wIdx(m,1))) )
+         write(STD_OUT,'(5X,I6,I3,2X,I6,I3,2F9.4,4ES13.4)') elemOf(wIdx(m,1)), eqOf(wIdx(m,1)), elemOf(wIdx(m,2)), eqOf(wIdx(m,2)), &
+               e % geom % x(1,0,0,0), e % geom % x(2,0,0,0), wInfo(m,:)
+         end associate
+      end do
+
+      call Jf % destruct ; call Jb % destruct ; call Ja % destruct
+      end associate
+
+   contains
+      subroutine Scatter(J, w)
+         type(csrMat_t), intent(in)    :: J
+         real(kind=RP) , intent(inout) :: w(:)
+         integer :: kk
+         do kk = J % Rows(row), J % Rows(row+1) - 1
+            w(J % Cols(kk)) = w(J % Cols(kk)) + J % Values(kk)
+            if ( .not. seen(J % Cols(kk)) ) then
+               seen(J % Cols(kk)) = .true. ; nCols = nCols + 1 ; cols(nCols) = J % Cols(kk)
+            end if
+         end do
+      end subroutine Scatter
+   end subroutine MG_CheckJacobian
 !
 !  Preconditioner use: Jacobians, shifts and smoother factorizations on all levels at the current state,
 !  and the linearization state of the matrix-free (finest) level
