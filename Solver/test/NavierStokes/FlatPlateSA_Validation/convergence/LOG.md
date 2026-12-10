@@ -14,6 +14,24 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 27. Coarse-level Jacobians validated on the flat plate; SA source neighbour-gradient term was missing (2026-12-10)
+* `pmg check jacobians = .true.`: each coarse level's analytical Jacobian vs forward/backward finite differences
+  of that level's residual at the restricted L_bj state (M1, wall model, SA-neg/ft2/rmax, IP SIPG on the coarse
+  levels), per equation pair, with |Jf - Jb| as kink indicator.
+* Bug: the SA source term depends on the lifted gradient, i.e. on the neighbours through qHat; only the element's
+  own part was in the Jacobian. SA row of the wall elements vs the element above: 100 % error (analytical ~1 vs
+  FD ~3e4 at p = 0). Fixed in the off-diagonal blocks: p = 0 now 6e-6 / 3e-5 / 5e-4 (cols rho, rhou, rhov),
+  p = 2 4e-3 / 2e-3 / 2e-2 (comparable to the kinks). Remaining large entries are kinks (|w| at w = 0 in this
+  2D case). Open: SA-row diagonal entries of wall elements at p = 2 off by 0.2–2.4 % (no kink; LGL wall nodes?).
+* The unit test only reported the SA row; it is now checked with its own scale. Without the fix the NSSA IP tests
+  fail (6–15 %), with it they pass at 1e-8.
+* BR1 must not be used on coarse levels: its off-diagonal blocks are a compact approximation (1e-3 at p = 0,
+  0.15–0.5 in the unit tests), dropped from the study. Each level is rediscretized (no R A P), same dt on all levels.
+* Linear study with the corrected Jacobian: unchanged (4->0 IP LU 11/93; 4->2->0 IP LU 6/35, GAMG 7/300; BJ 9/59).
+  The missing term was real but not the cause of the large-dt behaviour: with a validated coarse matrix, an exact
+  p = 0 solve still loses to Block-Jacobi at dt = 5e-2 (93 vs 59), so the limit is the coarse operator (p = 0
+  rediscretized IP vs N = 4 BR1 fine operator, non-Galerkin) and the single-GAMG-cycle coarse solve.
+
 ### 26. Multilevel linear p-multigrid preconditioner (LinearMultigridSolverClass revived), CI fixes (2026-12-10)
 * `preconditioner = "multilevel p-multigrid"`: V-cycle of the (previously unmaintained) linear multigrid class as the
   right preconditioner of matrix-free GMRES. Levels from `multigrid levels` + `define levels x/y/z`; Block-Jacobi
