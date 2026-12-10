@@ -390,6 +390,11 @@
                wake_u       = -4.2936884345261771E-06_RP
                cd           = 4.8357956437925580_RP
                cl           = 8.1127977136219442E-06_RP
+            case ("RESULTS/CylinderMLPMG")         ! Matrix-free GMRES, multilevel p-multigrid preconditioner
+               residuals(N) = 2.8410806935318668E+01_RP
+               wake_u       = -4.2936884357499280E-06_RP
+               cd           = 4.8357956483644440_RP
+               cl           = 8.1175578433567708E-06_RP
             case default                           ! Block-Jacobi, analytical Jacobian
                residuals(N) = 2.8410806685099640E+01_RP
                wake_u       = -4.2936884372348699E-06_RP

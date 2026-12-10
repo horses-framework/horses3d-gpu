@@ -899,6 +899,12 @@ jobs:
           mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
         if: '!cancelled()'
 
+      - name: Run NSCylinderIP_BDF2 (multilevel p-multigrid preconditioner)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2_MLPMG.control
+        if: '!cancelled()'
+
 #
 # 14) CYLINDER DIFFERENT ORDERS
 # ----------------------------
