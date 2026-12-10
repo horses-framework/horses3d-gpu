@@ -2497,10 +2497,29 @@ contains
 !
       ! cstart = index(inputline,'[')
       ! cend   = index(inputline, ']', .true. )
-      do i = 1, arrdim
-         j = 1 + (i-1)*3
-         read( inputline( j:j+2 ), * ) n(i)
-      end do
+      integer :: ios, nread
+      integer :: tmp(arrdim)
+!
+!     Legacy format: three digits per level, no separators (e.g. "002002002")
+!     -----------------------------------------------------------------------
+      if ( (len_trim(adjustl(inputline)) == 3*arrdim) .and. (arrdim > 1) .and. &
+           (scan(trim(adjustl(inputline)), ' ,') == 0) ) then
+         do i = 1, arrdim
+            j = 1 + (i-1)*3
+            read( inputline( j:j+2 ), * ) n(i)
+         end do
+         return
+      end if
+!
+!     A list of values (coarsest level first) or a single value for all levels;
+!     a shorter list is completed with its last value
+!     --------------------------------------------------------------------------
+      tmp = -1
+      read(inputline, *, iostat = ios) tmp
+      nread = count(tmp >= 0)
+      if ( nread == 0 ) error stop "MultigridSolver :: wrong number of pre/post smooths"
+      n(1:nread) = tmp(1:nread)
+      n(nread+1:arrdim) = tmp(nread)
 !
    end function getnosmooths
 !
