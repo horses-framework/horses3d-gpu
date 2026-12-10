@@ -271,6 +271,7 @@ module LinearMultigridSolverClass
    integer                            :: S_SOLVER         ! Solver type
    integer                            :: S_PRECONDITIONER ! Preconditioner type
    integer                            :: S_MATCOMP        ! matrix free/matrix based
+   logical                            :: galerkinCoarse = .false. ! "pmg galerkin coarse": coarsest matrix = R A P (probing)
    logical                            :: checkJac = .false. ! "pmg check jacobians": analytical vs finite-difference Jacobian on every level
    logical                            :: mbCoarse = .true. ! "pmg matrix-based coarse levels": CSR Jacobians on the coarse levels
    integer                            :: nEqnMG = 0       ! number of equations (for PrecApply)
@@ -327,6 +328,7 @@ contains
         pre_smooths = 1
         pos_smooths = 1
         checkJac = controlVariables % getValueOrDefault("pmg check jacobians", .false.)
+        galerkinCoarse = controlVariables % getValueOrDefault("pmg galerkin coarse", .false.)
         if ( controlVariables % containsKey("pmg matrix-based coarse levels") ) &
            mbCoarse = controlVariables % logicalValueForKey("pmg matrix-based coarse levels")
         nEqnMG = nEqn
@@ -1106,7 +1108,10 @@ contains
 !  -----------------------------------------------------------------------
 
 
-      if ( Me % matrixBased ) then
+      if ( Me % matrixBased .and. galerkinCoarse .and. (lvl == 1) .and. (no_levels > 1) ) then
+!        Assembled later (MG_GalerkinCoarse), once the linearization of the parent level is cached
+         Me % dt = dt
+      else if ( Me % matrixBased ) then
          call Me % Jacobian % Compute (Me % p_sem, nEqn, time, Me % A, ComputeTimeDerivative)
          call Me % SetOperatorDt(dt)
       else
@@ -1117,6 +1122,9 @@ contains
       end if
 
 
+      if ( Me % matrixBased .and. galerkinCoarse .and. (lvl == 1) .and. (no_levels > 1) ) then
+         continue   ! coarsest level with a coarse solve: no smoother set-up
+      else
       select case (S_SMOOTHER)
       case (S_POINTJAC)
          error stop "Point Jacobi not implemented."
@@ -1129,6 +1137,7 @@ contains
       case default
          error stop "No smoother selected."
       end select
+      end if
 
       if ( checkJac .and. (lvl < no_levels) ) call MG_CheckJacobian(Me, lvl, ComputeTimeDerivative, time, nEqn)   ! coarse levels
 
@@ -1147,6 +1156,160 @@ contains
 !
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  ------------------------------------------------------------------------------------------------
+!  MG_GalerkinCoarse ("pmg galerkin coarse = .true."): the matrix of the coarsest level is the Galerkin
+!  operator A_c = R A P of its parent level's (matrix-free) operator, assembled by probing: the coarse
+!  elements are coloured so that elements of one colour are more than 2*DSUP faces apart (the parent
+!  residual couples elements up to DSUP = 2 faces apart, BR1), and R A P is applied to one vector per
+!  colour and coarse degree of freedom. The rediscretized coarse matrix (analytical Jacobian + shift)
+!  is also computed, and their difference is reported.
+!  ------------------------------------------------------------------------------------------------
+   subroutine MG_GalerkinCoarse(this, ComputeTimeDerivative, time)
+      use MeshTypes, only: HMESH_INTERIOR
+      implicit none
+      type(LinearMultigridSolver_t), target :: this
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      real(kind=RP), intent(in)             :: time
+      !-------------------------------------------------------------------
+      integer, parameter :: DSUP = 2
+      type(LinearMultigridSolver_t), pointer :: Pa, Co
+      type(csrMat_t)       :: Ar
+      integer              :: nel, nc, f, e1, e2, e, c, k, kk, row, ncol, nq, head, tail, i, ndofc, nnzG
+      integer, allocatable :: nadj(:), adj(:,:), color(:), owner(:), dist(:), queue(:)
+      logical, allocatable :: usedc(:)
+      real(kind=RP), allocatable :: xs(:), rs(:), xcs(:), rcs(:), v(:), wg(:), wr(:)
+      real(kind=RP)        :: shift, nrmD, nrmR, val
+      character(len=16), parameter :: lab(3) = [character(len=16) :: 'coarse state', 'ones', 'alternating']
+      !-------------------------------------------------------------------
+      Pa => this
+      do while ( Pa % Child % MGlevel > 1 )
+         Pa => Pa % Child
+      end do
+      Co => Pa % Child
+      if ( .not. Co % matrixBased ) return
+
+      associate( mesh => Co % p_sem % mesh )
+      nel   = size(mesh % elements)
+      ndofc = Co % DimPrb / nel
+!
+!     Element adjacency (interior faces)
+!     ----------------------------------
+      allocate(nadj(nel), adj(6,nel)) ; nadj = 0
+      do f = 1, size(mesh % faces)
+         if ( mesh % faces(f) % faceType /= HMESH_INTERIOR ) cycle
+         e1 = mesh % faces(f) % elementIDs(1) ; e2 = mesh % faces(f) % elementIDs(2)
+         nadj(e1) = nadj(e1) + 1 ; adj(nadj(e1),e1) = e2
+         nadj(e2) = nadj(e2) + 1 ; adj(nadj(e2),e2) = e1
+      end do
+!
+!     Colouring: elements within 2*DSUP faces get different colours (greedy)
+!     ----------------------------------------------------------------------
+      allocate(color(nel), owner(nel), dist(nel), queue(nel), usedc(nel+1))
+      color = 0 ; dist = -1
+      do e = 1, nel
+         call BFS(e, 2*DSUP)
+         usedc = .false.
+         do i = 1, tail
+            if ( color(queue(i)) > 0 ) usedc(color(queue(i))) = .true.
+         end do
+         do c = 1, nel + 1
+            if ( .not. usedc(c) ) exit
+         end do
+         color(e) = c
+         dist(queue(1:tail)) = -1
+      end do
+      ncol = maxval(color)
+!
+!     Probing: A_c(:, cols of colour c, dof k) = R A P sum_E e_(E,k)
+!     ------------------------------------------------------------
+      xs = Pa % x ; rs = Pa % r ; xcs = Co % x ; rcs = Co % r
+      call Co % A % destruct
+      call Co % A % construct(num_of_Rows = Co % DimPrb, withMPI = .false.)
+      call Co % A % Preallocate()
+      do c = 1, ncol
+!        Owner (column element of colour c) of every row element within DSUP faces
+         owner = 0
+         do e = 1, nel
+            if ( color(e) /= c ) cycle
+            call BFS(e, DSUP)
+            owner(queue(1:tail)) = e
+            dist(queue(1:tail)) = -1
+         end do
+         do k = 1, ndofc
+            Co % x = 0.0_RP
+            do e = 1, nel
+               if ( color(e) == c ) Co % x((e-1)*ndofc + k) = 1.0_RP
+            end do
+            Pa % x = 0.0_RP
+            call MG_3DProlongation(Pa, nEqnMG)
+            call Pa % MG_JacVec(Pa % r, Pa % x, ComputeTimeDerivative, S_MATCOMP)
+            call MG_3DRestriction(Pa, nEqnMG, .false., .true., .false.)
+            do e = 1, nel
+               if ( owner(e) == 0 ) cycle
+               do kk = 1, ndofc
+                  val = Co % r((e-1)*ndofc + kk)
+                  if ( val /= 0.0_RP ) call Co % A % AddToEntry((e-1)*ndofc + kk, (owner(e)-1)*ndofc + k, val)
+               end do
+            end do
+         end do
+      end do
+      call Co % A % Assembly()
+      call Co % A % SpecifyBlockInfo(Co % Jacobian % firstIdx, Co % Jacobian % ndofelm)
+      Co % Ashift = 0.0_RP
+      nnzG = size(Co % A % Values)
+      Pa % x = xs ; Pa % r = rs ; Co % x = xcs ; Co % r = rcs
+!
+!     Comparison with the rediscretized coarse matrix: ||(A_c - A_r) v|| / ||A_r v|| for
+!     v = the coarse state (smooth) and alternating-sign vectors
+!     ------------------------------------------------------------------------------------
+      call Ar % construct(num_of_Rows = Co % DimPrb, withMPI = .false.)
+      call Co % Jacobian % Configure(mesh, nEqnMG, Ar)
+      call Co % Jacobian % Compute(Co % p_sem, nEqnMG, time, Ar, ComputeTimeDerivative)
+      shift = MatrixShift(Co % dt)
+      call Ar % Shift(shift)
+      allocate(v(Co % DimPrb), wg(Co % DimPrb), wr(Co % DimPrb))
+      write(STD_OUT,'(/,A,I0,A,I0,A,I0,A)') ' MG Galerkin coarse operator R A P: ', ncol, ' colours, ', ncol*ndofc, &
+                                            ' probes, ', nnzG, ' non-zeros'
+      do i = 1, 3
+         select case (i)
+         case (1)   ! coarse state
+            call mesh % storage % local2GlobalQ(Co % p_sem % NDOF)
+            v = mesh % storage % Q
+         case (2)   ! one per equation
+            v = 1.0_RP
+         case (3)   ! oscillating between elements
+            do e = 1, nel
+               v((e-1)*ndofc+1 : e*ndofc) = merge(1.0_RP, -1.0_RP, mod(e,2) == 0)
+            end do
+         end select
+         wg = CSR_MatVecMul(Co % A, v)
+         wr = CSR_MatVecMul(Ar, v)
+         nrmD = norm2(wg - wr) ; nrmR = norm2(wr)
+         write(STD_OUT,'(A,A16,ES11.3,A,ES11.3)') '   ||(RAP - A_r) v|| / ||A_r v||, v = ', lab(i), &
+               nrmD / max(nrmR, tiny(1.0_RP)), '   ||A_r v|| = ', nrmR
+      end do
+      call Ar % destruct
+      end associate
+
+   contains
+      subroutine BFS(e0, depth)
+!        Elements within "depth" faces of e0 -> queue(1:tail) (dist must be -1 on entry)
+         integer, intent(in) :: e0, depth
+         integer :: q, j, n
+         head = 1 ; tail = 1 ; queue(1) = e0 ; dist(e0) = 0
+         do while ( head <= tail )
+            q = queue(head) ; head = head + 1
+            if ( dist(q) >= depth ) cycle
+            do j = 1, nadj(q)
+               n = adj(j,q)
+               if ( dist(n) < 0 ) then
+                  dist(n) = dist(q) + 1 ; tail = tail + 1 ; queue(tail) = n
+               end if
+            end do
+         end do
+      end subroutine BFS
+   end subroutine MG_GalerkinCoarse
 !
 !  ------------------------------------------------------------------------------------------------
 !  MG_CheckJacobian ("pmg check jacobians = .true."): compares the analytical Jacobian of this level
@@ -1309,6 +1472,7 @@ contains
       select type (this)
       type is (LinearMultigridSolver_t)
          call MG_CacheLinearization(this, no_levels, ComputeTimeDerivative)
+         if ( galerkinCoarse .and. (no_levels > 1) ) call MG_GalerkinCoarse(this, ComputeTimeDerivative, time)
       end select
    end subroutine MG_PrecSetup
 !
