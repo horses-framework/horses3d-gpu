@@ -14,6 +14,34 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 28. Galerkin R A P coarse operator and multiple AMG cycles (2026-12-10)
+* `pmg galerkin coarse = .true.`: coarsest matrix = R A P of the parent level's matrix-free operator, by probing
+  (18 colours, 108 probes on M1). ||(RAP - A_r) v|| / ||A_r v|| = 0.26–0.34 (2 levels; smooth and oscillatory v alike).
+* One Newton step from L_bj, GMRES its (BJ 9 / 59):
+
+  | levels, coarse solve                 | dt = 1e-2 | dt = 5e-2 |
+  |--------------------------------------|-----------|-----------|
+  | 4->0 rediscretized, LU               | 11        | 93        |
+  | 4->0 Galerkin, LU                    | 11        | 89        |
+  | 4->2->0 rediscretized, LU            | 6         | 35        |
+  | 4->2->0 Galerkin, LU                 | 7         | 33        |
+  | 1 / 3 / 5 GAMG cycles (Richardson)   | 7 / 8 / - | 300       |
+  | GMRES-GAMG, rtol 1e-2 (left prec.)   |           | 300       |
+  | GMRES-GAMG, right prec., rtol 1e-2   |           | 39        |
+  | GMRES-GAMG, right prec., rtol 1e-4   |           | 35        |
+  | GMRES-ILU(0), right prec., rtol 1e-2 |           | 38        |
+
+* The coarse-operator mismatch is not the limitation: the exact Galerkin coarse correction changes little, and with
+  2 levels it still loses to Block-Jacobi (89 vs 59): p = 0 is too coarse a space for the error left by one BJ sweep
+  at N = 4. With the p = 2 level in between the V-cycle beats BJ (33–35 vs 59 its), but not in wall time (34–37 s vs
+  27 s per Newton step).
+* One GAMG V-cycle on the p = 0 system at dt = 5e-2 amplifies the residual by 3e4–1e5 (-ksp_monitor_true_residual):
+  it is not a contraction, so more cycles cannot help, and every earlier "GAMG at p = 0" result at large dt used a
+  divergent coarse solve. At dt = 1e-2 it contracts. As a Krylov preconditioner GAMG still works, but the inner
+  GMRES must be right-preconditioned (-ksp_pc_side right): PETSc's default left preconditioning stops on the
+  preconditioned residual, which an exploding GAMG cycle makes meaningless (the "rtol 1e-2" run failed for that
+  reason).
+
 ### 27. Coarse-level Jacobians validated on the flat plate; SA source neighbour-gradient term was missing (2026-12-10)
 * `pmg check jacobians = .true.`: each coarse level's analytical Jacobian vs forward/backward finite differences
   of that level's residual at the restricted L_bj state (M1, wall model, SA-neg/ft2/rmax, IP SIPG on the coarse
