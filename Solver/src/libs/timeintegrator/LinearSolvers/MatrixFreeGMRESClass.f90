@@ -17,6 +17,7 @@ module MatrixFreeGMRESClass
    use FTValueDictionaryClass , only: FTValueDictionary
    use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t, csrMat_t, PETSCMatrix_t
    use AnalyticalJacobian     , only: AnJacobian_t
+   use LinearMultigridSolverClass, only: LinearMultigridSolver_t, MG_CoarseSolve
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
    use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
    use Utilities              , only: AlmostEqual
@@ -48,6 +49,11 @@ module MatrixFreeGMRESClass
       Vec                        :: b, x
 #endif
    end type PetscPC_t
+
+   type :: MLOwnerPtr_t
+      type(PetscPC_t), pointer :: pc => null()
+   end type MLOwnerPtr_t
+   type(MLOwnerPtr_t) :: mlCoarsePC                                ! PETSc preconditioner of the multilevel p-MG coarsest level
 
    type, extends(GenericLinSolver_t) :: MatFreeGMRES_t
       integer                              :: m = 30            ! Number of GMRES iterations before restart (PETSc default)
@@ -108,6 +114,9 @@ module MatrixFreeGMRESClass
       logical                                :: pmgAReady = .FALSE.
       integer, allocatable                   :: pmgFoff(:), pmgCoff(:)
       integer                                :: pmgDimC = 0
+      type(LinearMultigridSolver_t), pointer :: mlpmg => null()   ! multilevel p-multigrid preconditioner
+      type(PetscPC_t), pointer               :: mlPC => null()    ! PETSc solve on its coarsest level
+      real(kind=RP)                          :: mlDt = -1.0_RP    ! dt of its current set-up
       
 !     Krylov subspace variables
 !     -------------------------
@@ -164,6 +173,7 @@ module MatrixFreeGMRESClass
    integer, parameter :: PC_BlockSGS    = 3
    integer, parameter :: PC_PETSc       = 4
    integer, parameter :: PC_PMG         = 5
+   integer, parameter :: PC_MLPMG       = 6   ! multilevel p-multigrid V-cycle (LinearMultigridSolverClass)
    
 contains
 !
@@ -184,6 +194,7 @@ contains
          integer                                    :: nelem
          integer                                    :: k, Nx, Ny, Nz
          integer, allocatable                       :: ndofelm(:)
+         type(LinearMultigridSolver_t), pointer     :: mlC
 #ifdef HAS_PETSC
          PetscErrorCode                             :: ierrPC
 #endif
@@ -357,6 +368,29 @@ contains
                   error stop 'MatFreeGMRES: "p-multigrid" preconditioner needs a build with WITH_PETSC=YES'
 #endif
 !
+!              Multilevel p-multigrid V-cycle: Block-Jacobi smoothing (matrix-free finest level, assembled
+!              Jacobians on the coarse levels) and a PETSc solve (e.g. AMG, ILU(0)) on the coarsest level
+!              ("multigrid levels", "define levels x/y/z", "pre/post smooths", "pmg coarse petsc options",
+!              "coarse viscous discretization")
+!              ---------------------------------------------------------------------------------------------
+               case('multilevel p-multigrid')
+                  if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "multilevel p-multigrid"'
+                  if ( this % withMPI ) error stop 'MatFreeGMRES: "multilevel p-multigrid" is not implemented with MPI'
+                  allocate(this % mlpmg)
+                  call this % mlpmg % construct(DimPrb, globalDimPrb, nEqn, controlVariables, sem, MatrixShiftFunc)
+                  mlC => this % mlpmg % Coarsest()
+                  if ( mlC % matrixBased ) then
+!                    Assembled coarsest level: PETSc solve (with "pmg matrix-based coarse levels = .false.",
+!                    every level is matrix-free and Block-Jacobi smoothed, and PETSc is not needed)
+                     allocate(this % mlPC)
+                     call PETScPC_Init(this % mlPC, controlVariables, "pmg coarse petsc options", &
+                                       "-pc_type ilu -pc_factor_levels 0", "pmgc_")
+                     mlCoarsePC % pc => this % mlPC
+                     MG_CoarseSolve => MLPMG_CoarseSolve
+                  else
+                     nullify(MG_CoarseSolve)
+                  end if
+                  this % Preconditioner = PC_MLPMG
 !              No preconditioner
 !              -----------------
                case ('none','')
@@ -773,6 +807,9 @@ contains
                case (PC_PMG)
                   call PMG_Apply(this, this%V(:,j), this%Z(:,j), ComputeTimeDerivative)
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+               case (PC_MLPMG)
+                  call this % mlpmg % PrecApply(this%V(:,j), this%Z(:,j), ComputeTimeDerivative)
+                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case default ! PC_NONE
                   call this % MatrixAction(this%V(:,j),this%W, ComputeTimeDerivative)
             end select
@@ -867,6 +904,8 @@ contains
          !----------------------------------------------------
          integer                                :: i
          real(kind=RP)                          :: bnorm
+         logical                                :: newSetup
+         type(LinearMultigridSolver_t), pointer :: mlC
          !----------------------------------------------------
          
 !        Set the optional values
@@ -937,6 +976,25 @@ contains
 !              -----------------------------------------------------------------------------------
                if ( (.not. this % UserDef_Ax) .and. (.not. this % ExternalLinearization) ) then
                   this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
+               end if
+            case (PC_MLPMG)
+!              Set-up (Jacobians and factorizations on all levels) when the Jacobian is recomputed or dt changes
+               newSetup = (this % mlDt < 0.0_RP) .or. (.not. AlmostEqual(dt, this % mlDt))
+               if ( present(ComputeA) ) then
+                  if (ComputeA) newSetup = .TRUE.
+                  ComputeA = .FALSE.
+               else
+                  newSetup = .TRUE.
+               end if
+               if ( newSetup ) then
+                  call this % mlpmg % PrecSetup(ComputeTimeDerivative, time, dt)
+                  mlC => this % mlpmg % Coarsest()
+                  if ( mlC % matrixBased ) call PETScPC_Update(this % mlPC, mlC % A, newPattern = .TRUE.)
+                  this % mlDt = dt
+!                 the coarse-level residual evaluations may leave shared boundary data: F(Ur) again
+                  if ( (.not. this % UserDef_Ax) .and. (.not. this % ExternalLinearization) ) then
+                     this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
+                  end if
                end if
             case (PC_BlockSGS, PC_PETSc)
                if ( present(ComputeA) ) then
@@ -1586,6 +1644,13 @@ contains
          call this % pmgJac % Compute(this % pmgSem, nEqn, time, this % pmgA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
 
       end subroutine PMG_ComputeCoarseJacobian
+
+      subroutine MLPMG_CoarseSolve(b, x)
+         implicit none
+         real(kind=RP), intent(in)  :: b(:)
+         real(kind=RP), intent(out) :: x(:)
+         call PETScPC_Apply(mlCoarsePC % pc, b, x)
+      end subroutine MLPMG_CoarseSolve
 
       subroutine PMG_Apply(this, v, z, ComputeTimeDerivative)
          use InterpolationMatrices, only: Interp3DArrays

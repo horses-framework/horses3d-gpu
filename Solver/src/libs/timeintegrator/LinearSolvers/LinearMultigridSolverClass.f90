@@ -48,6 +48,19 @@ module LinearMultigridSolverClass
    public SOLVER_PMG_NONE, SOLVER_GMRES_PMG
    public JACOBIANCOMP_MF, JACOBIANCOMP_MB
    public KSP_PRECONDITIONER_NONE, KSP_PRECONDITIONER_BJ, KSP_PRECONDITIONER_PMG 
+   public MG_CoarseSolve, MGCoarseSolve_f
+!
+!  Coarsest-level solve when the multigrid is used as a preconditioner (PrecApply): set by the owner
+!  (e.g. MatFreeGMRES, which applies a PETSc preconditioner -- AMG or ILU(0) -- to the coarsest matrix A).
+!  Without it the coarsest level is only smoothed.
+   abstract interface
+      subroutine MGCoarseSolve_f(b, x)
+         use SMConstants, only: RP
+         real(kind=RP), intent(in)  :: b(:)
+         real(kind=RP), intent(out) :: x(:)
+      end subroutine MGCoarseSolve_f
+   end interface
+   procedure(MGCoarseSolve_f), pointer :: MG_CoarseSolve => null()
 
    integer, parameter ::  SOLVER_PMG_NONE = 0
    integer, parameter ::  SOLVER_GMRES_PMG = 1
@@ -153,6 +166,8 @@ module LinearMultigridSolverClass
       integer                                       :: Nx                    ! Polynomial in X
       integer                                       :: Ny                    ! Polynomial in Y
       integer                                       :: Nz                    ! Polynomial in Z
+      logical                                       :: matrixBased = .false. ! assembled (CSR) Jacobian on this level
+      logical                                       :: isPrecLinearized = .false. ! Ur and F_Ur set by MG_PrecSetup
       type(LinearMultigridSolver_t), pointer        :: Child                 ! Coarser level: MGlevel-1
       type(LinearMultigridSolver_t), pointer        :: Parent                ! Finer level: MGlevel+1
       type(TemporaryElementStorage_t) , allocatable :: LocalStorage(:)       ! Storage
@@ -207,6 +222,10 @@ module LinearMultigridSolverClass
 
       ! TBD
       procedure :: MG_JacVec
+      ! Use as a preconditioner of an outer (matrix-free) Krylov solver
+      procedure :: PrecSetup            => MG_PrecSetup
+      procedure :: PrecApply            => MG_PrecApply
+      procedure :: Coarsest             => MG_Coarsest
       procedure :: MG_PrecVec
       procedure :: MG_BJsmooth
       procedure :: MG_ILUsmooth
@@ -250,6 +269,8 @@ module LinearMultigridSolverClass
    integer                            :: S_SOLVER         ! Solver type
    integer                            :: S_PRECONDITIONER ! Preconditioner type
    integer                            :: S_MATCOMP        ! matrix free/matrix based
+   logical                            :: mbCoarse = .true. ! "pmg matrix-based coarse levels": CSR Jacobians on the coarse levels
+   integer                            :: nEqnMG = 0       ! number of equations (for PrecApply)
 contains
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -296,6 +317,15 @@ contains
         allocate(MG_levels_z(no_levels))
         allocate(pre_smooths(no_levels))
         allocate(pos_smooths(no_levels))
+!       Defaults (preconditioner use): Block-Jacobi smoothing, matrix-free finest level, one pre/post smooth
+        S_SMOOTHER  = S_BLOCKJAC
+        S_MATCOMP   = JACOBIANCOMP_MF
+        S_SOLVER    = SOLVER_GMRES_PMG
+        pre_smooths = 1
+        pos_smooths = 1
+        if ( controlVariables % containsKey("pmg matrix-based coarse levels") ) &
+           mbCoarse = controlVariables % logicalValueForKey("pmg matrix-based coarse levels")
+        nEqnMG = nEqn
 !       ------------------------------------------------------------------
 
         ! Read user-specified polynomial order on each level
@@ -442,14 +472,13 @@ contains
       allocate ( Me % F_Ur(Me % DimPrb) ) 
 
       ! Jacobian
-      select case (S_MATCOMP)
-         case (JACOBIANCOMP_MB) 
+!     Full (assembled) Jacobian only on the coarsest level (coarse solve); the other levels only need the
+!     diagonal blocks (Block-Jacobi smoother) and use matrix-free products
+      Me % matrixBased = (S_MATCOMP == JACOBIANCOMP_MB) .or. ( mbCoarse .and. (lvl == 1) .and. (no_levels > 1) )
+      if ( Me % matrixBased ) then
             call Me % A % Construct(num_of_Rows = Me % DimPrb, withMPI = .false.)
             call Me % Jacobian % Configure (Me % p_sem % mesh, nEqn, Me % A)
-         case (JACOBIANCOMP_MF)
-         case default
-           error stop "MultigridSolver :: Select MATCOMOP."
-      end select
+      end if
 
       ! Construct smoother
       select case (S_SMOOTHER) 
@@ -457,7 +486,7 @@ contains
       case (S_BLOCKJAC)
          allocate ( Me % BJSmoother )
          call Me % BJSmoother % Construct ( Me % p_sem, Me % Nx, Me % Ny, Me % Nz, nEqn )
-         call Me % Jacobian % Configure (Me % p_sem % mesh, nEqn, Me % BJSmoother % A_p)
+         if ( .not. Me % matrixBased ) call Me % Jacobian % Configure (Me % p_sem % mesh, nEqn, Me % BJSmoother % A_p)
       case (S_ILU)
          allocate ( Me % ILUsmoother )
          call Me % ILUSmoother % Construct (Me % A) 
@@ -491,9 +520,14 @@ contains
         ! ------------------------------------------------------------------
         allocate (Child_p % p_sem)
         call Child_p % p_sem % construct (  controlVariables  = controlVariables, &
-        polynomialOrder = (/ Child_p%Nx, Child_p%Ny, Child_p%Nz /), success           = success)
+        polynomialOrder = (/ Child_p%Nx, Child_p%Ny, Child_p%Nz /), success           = success, ChildSem = .TRUE.)
         if (.not. success) error stop "LinearMultigrid: Problem creating coarse solver."
 
+!       Same wall-model zones as the fine mesh; coarse levels with their own viscous scheme if requested
+        do i = 1, size(Me % p_sem % mesh % zones)
+           Child_p % p_sem % mesh % zones(i) % useWallFunction = Me % p_sem % mesh % zones(i) % useWallFunction
+        end do
+        if ( controlVariables % containsKey("coarse viscous discretization") ) Child_p % p_sem % mesh % viscousScheme = 1
         Child_p % DimPrb = Child_p % p_sem % mesh % NDOF * nEqn 
 
         ! Prolongation restriction operators
@@ -955,7 +989,11 @@ contains
 !  -----------------------------------------------------------------------
 
       if (lvl == 1) then
-         call MG_smooth(Me,Me % x,Me % b, Me % DimPrb , pre_smooths(lvl), ComputeTimeDerivative)
+         if ( associated(MG_CoarseSolve) .and. Me % matrixBased ) then
+            call MG_CoarseSolve(Me % b, Me % x)
+         else
+            call MG_smooth(Me,Me % x,Me % b, Me % DimPrb , pre_smooths(lvl), ComputeTimeDerivative)
+         end if
       else
          Child_p => Me % Child ! set local pointer to a child
          Me % Child % Parent => Me ! set child's parent pointer to this level (Me)
@@ -975,7 +1013,6 @@ contains
 
          Me % child % x = 0.0_RP
          call MG_VCycle( Me % Child, lvl-1, nEqn ,ComputeTimeDerivative)
-
          call MG_3DProlongation( Me, nEqn )
          call MG_smooth(Me,Me % x,Me % b, Me % DimPrb , pos_smooths(lvl), ComputeTimeDerivative)
       end if 
@@ -1055,16 +1092,15 @@ contains
 !  -----------------------------------------------------------------------
 
 
-      select case (S_MATCOMP)
-      case (JACOBIANCOMP_MB)
+      if ( Me % matrixBased ) then
          call Me % Jacobian % Compute (Me % p_sem, nEqn, time, Me % A, ComputeTimeDerivative)
          call Me % SetOperatorDt(dt)
-      case (JACOBIANCOMP_MF)
+      else
          call Me % Jacobian % Compute (Me % p_sem, nEqn, time, Me % BJSmoother % A_p, ComputeTimeDerivative, BlockDiagonalized=.TRUE.)
-         call Me % SetOperatorDt(dt)
+         Me % dt = dt
          shift = MatrixShift(dt)
          call Me % BJSmoother % A_p % shift( shift )
-      end select 
+      end if
 
 
       select case (S_SMOOTHER)
@@ -1074,13 +1110,8 @@ contains
          call Me % ILUSmoother % Construct (Me % A) 
          call ComputeILU(Me % ILUsmoother)
       case (S_BLOCKJAC)
-         select case (S_MATCOMP)
-         case (JACOBIANCOMP_MB)
-            call getDBDfromCSR(Me % A,Me % BJSmoother % A_p) ! Get Jacobian diag-blocks
-            call ComputeBlockPrec(Me % BJSmoother)
-         case (JACOBIANCOMP_MF)
-            call ComputeBlockPrec(Me % BJSmoother)
-         end select 
+         if ( Me % matrixBased ) call getDBDfromCSR(Me % A,Me % BJSmoother % A_p) ! Get Jacobian diag-blocks
+         call ComputeBlockPrec(Me % BJSmoother)
       case default
          error stop "No smoother selected."
       end select
@@ -1098,6 +1129,73 @@ contains
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  Preconditioner use: Jacobians, shifts and smoother factorizations on all levels at the current state,
+!  and the linearization state of the matrix-free (finest) level
+!
+   subroutine MG_PrecSetup(this, ComputeTimeDerivative, time, dt)
+      implicit none
+      class(LinearMultigridSolver_t), target, intent(inout) :: this
+      procedure(ComputeTimeDerivative_f)                    :: ComputeTimeDerivative
+      real(kind=RP)                         , intent(in)    :: time, dt
+      call MG_UpdateInfo(this, no_levels, dt, time)
+      call MG_ComputeJacobians(this, no_levels, ComputeTimeDerivative, time, dt, nEqnMG)
+!     Linearization state Ur, F(Ur) of the matrix-free levels
+      select type (this)
+      type is (LinearMultigridSolver_t)
+         call MG_CacheLinearization(this, no_levels, ComputeTimeDerivative)
+      end select
+   end subroutine MG_PrecSetup
+!
+!  Ur and F(Ur) of every matrix-free level (coarsest first, finest last)
+!
+   recursive subroutine MG_CacheLinearization(Me, lvl, ComputeTimeDerivative)
+      implicit none
+      type(LinearMultigridSolver_t), target :: Me
+      integer, intent(in)                   :: lvl
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      if ( lvl > 1 ) call MG_CacheLinearization(Me % Child, lvl - 1, ComputeTimeDerivative)
+      if ( .not. Me % matrixBased ) then
+         call Me % p_sem % mesh % storage % local2GlobalQ(Me % p_sem % NDOF)
+         Me % Ur   = Me % p_sem % mesh % storage % Q
+         Me % F_Ur = MF_p_F (Me % p_sem, Me % DimPrb, Me % Ur, Me % timesolve + Me % dt, ComputeTimeDerivative)
+         Me % isPrecLinearized = .true.
+      end if
+   end subroutine MG_CacheLinearization
+!
+!  z = M^{-1} v: one V-cycle with a zero initial guess
+!
+   subroutine MG_PrecApply(this, v, z, ComputeTimeDerivative)
+      implicit none
+      class(LinearMultigridSolver_t), target, intent(inout) :: this
+      real(kind=RP)                         , intent(in)    :: v(:)
+      real(kind=RP)                         , intent(out)   :: z(:)
+      procedure(ComputeTimeDerivative_f)                    :: ComputeTimeDerivative
+      this % b = v
+      this % x = 0.0_RP
+      select type (this)
+      type is (LinearMultigridSolver_t)
+         call MG_VCycle(this, no_levels, nEqnMG, ComputeTimeDerivative)
+      end select
+      z = this % x
+   end subroutine MG_PrecApply
+!
+!  Coarsest level of the hierarchy
+!
+   function MG_Coarsest(this) result(c)
+      implicit none
+      class(LinearMultigridSolver_t), target, intent(inout) :: this
+      type(LinearMultigridSolver_t), pointer               :: c
+      select type (this)
+      type is (LinearMultigridSolver_t)
+         c => this
+      end select
+      do while ( c % MGlevel > 1 )
+         c => c % Child
+      end do
+   end function MG_Coarsest
    subroutine MG_JacVec(this,xout,xin,ComputeTimeDerivative,MatFLAG)
 !  ---------------------------------------------------------
 !  Constructor. 
@@ -1111,17 +1209,38 @@ contains
       procedure(ComputeTimeDerivative_f)              :: ComputeTimeDerivative
 !-----Local-Variables-----------------------------------------------------
       real(kind=RP) :: shift 
+      integer       :: mode
+      real(kind=RP) :: xnrm, epsfd
 !  -----------------------------------------------------------------------
 
-      select case (MatFLAG)
+      mode = MatFLAG
+      if ( this % matrixBased ) then
+         mode = JACOBIANCOMP_MB
+      else
+         mode = JACOBIANCOMP_MF
+      end if
+      select case (mode)
       case (JACOBIANCOMP_MB)
          xout = CSR_MatVecMul( this % A, xin ) 
       case (JACOBIANCOMP_MF)
          shift = MatrixShift(this % dt)
-         call this % p_sem % mesh % storage % local2GlobalQ(this % p_sem % NDOF)
-         this % Ur   = this % p_sem % mesh % storage % Q
-         this % F_Ur = MF_p_F (this % p_sem, this % DimPrb, this % Ur, this % timesolve + this % dt,ComputeTimeDerivative) 
-         call MF_JacVecMul(this % p_sem, this % DimPrb, this % Ur, this % F_Ur, xin, xout, this % dt, this % timesolve, shift, ComputeTimeDerivative)
+!        Linearization state Ur, F(Ur): set by MG_PrecSetup (preconditioner use), else computed here
+         if ( .not. this % isPrecLinearized ) then
+            call this % p_sem % mesh % storage % local2GlobalQ(this % p_sem % NDOF)
+            this % Ur   = this % p_sem % mesh % storage % Q
+            this % F_Ur = MF_p_F (this % p_sem, this % DimPrb, this % Ur, this % timesolve + this % dt,ComputeTimeDerivative) 
+         end if
+!        Finite-difference step as in MatFreeGMRES (Walker-Pernice): the perturbation eps*x has a fixed size
+!        relative to Ur, whatever |x| (MF_JacVecMul's eps = 1e-8 (1+|x|) gives round-off dominated products for
+!        the small vectors of the V-cycle)
+         xnrm = norm2(xin)
+         if ( xnrm < tiny(1.0_RP) ) then
+            xout = 0.0_RP
+         else
+            epsfd = sqrt(epsilon(1.0_RP)) * sqrt(1.0_RP + norm2(this % Ur)) / xnrm
+            xout = ( MF_p_F(this % p_sem, this % DimPrb, this % Ur + epsfd * xin, this % timesolve + this % dt, ComputeTimeDerivative) &
+                     - this % F_Ur ) / epsfd + shift * xin
+         end if
       case default
          error stop "Wrong Jacobian computation."
       end select

@@ -14,6 +14,38 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 26. Multilevel linear p-multigrid preconditioner (LinearMultigridSolverClass revived), CI fixes (2026-12-10)
+* `preconditioner = "multilevel p-multigrid"`: V-cycle of the (previously unmaintained) linear multigrid class as the
+  right preconditioner of matrix-free GMRES. Levels from `multigrid levels` + `define levels x/y/z`; Block-Jacobi
+  smoothing (`pre/post smooths`, default 1) with analytical diagonal blocks only on all levels but the coarsest, which
+  gets the full CSR Jacobian and a PETSc solve (`pmg coarse petsc options`, prefix `pmgc_`).
+  `pmg matrix-based coarse levels = .false.` keeps every level matrix-free (BJ also on the coarsest; no PETSc needed).
+  `coarse viscous discretization = "IP"` applies to all coarse levels.
+* Bug found (the cause of "BJ alone converges, BJ + coarse full matrix fails"): the class's matrix-free J·v used
+  `MF_JacVecMul` with eps = 1e-8(1+|x|), i.e. a round-off-dominated finite difference (R·A·P vs A_c differed by
+  56 % (IP) / 79 % (BR1), while R·P = I to 1e-16 and the coarse evaluations leave no state behind). Replaced by the
+  Walker–Pernice step used by the outer GMRES, with Ur and F(Ur) cached per level. It was not the BR1/IP switch.
+* Linear study from L_bj (GMRES its / solve time; BJ 9 / 15 s and 59 / 27 s):
+
+  | levels (coarse solve)        | dt = 1e-2   | dt = 5e-2    |
+  |------------------------------|-------------|--------------|
+  | 4 -> 0 IP (LU)               | 11 / 24 s   | 93 / 119 s   |
+  | 4 -> 0 BR1 (LU)              | 14 / 30 s   | 300          |
+  | 4 -> 2 -> 0 IP (GAMG)        | 7 / 26 s    | 300          |
+  | 4 -> 2 -> 0 IP (LU)          | 6 / 24 s    | 33 / 66 s    |
+  | 4 -> 2 -> 0 BR1 (GAMG)       | 20 / 41 s   | 300          |
+  | 4 -> 3 -> 2 -> 1 -> 0 IP (GAMG) | 6 / 34 s | 300          |
+
+  The 2-level case reproduces the old two-level preconditioner (11 / 94), which validates the class. Three levels with
+  IP lower the iterations (6–7 vs 9; 33 vs 59) but one V-cycle with a single BJ sweep per level costs more than the saved
+  iterations; at large dt one GAMG V-cycle on p = 0 is too weak (the exact LU converges). The two-level p_c = 2 + ILU(0)
+  (5 / 19 its) is still the strongest per iteration.
+* CI on PR 181: all failures were compile errors (IP/SA symbols in NS builds, IRHO/IRHOE in iNS/MU builds) -> guarded.
+  The NSSA IP unit test failed (3e-4): the scalar-penalty Jacobian read the face viscosities `mu_NS`, which hold the
+  last residual evaluation's state (the test deliberately leaves stale faces); now computed from the current face states.
+  New unit-test controls: `AnalyticalJacobian_NSSA_P0_IP`, `AnalyticalJacobian_NSSA_P0_WallModel` (p = 0, 8e-8).
+  New regression control: `CylinderIP_BDF2_MLPMG.control` (multilevel p-MG, matrix-free levels, no PETSc).
+
 ### 25. IP on the coarse level (per-mesh viscous scheme), exact IP Jacobian, p-MG as JFNK preconditioner (2026-12-10)
 * Per-mesh viscous scheme (commit 6b76fcb): `coarse viscous discretization = "IP"` on the p-MG coarse sem and the
   coarsest FAS level; BR1 on the fine level.

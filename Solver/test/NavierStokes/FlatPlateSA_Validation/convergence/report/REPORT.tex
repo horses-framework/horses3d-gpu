@@ -866,6 +866,37 @@ block-ILU or Block-Jacobi, IP at $p=0$ with GAMG), which combines the good coars
 solve; understanding why the $p$-MG runs reject so many steps (the solves themselves are accurate); and FAS-JFNK with IP on
 \emph{all} coarse levels ($p=1$--3), now that the IP Jacobian is exact.
 
+\subsection{Multilevel linear $p$-multigrid preconditioner}\label{sec:mlpmg}
+The unmaintained linear multigrid class (\kw{LinearMultigridSolverClass}), which already had the $p$-transfer operators and the
+coarse-grid correction, is now available as a JFNK preconditioner (\kw{preconditioner = "multilevel p-multigrid"}): one V-cycle per
+GMRES iteration, levels from \kw{multigrid levels} and \kw{define levels x/y/z}. All levels except the coarsest are matrix-free and
+smoothed with Block-Jacobi (analytical diagonal blocks only, \kw{pre/post smooths}); only the coarsest level assembles the full
+Jacobian, solved with PETSc (\kw{pmg coarse petsc options}: GAMG, ILU(0), LU). With \kw{pmg matrix-based coarse levels = .false.}
+every level is matrix-free and PETSc is not needed. \kw{coarse viscous discretization = "IP"} applies to all coarse levels.
+
+\paragraph{A bug, not the BR1/IP switch.} The first version needed 300 GMRES iterations where Block-Jacobi alone needed 9. Coarse-level
+evaluations left no state behind and $RP=I$ to $10^{-16}$, but $RAP$ and $A_c$ differed by 56\,\% (IP) and 79\,\% (BR1). The class's
+matrix-free product used a finite-difference step $\epsilon=10^{-8}(1+|x|)$, small enough to be dominated by round-off. It now uses the
+Walker--Pernice step of the outer GMRES, with the linearization state $(U_r, F(U_r))$ cached on each level.
+
+\paragraph{Linear study} (one Newton step from L\_bj; GMRES iterations / solve time; Block-Jacobi: 9 / 15\,s and 59 / 27\,s):
+\begin{center}\small
+\begin{tabular}{lll}\toprule
+levels (coarse solve) & $\Delta t=10^{-2}$ & $\Delta t=5\times10^{-2}$\\\midrule
+$4\to0$ IP (LU) & 11 / 24\,s & 93 / 119\,s\\
+$4\to0$ BR1 (LU) & 14 / 30\,s & 300\\
+$4\to2\to0$ IP (GAMG) & 7 / 26\,s & 300\\
+$4\to2\to0$ IP (LU) & \textbf{6} / 24\,s & \textbf{33} / 66\,s\\
+$4\to2\to0$ BR1 (GAMG) & 20 / 41\,s & 300\\
+$4\to3\to2\to1\to0$ IP (GAMG) & 6 / 34\,s & 300\\\bottomrule
+\end{tabular}
+\end{center}
+The two-level case reproduces the earlier two-level preconditioner (11 / 94 iterations), which validates the class. With IP on the
+coarse levels, three levels cut the iterations (6 vs 9; 33 vs 59), but a V-cycle with one Block-Jacobi sweep per level costs
+more than the iterations it saves, and at large $\Delta t$ one GAMG V-cycle on $p=0$ is too weak (the exact coarse solve converges).
+BR1 on the coarse levels is again worse than Block-Jacobi. Next: more smoothing sweeps or block-ILU on the intermediate level, and
+several GAMG cycles (or GMRES-GAMG) on $p=0$.
+
 %==================================================================================================
 \section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}
 %==================================================================================================

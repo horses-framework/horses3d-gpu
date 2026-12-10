@@ -41,7 +41,8 @@ unittest: ./bin/$(PROG_UNITTEST)
 PROG_UNITTEST_NSSA := TestAnalyticalJacobian_nssa
 CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control \
                       AnalyticalJacobian_NSSA_WallModel.control AnalyticalJacobian_NSSA_WallModel_BR1.control \
-                      AnalyticalJacobian_NSSA_BR1_NonUniform.control
+                      AnalyticalJacobian_NSSA_BR1_NonUniform.control \
+                      AnalyticalJacobian_NSSA_P0_IP.control AnalyticalJacobian_NSSA_P0_WallModel.control
 CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control
 NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
 OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o

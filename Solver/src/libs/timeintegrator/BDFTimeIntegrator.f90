@@ -805,10 +805,12 @@ contains
       x = linsolver % GetX()
       n = size(x) / NCONS
       rmax = 0.0_RP
+#if defined(NAVIERSTOKES)
       do i = 0, n-1
          rmax = max(rmax, abs(x(i*NCONS+IRHO )) / abs(sem % mesh % storage % Q(i*NCONS+IRHO )), &
                           abs(x(i*NCONS+IRHOE)) / abs(sem % mesh % storage % Q(i*NCONS+IRHOE)))
       end do
+#endif
       glob = rmax
 #ifdef _HAS_MPI_
       if (MPI_Process % doMPIAction) call mpi_allreduce(rmax, glob, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD, ierr)

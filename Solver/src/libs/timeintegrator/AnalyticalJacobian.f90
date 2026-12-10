@@ -218,6 +218,9 @@ contains
 !
 !     Construct specific storage
 !     --------------------------
+      ! (the storage belongs to the mesh: a second Jacobian object on the same mesh, e.g. the finest level of a
+      !  multigrid preconditioner of a GMRES that has its own Jacobian, reuses it)
+      if ( .not. mesh % storage % anJacobian ) then
       ! Global storage
       mesh % storage % anJacobian = .TRUE.
       ! Elements:
@@ -233,6 +236,7 @@ contains
          call mesh % faces(fID) % storage % ConstructAnJac (NDIM)
       end do
 !$omp end parallel do
+      end if
       
       !TODO: Add conformity check
       
@@ -278,7 +282,9 @@ contains
       nelem = size(sem % mesh % elements)
 !
 !     Viscous scheme of this mesh (per-mesh viscous discretization)
+#if defined(NAVIERSTOKES) && !defined(MULTIPHASE)
       if (flowIsNavierStokes) call SelectViscousDiscretization(sem % mesh % viscousScheme)
+#endif
 !
 !     BR1: only the diagonal blocks, with Gauss-Lobatto nodes (MPI faces: one-time exchange)
 !     ------------------------------------------------------------------------------
@@ -1229,8 +1235,10 @@ contains
       !--------------------------------------------
 
       beta  = 0._RP
+#if defined(SPALARTALMARAS)
 !     IP boundary penalty: the external state must follow the (perturbed) interior state
       if ( IP_BoundaryPenalty .and. ViscousIsIP() ) call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
+#endif
 
       do zonefID = 1, mesh % zones(zoneID) % no_of_faces
          fID = mesh % zones(zoneID) % faces(zonefID)
@@ -1250,6 +1258,7 @@ contains
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                           + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+#if defined(SPALARTALMARAS)
             if ( IP_BoundaryPenalty .and. IP_TensorPenalty .and. ViscousIsIP() ) then
                gradQ(:,IX) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IX,i,j)
                gradQ(:,IY) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IY,i,j)
@@ -1262,6 +1271,7 @@ contains
                f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
                            * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
             end if
+#endif
          end do              ; end do
          end associate
          !$acc update device(mesh % faces(fID) % storage(1) % Q)

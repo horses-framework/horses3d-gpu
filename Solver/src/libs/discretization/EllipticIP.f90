@@ -964,6 +964,7 @@ flux )
          real(kind=RP), DIMENSION(NCONS,NCONS,NDIM)      :: dfdqB
          real(kind=RP), DIMENSION(NCONS)                 :: Qbar, Gjump
          real(kind=RP)                                   :: muS, kappaS, etaS, dmuS(NCONS), dkappaS(NCONS), detaS(NCONS)
+         real(kind=RP)                                   :: mu1, kappa1, eta1, mu2, kappa2, eta2
          real(kind=RP), parameter :: SideSign(2) = (/ 1._RP, -1._RP /)
          real(kind=RP) :: mu, sigma
          integer :: i,j    ! Face coordinate counters
@@ -1039,14 +1040,16 @@ flux )
                      dFStar_dq = dFStar_dq + 0.5_RP * self % PenaltyParameter(f) * f % geom % jacobian(i,j) * dfdqB(:,:,m) * nHat(m)
                   end do
                else
-!              RANS: penalty with the local viscosities (frozen: their dependence on q is neglected)
-               sigma = self % PenaltyParameter(f) * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j))
+!              RANS: penalty with the local viscosities, evaluated at the current face states (the
+!              face storage mu_NS may hold the viscosities of the last residual evaluation)
+               call SA_Viscosities(f % storage(1) % Q(:,i,j), mu1, kappa1, eta1)
+               call SA_Viscosities(f % storage(2) % Q(:,i,j), mu2, kappa2, eta2)
+               sigma = self % PenaltyParameter(f) * 0.5_RP * (mu1 + mu2)
                do n = 1, NCONS
                   dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
                end do
                dFStar_dq(IRHOTHETA,IRHOTHETA) = dFStar_dq(IRHOTHETA,IRHOTHETA) + SideSign(side) * f % geom % jacobian(i,j) &
-                    * self % PenaltyParameter(f) * ( 0.5_RP * (f % storage(1) % mu_NS(3,i,j) + f % storage(2) % mu_NS(3,i,j)) &
-                                                   - 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) )
+                    * self % PenaltyParameter(f) * ( 0.5_RP * (eta1 + eta2) - 0.5_RP * (mu1 + mu2) )
 !              Dependence of the face viscosities on this side's state: -sigma_IP [[Q]] (1/2) dmu/dQ (eta for rho*nuTilde)
                call SA_Viscosities(f % storage(side) % Q(:,i,j), muS, kappaS, etaS, dmuS, dkappaS, detaS)
                Gjump = f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)
