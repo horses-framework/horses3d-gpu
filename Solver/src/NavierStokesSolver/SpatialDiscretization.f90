@@ -18,6 +18,7 @@ module SpatialDiscretization
       use FluidData
       use RotationData
       use RotaryFaceRotations
+      use SpatialDiscretizationSRF
       use VariableConversion, only: NSGradientVariables_STATE, GetNSViscosity, NSGradientVariables_ENTROPY, &
                                     GetGradientValues_f, NSGradientVariables_ENERGY, get_laminar_mu_kappa, &
                                     set_getVelocityGradients
@@ -64,6 +65,9 @@ module SpatialDiscretization
          character(len=*), parameter      :: gradient_variables_key = "gradient variables"
          character(len=LINE_LENGTH)       :: gradient_variables
          real(RP)                         :: hnmin, hnmax
+         real(kind=RP)                    :: omega_magnitude
+         real(kind=RP)                    :: omega_nondim(NDIM)
+         type(RefValues_t)                :: refValues_updated
 
          if (.not. sem % mesh % child) then ! If this is a child mesh, all these constructs were already initialized for the parent mesh
 
@@ -79,7 +83,24 @@ module SpatialDiscretization
                write(STD_OUT,'(/)')
             end if
 
-            call DescribeRotation(CountRotaryFaces(sem % mesh))
+            omega_magnitude = 0.0_RP
+            if (rotationParams % srfEnabled) then
+               if (.not. controlVariables % containsKey("rotation rate")) then
+                  write(STD_OUT,'(A)') 'Rotating reference frame: "rotation rate" is missing in the control file.'
+                  errorMessage(STD_OUT)
+                  error stop
+               end if
+               omega_magnitude = controlVariables % doublePrecisionValueForKey("rotation rate")
+               omega_nondim = omega_magnitude * rotationParams % axis * Lref / refValues % V
+               call SetSRF(omega_nondim)
+
+               ! Update refValues with omega
+               refValues_updated = refValues
+               refValues_updated % omega = omega_nondim
+               call SetRefValues(refValues_updated)
+            end if
+
+            call DescribeRotation(omega_magnitude, CountRotaryFaces(sem % mesh))
    !
    !        Initialize inviscid discretization
    !        ----------------------------------
@@ -478,9 +499,17 @@ module SpatialDiscretization
 !
          select type ( HyperbolicDiscretization )
          type is (StandardDG_t)
-            call TimeDerivative_VolumetricContribution(mesh)         
+            if (rotationParams % srfEnabled) then
+               call TimeDerivative_VolumetricContribution_SRF(mesh)
+            else
+               call TimeDerivative_VolumetricContribution(mesh)         
+            end if
          type is (SplitDG_t)
+            if (rotationParams % srfEnabled) then
+               call TimeDerivative_VolumetricContribution_Split_SRF(mesh)
+            else
                call TimeDerivative_VolumetricContribution_Split(mesh)
+            end if
          end select
 
 #if defined(_HAS_MPI_)
@@ -625,6 +654,19 @@ module SpatialDiscretization
 #endif
             ! for the sponge, loops are in the internal subroutine as values are precalculated
 !            call sponge % addSource(mesh)
+            if (rotationParams % srfEnabled) then
+!$omp do schedule(runtime) private(i,j,k)
+               !$acc parallel loop gang present(mesh) async(1)
+               do eID = 1, mesh % no_of_elements
+                  !$acc loop vector collapse(3)
+                  do k = 0, mesh % elements(eID) % Nxyz(3)   ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                     call Source_Rotref(mesh % elements(eID) % storage % Q(:,i,j,k), rotationParams % omega, mesh % elements(eID) % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end do
+               !$acc end parallel loop
+!$omp end do
+            end if
+
             call ForcesFarm(farm, mesh, t)
             call channelSource(mesh)
 !
@@ -949,6 +991,11 @@ module SpatialDiscretization
                   call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, e % storage % S_NS(:,i,j,k), thermodynamics, dimensionless, refValues)
                   call randomTrip % getTripSource( e % geom % x(:,i,j,k), e % storage % S_NS(:,i,j,k) )
                end do                  ; end do                ; end do
+               if (rotationParams % srfEnabled) then
+                  do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+                        call Source_Rotref(e % storage % Q(:,i,j,k), rotationParams % omega, e % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end if
                end associate
             end do
 !$omp end do
@@ -1179,6 +1226,11 @@ module SpatialDiscretization
                   call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, e % storage % S_NS(:,i,j,k), thermodynamics, dimensionless, refValues)
                   call randomTrip % getTripSource( e % geom % x(:,i,j,k), e % storage % S_NS(:,i,j,k) )
                end do                  ; end do                ; end do
+               if (rotationParams % srfEnabled) then
+                  do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+                        call Source_Rotref(e % storage % Q(:,i,j,k), rotationParams % omega, e % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end if
                end associate
             end do
 !$omp end do
@@ -1259,6 +1311,8 @@ module SpatialDiscretization
          real(kind=RP) :: viscousContravariantFlux ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: AviscContravariantFlux   ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: contravariantFlux        ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
+         real(kind=RP) :: cartesianFlux(1:NCONS, 1:NDIM)
+         integer       :: i, j, k
 
 !
 !        *************************************
@@ -1267,7 +1321,22 @@ module SpatialDiscretization
 !
 !        Compute inviscid contravariant flux
 !        -----------------------------------
-         call HyperbolicDiscretization % ComputeInnerFluxes ( e , EulerFlux, inviscidContravariantFlux )
+         if (rotationParams % srfEnabled) then
+            do k = 0, e%Nxyz(3); do j = 0, e%Nxyz(2); do i = 0, e%Nxyz(1)
+               call EulerFlux_Rotref(e % storage % Q(:,i,j,k), e % geom % x(:,i,j,k), rotationParams % omega, rotationParams % center, cartesianFlux)
+               inviscidContravariantFlux(:,i,j,k,IX) = cartesianFlux(:,IX) * e % geom % jGradXi(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradXi(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradXi(IZ,i,j,k)
+               inviscidContravariantFlux(:,i,j,k,IY) = cartesianFlux(:,IX) * e % geom % jGradEta(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradEta(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradEta(IZ,i,j,k)
+               inviscidContravariantFlux(:,i,j,k,IZ) = cartesianFlux(:,IX) * e % geom % jGradZeta(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradZeta(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradZeta(IZ,i,j,k)
+            end do; end do; end do
+         else
+            call HyperbolicDiscretization % ComputeInnerFluxes ( e , EulerFlux, inviscidContravariantFlux )
+         end if
 !
 !        Compute viscous contravariant flux
 !        ----------------------------------
@@ -1604,14 +1673,28 @@ module SpatialDiscretization
 
          call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
 
-         call RiemannSolver_Selector(fc % Nf(1), &
-                                     fc % Nf(2), &
-                                     fc % storage(1) % Q, &
-                                     fc % storage(2) % Q, &
-                                     fc % geom % normal, &
-                                     fc % geom % t1, &
-                                     fc % geom % t2, &
-                                     fc % storage(1) % FStar )
+         if (rotationParams % srfEnabled) then
+            call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
+                                              Ny = fc % Nf(2), &
+                                              QLeft = fc % storage(1) % Q, &
+                                              QRight = fc % storage(2) % Q, &
+                                              nHat = fc % geom % normal, &
+                                              t1 = fc % geom % t1, &
+                                              t2 = fc % geom % t2, &
+                                              x = fc % geom % x, &
+                                              omega = rotationParams % omega, &
+                                              x0 = rotationParams % center, &
+                                              flux = fc % storage(1) % FStar)
+         else
+            call RiemannSolver_Selector(fc % Nf(1), &
+                                        fc % Nf(2), &
+                                        fc % storage(1) % Q, &
+                                        fc % storage(2) % Q, &
+                                        fc % geom % normal, &
+                                        fc % geom % t1, &
+                                        fc % geom % t2, &
+                                        fc % storage(1) % FStar )
+         end if
 
 !        ------------------------
 !        Multiply by the Jacobian
@@ -1679,14 +1762,28 @@ module SpatialDiscretization
 
          call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
 
-         call RiemannSolver_Selector(fc % Nf(1), &
-                                     fc % Nf(2), &
-                                     fc % storage(1) % Q, &
-                                     fc % storage(2) % Q, &
-                                     fc % geom % normal, &
-                                     fc % geom % t1, &
-                                     fc % geom % t2, &
-                                     fc % storage(1) % FStar )
+         if (rotationParams % srfEnabled) then
+            call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
+                                              Ny = fc % Nf(2), &
+                                              QLeft = fc % storage(1) % Q, &
+                                              QRight = fc % storage(2) % Q, &
+                                              nHat = fc % geom % normal, &
+                                              t1 = fc % geom % t1, &
+                                              t2 = fc % geom % t2, &
+                                              x = fc % geom % x, &
+                                              omega = rotationParams % omega, &
+                                              x0 = rotationParams % center, &
+                                              flux = fc % storage(1) % FStar)
+         else
+            call RiemannSolver_Selector(fc % Nf(1), &
+                                        fc % Nf(2), &
+                                        fc % storage(1) % Q, &
+                                        fc % storage(2) % Q, &
+                                        fc % geom % normal, &
+                                        fc % geom % t1, &
+                                        fc % geom % t2, &
+                                        fc % storage(1) % FStar )
+         end if
 
 !        ------------------------
 !        Multiply by the Jacobian
@@ -1871,40 +1968,44 @@ module SpatialDiscretization
          CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))                             
 !$omp end single
          
+         if (rotationParams % srfEnabled) then
+            call computeBoundaryFlux_SRF(mesh, zoneID)
+         else
 !$omp do schedule(runtime)
-         !$acc parallel loop gang present(mesh) async(1)
-         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
-            fID =  mesh % zones(zoneID) % faces(zonefID)
+            !$acc parallel loop gang present(mesh) async(1)
+            do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+               fID =  mesh % zones(zoneID) % faces(zonefID)
 
-            call RiemannSolver_Selector(Nx = mesh % faces(fID) % Nf(1), &
-                                        Ny = mesh % faces(fID) % Nf(2), &
-                                        QLeft  = mesh % faces(fID) % storage(1) % Q, &
-                                        QRight = mesh % faces(fID) % storage(2) % Q, &
-                                        nHat   = mesh % faces(fID) % geom % normal, &
-                                        t1     = mesh % faces(fID) % geom % t1, &
-                                        t2     = mesh % faces(fID) % geom % t2, &
-                                        flux   = mesh % faces(fID) % storage(1) % FStar )
+               call RiemannSolver_Selector(Nx = mesh % faces(fID) % Nf(1), &
+                                           Ny = mesh % faces(fID) % Nf(2), &
+                                           QLeft  = mesh % faces(fID) % storage(1) % Q, &
+                                           QRight = mesh % faces(fID) % storage(2) % Q, &
+                                           nHat   = mesh % faces(fID) % geom % normal, &
+                                           t1     = mesh % faces(fID) % geom % t1, &
+                                           t2     = mesh % faces(fID) % geom % t2, &
+                                           flux   = mesh % faces(fID) % storage(1) % FStar )
 !           ------------------------
 !           Multiply by the Jacobian
 !           ------------------------
-            !$acc loop vector collapse(2)
-            do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1)
-               !$acc loop seq
-               do eq = 1, NCONS
-                  mesh % faces(fID) % storage(1) % FStar(eq,i,j) = (mesh % faces(fID) % storage(1) % FStar(eq,i,j)  - &
-                                                                    mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * &
-                                                                    mesh % faces(fID) % geom % jacobian(i,j)
-               enddo
-            end do ;  end do
+               !$acc loop vector collapse(2)
+               do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1)
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % faces(fID) % storage(1) % FStar(eq,i,j) = (mesh % faces(fID) % storage(1) % FStar(eq,i,j)  - &
+                                                                       mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * &
+                                                                       mesh % faces(fID) % geom % jacobian(i,j)
+                  enddo
+               end do ;  end do
 !
 !           ---------------------------
 !           Return the flux to elements
 !           ---------------------------
 !
-            call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
-         enddo
-         !$acc end parallel loop 
+               call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
+            enddo
+            !$acc end parallel loop 
 !$omp end do
+         end if
       enddo
       
       !$acc wait
@@ -1946,36 +2047,6 @@ module SpatialDiscretization
             enddo
       
       end subroutine ViscousFlux_selector
-
-      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-!
-!        ------------------------------------------------------------------
-!        Viscous flux computed from the gradients of the gradient variables
-!        selected by the user (grad_vars)
-!        ------------------------------------------------------------------
-!
-         !$acc routine seq
-         implicit none
-         integer,       intent(in)  :: nEqn, nGradEqn
-         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
-         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
-         real(kind=RP), intent(in)  :: mu
-         real(kind=RP), intent(in)  :: beta
-         real(kind=RP), intent(in)  :: kappa
-         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
-
-         select case (grad_vars)
-         case (GRADVARS_ENTROPY)
-            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case (GRADVARS_ENERGY)
-            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case default
-            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         end select
-
-      end subroutine ViscousFlux_GradVars
 
       subroutine IBM_MaskVelocity( this, Q, nEqn, STLNum, x, t, Q_target ) 
          !$acc routine seq
