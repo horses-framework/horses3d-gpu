@@ -14,6 +14,22 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 25. IP on the coarse level (per-mesh viscous scheme), exact IP Jacobian, p-MG as JFNK preconditioner (2026-12-10)
+* Per-mesh viscous scheme (commit 6b76fcb): `coarse viscous discretization = "IP"` on the p-MG coarse sem and the
+  coarsest FAS level; BR1 on the fine level.
+* Jacobian validation (TestAnalyticalJacobian, Box27): IP p = 0 had 2.8e-2 / 1.2e-2 (diag / neighbour) errors: the
+  tensor-penalty Jacobian froze dF/dgradQ at the side state and missed dF/dQbar. Fixed (viscosities at Qbar):
+  7.6e-8 / 2.3e-8 (also with wall model; NIPG/IIPG identical at p = 0); p = 2 Gauss 1e-7. BR1 p = 0: 7.8e-8 / 1.2e-3.
+  The p = 0 test state is shifted off element centres (equal LxF wave speeds -> kinks).
+* Linear study from L_bj (GMRES its, dt 1e-2 / 5e-2): BJ 9/59; p-MG pc=0 BR1/IP GAMG 18/300, 13/300; exact LU pc=0 BR1/IP
+  14/300, 11/94; pc=1 9/201, 7/48; pc=2 IP 4/14; pc=2 IP + ILU(0) 5/19; GAMG at pc=1,2 fails. IP >> BR1 on the coarse level;
+  p = 0 too coarse from N = 4.
+* Nonlinear, from L_bj (1 h): BJ 0.11; p-MG pc=2 IP ILU 0.043 (but turb 82, dt 3–8e-3 after many "residual increased"
+  rejections); pc=0 IP GAMG 1.2; pc=1 IP ILU 3.7; FAS-JFNK IP 1.7.
+* Whole runs (2 h): P 2.4e-4; F1 1.6e-2; FAS-JFNK with IP at p = 0: 0.075 (16/65 fine corrections accepted; BR1 at
+  p = 0 stalled at 0.5); p-MG pc=0 IP 1.5; p-MG pc=2 IP ILU 200 (stuck in the start-up).
+* Next: 3-level linear p-MG 4 -> 2 (IP, ILU/BJ) -> 0 (IP, GAMG); FAS-JFNK with IP on all coarse levels.
+
 ### 24. FAS 4 -> 0 with JFNK smoother, and p-multigrid preconditioner with p = 0 + GAMG (2026-12-10)
 `mg smoother = JFNK` (commits 6df328c, 4d7ee42): own GMRES per level, one BDF1 Newton step per sweep, Block-Jacobi,
 PETSc GAMG-ILU at p = 0, SER control per V-cycle, residual refreshed after each sweep, coarse-correction safeguard.
