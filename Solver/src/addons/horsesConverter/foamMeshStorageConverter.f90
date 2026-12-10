@@ -434,7 +434,7 @@ MODULE foamMeshStorageConverter
 		end subroutine
 !
 !////////////////////////////////////////////////////////////////////////
-!   This subroutine handle one spectral element´s nodes and construct the foamMesh faces
+!   This subroutine handle one spectral elementÂ´s nodes and construct the foamMesh faces
 !
 !
         SUBROUTINE finiteElementFacesSet(CellPoints,N,eID,boundaryFace, faceSharedCount, faceUnsharedCount, self)
@@ -884,15 +884,17 @@ MODULE foamMeshStorageConverter
             INTEGER        , ALLOCATABLE :: perm(:), permT(:)
             INTEGER(KIND=8), ALLOCATABLE :: key(:), keyT(:)
             INTEGER(KIND=8)              :: ic(3)
-            REAL(KIND=RP)                :: x(3), xa(3), shift
+            REAL(KIND=RP)                :: x(3), xa(3), shift(3)
             REAL(KIND=RP)  , PARAMETER   :: h = 1.0e-6_RP
 
             IF (nList .le. 0) RETURN
             ALLOCATE(key(nList), keyT(nList), perm(nList), permT(nList))
 
-            DO pass = 1, 2
+            DO pass = 0, 7
                 shift = 0.0_RP
-                IF (pass .eq. 2) shift = 0.5_RP
+                IF (BTEST(pass,0)) shift(1) = 0.5_RP
+                IF (BTEST(pass,1)) shift(2) = 0.5_RP
+                IF (BTEST(pass,2)) shift(3) = 0.5_RP
                 DO i = 1, nList
                     pa = list(i)
                     x  = mesh % elements (self % horsesPoints(pa) % eID) % xOut (:, self % horsesPoints(pa) % i, self % horsesPoints(pa) % j, self % horsesPoints(pa) % k)
