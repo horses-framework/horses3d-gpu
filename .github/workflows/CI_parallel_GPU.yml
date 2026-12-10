@@ -32,6 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Meshes repository and Gmsh (Python API), available to all the tests:
+      #   $HORSES3D_MESHES_DIR : clone of https://github.com/horses-framework/horses3d-meshes
+      #   $GMSH_PYTHON         : Python interpreter with the gmsh module, to run the mesh scripts
+      - name: Checkout horses3d-meshes
+        uses: actions/checkout@v4
+        with:
+          repository: horses-framework/horses3d-meshes
+          path: horses3d-meshes
+
+      - name: Install Gmsh
+        run: |
+          python3 -m venv "$RUNNER_TEMP/gmsh-venv"
+          "$RUNNER_TEMP/gmsh-venv/bin/pip" install -q gmsh
+          echo "HORSES3D_MESHES_DIR=$GITHUB_WORKSPACE/horses3d-meshes" >> $GITHUB_ENV
+          echo "GMSH_PYTHON=$RUNNER_TEMP/gmsh-venv/bin/python" >> $GITHUB_ENV
+
+
       # Modules and compiler paths. Sourced by the build steps on nibbler
       # and by every SLURM batch script on the compute node.
       - name: Create environment script
@@ -1075,6 +1092,103 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/CylinderSCWall
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWallFunction mpirun -np 2 --bind-to none ./horses3d.ns CylinderSCWallFunction.control
         if: '!cancelled()'
+
+#
+# 55) Single rotating reference frame blade
+# -----------------------------------------
+      - name: Generate SRFBlade mesh
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/srf-blade/srf_blade.py" -o MESH/SRFBlade.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh SRFBlade mpirun -np 2 --bind-to none ./horses3d.ns SRFBlade.control
+        if: '!cancelled()'
+
+#
+# 56) Single rotating reference frame with periodic revolution boundaries
+# -----------------------------------------------------------------------
+      - name: Generate SRFPeriodic mesh
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/SRFPeriodic.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh SRFPeriodic mpirun -np 2 --bind-to none ./horses3d.ns SRFPeriodic.control
+        if: '!cancelled()'
+
+#
+# 57) Periodic revolution boundaries
+# ----------------------------------
+      - name: Generate RotaryPeriodic mesh
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/RotaryPeriodic.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh RotaryPeriodic mpirun -np 2 --bind-to none ./horses3d.ns RotaryPeriodic.control
+        if: '!cancelled()'
+
+#
+# 58) Isentropic vortex in a single rotating reference frame
+# ----------------------------------------------------------
+      - name: Generate IsentropicVortexSRF mesh
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/isentropic-vortex/isentropic_vortex_2d.py" -o MESH/IsentropicVortexSRF.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh IsentropicVortexSRF mpirun -np 2 --bind-to none ./horses3d.ns IsentropicVortexSRF.control
+        if: '!cancelled()'
+
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################
