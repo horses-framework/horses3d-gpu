@@ -486,6 +486,7 @@ contains
       Me % matrixBased = (S_MATCOMP == JACOBIANCOMP_MB) .or. ( mbCoarse .and. (lvl == 1) .and. (no_levels > 1) )
       if ( checkJac .and. (lvl < no_levels) ) then
          call Me % NJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
+         Me % NJchk % preAllocate = .FALSE.   ! growing (list) storage: neighbours of neighbours, wall-model couplings
          call Me % AJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
       end if
       if ( Me % matrixBased ) then
@@ -1190,6 +1191,7 @@ contains
       call Jf % Assembly()
       mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
       call Jb % construct(num_of_Rows = n, withMPI = .false.)
+      call NJ % Configure(mesh, nEqn, Jb)
       call NJ % Compute(sem, nEqn, time, Jb, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = -EPSFD)
       call Jb % Assembly()
       mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
