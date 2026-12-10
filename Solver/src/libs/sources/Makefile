@@ -13,6 +13,7 @@ LIBOBJS_NS = ./build_ns/ActuatorLine.o \
 			 ./build_ns/TripForceClass.o \
 			 ./build_ns/SpongeClass.o \
 			 ./build_ns/ChannelForcing.o \
+			 ./build_ns/MMSSource.o \
 			 ./build_ns/RandomNumberGenerator.o
 		
 LIBOBJS_NSSA =  ./build_nssa/ActuatorLine.o \

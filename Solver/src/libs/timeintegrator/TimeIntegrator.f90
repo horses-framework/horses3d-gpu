@@ -474,6 +474,7 @@
       use WallFunctionDefinitions, only: useAverageV
       use WallFunctionConnectivity, only: Initialize_WallConnection, WallUpdateMeanV, useWallFunc
       use ChannelForcing, only: initializeChannel, updateChannel
+      use MMSSource, only: initializeMMSSource
 #endif
 #if defined(NAVIERSTOKES) || defined(INCNS) || defined(MULTIPHASE)
       use SpongeClass, only: sponge
@@ -551,6 +552,7 @@
       end if
       if (useTrip) call randomTrip % construct(sem % mesh, controlVariables)
       call initializeChannel(controlVariables)
+      call initializeMMSSource(controlVariables)
 #endif
 #if defined(NAVIERSTOKES) || defined(INCNS) || defined(MULTIPHASE)
       if(ActuatorLineFlag) then

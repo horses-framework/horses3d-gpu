@@ -410,6 +410,7 @@ module SpatialDiscretization
          use ActuatorLine, only: farm, ForcesFarm
          use SpongeClass, only: sponge
          use ChannelForcing, only: channelSource
+         use MMSSource, only: mmsSource
          use IBMClass, only: IBM_SourceTerm
          implicit none
          type(HexMesh)              :: mesh
@@ -672,6 +673,7 @@ module SpatialDiscretization
 
             call ForcesFarm(farm, mesh, t)
             call channelSource(mesh)
+            call mmsSource(mesh, t)
 !
 !           Add Particles source
 !           ********************
