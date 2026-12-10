@@ -237,7 +237,13 @@ module EllipticIP
 !
 !        The lifting of the solution jump is scaled by the IP variant (SIPG=-1, IIPG=0, NIPG=1).
 !        It is passed as a scalar so that the device kernels do not need to access self.
+!        TODO: iNS, multiphase and Cahn-Hilliard still use the BR1 face flux (Elliptic_RiemannSolver_acc
+!        is only used by NS), so they keep the previous lifting factor (1) until they are ported.
+#if defined(NAVIERSTOKES)
          IPfactor = real(self % IPmethod, kind=RP)
+#else
+         IPfactor = 1.0_RP
+#endif
 !
 !        *********************************
 !        Volume loops and prolong to faces
