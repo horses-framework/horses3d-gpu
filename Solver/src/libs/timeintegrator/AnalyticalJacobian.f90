@@ -277,6 +277,9 @@ contains
       
       nelem = size(sem % mesh % elements)
 !
+!     Viscous scheme of this mesh (per-mesh viscous discretization)
+      if (flowIsNavierStokes) call SelectViscousDiscretization(sem % mesh % viscousScheme)
+!
 !     BR1: only the diagonal blocks, with Gauss-Lobatto nodes (MPI faces: one-time exchange)
 !     ------------------------------------------------------------------------------
       isBR1 = .false.
@@ -1227,7 +1230,7 @@ contains
 
       beta  = 0._RP
 !     IP boundary penalty: the external state must follow the (perturbed) interior state
-      if ( IP_BoundaryPenalty ) call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
+      if ( IP_BoundaryPenalty .and. ViscousIsIP() ) call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
 
       do zonefID = 1, mesh % zones(zoneID) % no_of_faces
          fID = mesh % zones(zoneID) % faces(zonefID)
@@ -1247,7 +1250,7 @@ contains
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                           + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
-            if ( IP_BoundaryPenalty .and. IP_TensorPenalty ) then
+            if ( IP_BoundaryPenalty .and. IP_TensorPenalty .and. ViscousIsIP() ) then
                gradQ(:,IX) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IX,i,j)
                gradQ(:,IY) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IY,i,j)
                gradQ(:,IZ) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IZ,i,j)
@@ -1255,7 +1258,7 @@ contains
                f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
                            * (fv_3d(:,IX) * f % geom % normal(IX,i,j) + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                             + fv_3d(:,IZ) * f % geom % normal(IZ,i,j))
-            else if ( IP_BoundaryPenalty ) then
+            else if ( IP_BoundaryPenalty .and. ViscousIsIP() ) then
                f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
                            * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
             end if

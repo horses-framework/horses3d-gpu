@@ -16,6 +16,7 @@ module EllipticDiscretizations
    public   ELLIPTIC_BR1, ELLIPTIC_BR2, ELLIPTIC_IP
 #if defined(FLOW) && !defined(MULTIPHASE)
    public   Elliptic_RiemannSolver_acc
+   public   ViscousDiscretizationAlt, SelectViscousDiscretization, ViscousIsIP, CurrentViscousScheme
 #endif
 #ifdef FLOW
    public   ViscousDiscretization
@@ -28,6 +29,11 @@ module EllipticDiscretizations
 #ifdef FLOW
    class(EllipticDiscretization_t), allocatable  :: ViscousDiscretization
    !$acc declare create(ViscousDiscretization)
+!  Per-mesh viscous scheme: meshes with viscousScheme = 1 (e.g. the p = 0 level of a p-multigrid) use the alternate
+!  discretization ("coarse viscous discretization"). The two objects are swapped (move_alloc) when a mesh with
+!  another scheme is evaluated, so that every user of ViscousDiscretization sees the scheme of the current mesh.
+   class(EllipticDiscretization_t), allocatable  :: ViscousDiscretizationAlt
+   integer                                       :: CurrentViscousScheme = 0
 #endif
 #if defined(CAHNHILLIARD)
    class(EllipticDiscretization_t), allocatable  :: CHDiscretization
@@ -67,6 +73,31 @@ module EllipticDiscretizations
          end select
 
       end subroutine Elliptic_RiemannSolver_acc
+
+      subroutine SelectViscousDiscretization(scheme)
+         implicit none
+         integer, intent(in) :: scheme
+         class(EllipticDiscretization_t), allocatable :: tmp
+         if ( scheme == CurrentViscousScheme ) return
+         if ( .not. allocated(ViscousDiscretizationAlt) ) then
+            write(*,'(A)') 'SelectViscousDiscretization: a mesh requests the alternate viscous scheme, but "coarse viscous discretization" is not set'
+            error stop
+         end if
+         call move_alloc(ViscousDiscretization, tmp)
+         call move_alloc(ViscousDiscretizationAlt, ViscousDiscretization)
+         call move_alloc(tmp, ViscousDiscretizationAlt)
+         CurrentViscousScheme = scheme
+      end subroutine SelectViscousDiscretization
+
+      logical function ViscousIsIP()
+         implicit none
+         ViscousIsIP = .false.
+         if ( .not. allocated(ViscousDiscretization) ) return
+         select type (vd => ViscousDiscretization)
+         type is (InteriorPenalty_t)
+            ViscousIsIP = .true.
+         end select
+      end function ViscousIsIP
 #endif
 
 end module EllipticDiscretizations

@@ -77,6 +77,7 @@ MODULE HexMeshClass
          integer                                   :: numberOfFaces
          integer                                   :: nodeType
          integer                                   :: no_of_elements
+         integer                                   :: viscousScheme = 0   ! 0: "viscous discretization", 1: "coarse viscous discretization"
          integer                                   :: no_of_allElements
          integer                                   :: no_of_faces
          integer                                   :: dt_restriction = DT_FIXED     ! Time step restriction of last step (DT_FIXED -initial value-, DT_DIFF or DT_CONV)

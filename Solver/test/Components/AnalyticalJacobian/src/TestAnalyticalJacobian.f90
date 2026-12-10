@@ -433,6 +433,10 @@ contains
          associate( e => sem % mesh % elements(eID) )
          do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
             x   = e % geom % x(:,i,j,k)
+!           Order 0: the nodes are the element centres, where the period-3 fields take equal values on
+!           some neighbours (e.g. cos(a 0.5) = cos(a 2.5)): equal wave speeds make the Lax-Friedrichs
+!           constant max(lambda_L, lambda_R) non-differentiable. Shift the sampling point to avoid it.
+            if ( maxval(e % Nxyz) == 0 ) x = x + [0.131_RP, 0.293_RP, 0.071_RP]
             rho = 1.0_RP + 0.15_RP * sin(a(1)*x(1)) * cos(a(2)*x(2)) + 0.05_RP * sin(a(3)*x(3))
 !           The velocity components never vanish: |v·n| in the Lax-Friedrichs constant is not
 !           differentiable at v·n = 0, where finite differences and the Jacobian legitimately differ

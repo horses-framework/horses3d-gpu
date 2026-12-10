@@ -767,6 +767,10 @@ module FASMultigridClass
          Solver % computeA = .TRUE.
       end if
 
+!     Coarsest level with its own viscous scheme ("coarse viscous discretization", e.g. IP at p = 0)
+      if ( (lvl == 1) .and. (MGlevels > 1) .and. controlVariables % containsKey("coarse viscous discretization") ) &
+         Solver % p_sem % mesh % viscousScheme = 1
+
       if (Smoother == JFNK_SMOOTHER) then
          Solver % computeA = .false.
          call JFNK_ConstructLinSolver(Solver, lvl, controlVariables)

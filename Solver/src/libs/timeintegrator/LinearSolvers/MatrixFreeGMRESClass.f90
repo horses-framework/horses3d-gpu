@@ -1551,6 +1551,8 @@ contains
          call this % pmgSem % construct(controlVariables = controlVariables, Nx_ = Ncx, Ny_ = Ncy, Nz_ = Ncz, &
                                         success = success, ChildSem = .TRUE.)
          if ( .not. success ) error stop 'p-multigrid: problem creating the coarse sem'
+!        Coarse level with its own viscous scheme ("coarse viscous discretization", e.g. IP)
+         if ( controlVariables % containsKey("coarse viscous discretization") ) this % pmgSem % mesh % viscousScheme = 1
          do zID = 1, size(mesh % zones)
             this % pmgSem % mesh % zones(zID) % useWallFunction = mesh % zones(zID) % useWallFunction
          end do
