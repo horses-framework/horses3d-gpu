@@ -116,7 +116,6 @@ MODULE foamResultVTKStorageConverter
 !        Read Points Location
 !        --------------------
 		 CALL read2DVTKData(self % x, fid, self % nPoints, 3)		
-		 CALL vtkCheckPoints("after reading the points", self % x % data)
 		 write(STD_OUT,'(30X,A,A30)') "->","Points data loaded"	
 !
 !        Read Data 
@@ -190,7 +189,6 @@ MODULE foamResultVTKStorageConverter
 									+ self % Q(4,i) * self % U % data(3,i) )
 		   end do 
 		
-		CALL vtkCheckPoints("end of the VTK loading", self % x % data)
 		write(STD_OUT,'(10X,A,A)') "Finish Loading VTK Results"
 
       END SUBROUTINE constructVTKResult
@@ -200,17 +198,6 @@ MODULE foamResultVTKStorageConverter
 !     --------------------------------------------
 !     Abort with a message about the VTK format
 !     --------------------------------------------
-!     Debug: number of points with y < -1e-6 (there should be none in a half-model) and one sample point
-      SUBROUTINE vtkCheckPoints(label, pts)
-		IMPLICIT NONE
-		CHARACTER(len=*), INTENT(in) :: label
-		REAL(KIND=RP)   , INTENT(in) :: pts(:,:)
-		write(STD_OUT,'(15X,A,A,A,I10,A,3ES13.5)') "check ", label, ": points with y<-1e-6 = ", count(pts(2,:).lt.-1.0e-6_RP), &
-		                                           "; point 89212 = ", pts(:,min(89212,size(pts,2)))
-      END SUBROUTINE vtkCheckPoints
-!
-!////////////////////////////////////////////////////////////////////////
-!
       SUBROUTINE vtkFormatError(what)
 		IMPLICIT NONE
 		CHARACTER(len=*), INTENT(in) :: what
