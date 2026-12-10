@@ -185,7 +185,11 @@ jobs:
           ./horses2plt MESH/CylinderOneSample_0000000000.hmesh RESULTS/CylinderOneSample.stats.hsol \
                        --dimensionless --output-variables=gradV
           ./check_tec.sh RESULTS/CylinderOneSample.stats.tec ORDERED u_x v_x w_x u_y v_y w_y u_z v_z w_z
-          ../mergeStatistics/compare_tec.py RESULTS/CylinderOneSample_0000000001.tec RESULTS/CylinderOneSample.stats.tec 1.0e-10
+          # Stats2Plt.f90 writes the statistics .tec with only 5 significant digits
+          # (PRECISION_FORMAT "(E13.5)"), unlike the full-precision solution .tec
+          # (Solution2Plt.f90, "(E18.10)"), hence the tolerance (see the sibling
+          # "has gradients" test above).
+          ../mergeStatistics/compare_tec.py RESULTS/CylinderOneSample_0000000001.tec RESULTS/CylinderOneSample.stats.tec 1.0e-4
         if: '!cancelled()'
 
       - name: Statistics legacy - "legacy stats = .true." must match the current format (control file)
