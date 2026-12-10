@@ -23,9 +23,15 @@ plt.rcParams.update({'font.size': 9.5, 'axes.edgecolor': '#999', 'xtick.color': 
 def load(chain):
     T, X, U, off = [], [], [], 0.0
     for d in chain:
+        maxit = None
+        if ':' in d:                      # 'dir:it' = segment cut at iteration it (its last autosave)
+            d, maxit = d.split(':'); maxit = int(maxit)
         try:
             r = parse(D + d + '/run.log')
             t, x, u = r['t'], r['xm'], r['tu']
+            if maxit is not None:
+                n = sum(1 for i in r['it'] if i <= maxit)
+                t, x, u = t[:n], x[:n], u[:n]
             if not t:
                 t, x, u, _, _ = lparse(D + d + '/run.log')
         except FileNotFoundError:
@@ -205,3 +211,20 @@ ip_steps('ip_variants.png', 'SIPG / NIPG / IIPG (corrected q̂ Jacobian), Gauss 
     ('SIPG, Gauss-Lobatto', 'IPq_SIPG_L', C[0], '--'), ('NIPG, Gauss-Lobatto', 'IPq_NIPG_L', C[1], '--'),
     ('IIPG, Gauss-Lobatto', 'IPq_IIPG_L', C[2], '--'),
 ])
+
+# 10. FAS p-multigrid N = 4 -> 0 with JFNK smoothing, and the linear two-level p-multigrid preconditioner
+#     with a p = 0 coarse level (GAMG), vs the current SER runs; M1 from the common N = 1 start-up
+figure('fas_jfnk.png', 'FAS p-multigrid 4 → 0 with JFNK smoother vs SER (M1, from the N = 1 start-up; segments chained after a container restart)', [
+    ('SER, N = 1 → 4 (F1)', ['F1_M1_bj', 'F1c_M1_bj'], GREY, '-'),
+    ('SER, N = 1 → 2 → 4 (P, current best)', ['P_M1_n2'], C[0], '-'),
+    ('FAS-JFNK 4→0, GAMG at p = 0, N = 1 → 4', ['JF_M1_amg:3080', 'JF_M1_amgc'], C[1], '-'),
+    ('FAS-JFNK, N = 1 → 2 (SER) → 4', ['JF_M1_n2amg:3140', 'JF_M1_n2amgc'], C[3], '-'),
+    ('FAS-JFNK, coarse dt scaled (N+1), ×10 at p = 0', ['JF_M1_sc:3040', 'JF_M1_scc'], C[2], '-'),
+    ('SER N = 1 → 2 → 4, p-multigrid preconditioner (BJ + p = 0 GAMG)', ['PMG0_M1:3240', 'PMG0_M1c'], C[5], '-'),
+], xmax=3.2)
+figure('lbj_pmg.png', 'From the L_bj state (M1, N = 4): Block-Jacobi vs p-multigrid preconditioner (p = 0 + GAMG) vs FAS-JFNK (3 runs on 3 cores; segments chained after a restart)', [
+    ('Block-Jacobi, earlier run (F_base)', ['F_base'], GREY, '-'),
+    ('Block-Jacobi, same binary (BJ_Lbj)', ['BJ_Lbj:3160', 'BJ_Lbjc'], C[0], '-'),
+    ('p-multigrid preconditioner: BJ at N = 4 + p = 0 with GAMG', ['PMG0_Lbj:3180', 'PMG0_Lbjc'], C[5], '-'),
+    ('FAS-JFNK 4→0, coarse dt scaled, GAMG at p = 0', ['JFsc_Lbj'], C[2], '-'),
+], xmax=1.0)

@@ -14,6 +14,21 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 24. FAS 4 -> 0 with JFNK smoother, and p-multigrid preconditioner with p = 0 + GAMG (2026-12-10)
+`mg smoother = JFNK` (commits 6df328c, 4d7ee42): own GMRES per level, one BDF1 Newton step per sweep, Block-Jacobi,
+PETSc GAMG-ILU at p = 0, SER control per V-cycle, residual refreshed after each sweep, coarse-correction safeguard.
+* Whole runs from the N = 1 start (M1): all variants (direct, after N = 2 stage, coarse dt scaled) stall at x-mom ~1,
+  turb ~300 for > 1.5 h (P: leaves the plateau at 0.9 h, 1e-3 at 1.74 h). Fine-level coarse corrections rejected in
+  almost every cycle (37/38, 9/9). Cycle cost 45–80 s (small dt) to ~250 s (dt 0.1–0.3: BJ GMRES 300 its on N=2–4).
+* From L_bj (3 runs on 3 cores): BJ (new binary) 0.11 after 0.9 h (= F_base); FAS-JFNK 1.9 after 0.49 h (7 cycles);
+  SER + p-multigrid preconditioner (BJ + p = 0 GAMG) 0.70 after 1 h.
+* p-multigrid (p = 0 + GAMG) cuts GMRES its 5–25x at equal dt (177 -> 7.5 at dt 1e-2–3e-2, 43 s -> 14 s per solve),
+  but at large dt its updates fail (GMRES 300 its, or residual ratio 5–180) and dt collapses 0.08 -> 5e-4.
+* Diagnosis: inconsistent coarse operator (rediscretized BR1 with approximate neighbour blocks at p = 0). Next:
+  Galerkin R A P coarse operator, or IP at p = 0.
+* Infrastructure notes: OpenMPI binds 1-rank runs to core 0 -> use `--bind-to none`; do not rebuild while runs use
+  the build tree's problem-file library (private copy bin2/libm).
+
 ### 23. AMG works with plain aggregation and a strong smoother (2026-12-09)
 PETSc on the p = 0 system (finding 22) and on the N = 2 IP system, GMRES its per SER step:
 * default GAMG (smoothed aggregation), BoomerAMG (nodal, AIR): 30–300 its, 10–15 rejected steps, also at p = 0
