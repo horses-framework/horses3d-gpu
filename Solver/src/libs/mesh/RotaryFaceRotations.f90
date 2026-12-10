@@ -14,6 +14,7 @@ module RotaryFaceRotations
    use HexMeshClass, only: HexMesh
    use MPI_Process_Info, only: MPI_Process
    use RotationData, only: rotationParams
+   use PhysicsStorage, only: NGRAD
 #ifdef _HAS_MPI_
    use mpi
 #endif
@@ -49,8 +50,8 @@ module RotaryFaceRotations
             if (.not. IsRotarySide2(self % faces(fID), self % elements(eID) % faceSide(k))) cycle
             !$acc loop vector collapse(2)
             do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-               self % faces(fID) % storage(2) % Q(2:4,i,j) = RotateVectorAroundAxis(self % faces(fID) % storage(2) % Q(2:4,i,j), &
-                                                                                   -self % faces(fID) % rotaryAngle, rotationParams % axis)
+               call RotateVectorAroundAxis(self % faces(fID) % storage(2) % Q(2:4,i,j), &
+                                           -self % faces(fID) % rotaryAngle, rotationParams % axis)
             end do ; end do
          end do
       end do
@@ -80,7 +81,7 @@ module RotaryFaceRotations
             if (.not. IsRotarySide2(self % faces(fID), self % elements(eID) % faceSide(k))) cycle
             !$acc loop vector collapse(2)
             do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-               call RotateGradients(self % faces(fID) % storage(2) % U_x(:,i,j), self % faces(fID) % storage(2) % U_y(:,i,j), &
+               call RotateGradients(NGRAD, self % faces(fID) % storage(2) % U_x(:,i,j), self % faces(fID) % storage(2) % U_y(:,i,j), &
                                     self % faces(fID) % storage(2) % U_z(:,i,j), -self % faces(fID) % rotaryAngle)
             end do ; end do
          end do
@@ -100,6 +101,7 @@ module RotaryFaceRotations
       real(kind=RP)                    :: angle
 
       if (.not. rotationParams % periodicEnabled) return
+      if (.not. MPI_Process % doMPIAction) return
 
 !$omp do schedule(runtime) private(fID, side, angle, i, j)
 !$acc parallel loop gang present(self) private(fID, side, angle) async(1)
@@ -110,8 +112,8 @@ module RotaryFaceRotations
          angle = merge(-1.0_RP, 1.0_RP, side == 2) * self % faces(fID) % rotaryAngle
          !$acc loop vector collapse(2)
          do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-            self % faces(fID) % storage(side) % Q(2:4,i,j) = RotateVectorAroundAxis(self % faces(fID) % storage(side) % Q(2:4,i,j), &
-                                                                                   angle, rotationParams % axis)
+            call RotateVectorAroundAxis(self % faces(fID) % storage(side) % Q(2:4,i,j), &
+                                        angle, rotationParams % axis)
          end do ; end do
       end do
 !$acc end parallel loop
@@ -129,6 +131,7 @@ module RotaryFaceRotations
       real(kind=RP)                    :: angle
 
       if (.not. rotationParams % periodicEnabled) return
+      if (.not. MPI_Process % doMPIAction) return
 
 !$omp do schedule(runtime) private(fID, side, angle, i, j)
 !$acc parallel loop gang present(self) private(fID, side, angle) async(1)
@@ -139,7 +142,7 @@ module RotaryFaceRotations
          angle = merge(-1.0_RP, 1.0_RP, side == 2) * self % faces(fID) % rotaryAngle
          !$acc loop vector collapse(2)
          do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-            call RotateGradients(self % faces(fID) % storage(side) % U_x(:,i,j), self % faces(fID) % storage(side) % U_y(:,i,j), &
+            call RotateGradients(NGRAD, self % faces(fID) % storage(side) % U_x(:,i,j), self % faces(fID) % storage(side) % U_y(:,i,j), &
                                  self % faces(fID) % storage(side) % U_z(:,i,j), angle)
          end do ; end do
       end do
@@ -171,9 +174,8 @@ module RotaryFaceRotations
             if (.not. IsRotarySide2(self % faces(fID), self % elements(eID) % faceSide(k))) cycle
             !$acc loop vector collapse(2)
             do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-               self % faces(fID) % storage(2) % AviscFlux(2:4,i,j) = &
-                  RotateVectorAroundAxis(self % faces(fID) % storage(2) % AviscFlux(2:4,i,j), &
-                                         -self % faces(fID) % rotaryAngle, rotationParams % axis)
+               call RotateVectorAroundAxis(self % faces(fID) % storage(2) % AviscFlux(2:4,i,j), &
+                                           -self % faces(fID) % rotaryAngle, rotationParams % axis)
             end do ; end do
          end do
       end do
@@ -192,6 +194,7 @@ module RotaryFaceRotations
       real(kind=RP)                    :: angle
 
       if (.not. rotationParams % periodicEnabled) return
+      if (.not. MPI_Process % doMPIAction) return
 
 !$omp do schedule(runtime) private(fID, side, angle, i, j)
 !$acc parallel loop gang present(self) private(fID, side, angle) async(1)
@@ -202,9 +205,8 @@ module RotaryFaceRotations
          angle = merge(-1.0_RP, 1.0_RP, side == 2) * self % faces(fID) % rotaryAngle
          !$acc loop vector collapse(2)
          do j = 0, self % faces(fID) % Nf(2) ; do i = 0, self % faces(fID) % Nf(1)
-            self % faces(fID) % storage(side) % AviscFlux(2:4,i,j) = &
-               RotateVectorAroundAxis(self % faces(fID) % storage(side) % AviscFlux(2:4,i,j), &
-                                      angle, rotationParams % axis)
+            call RotateVectorAroundAxis(self % faces(fID) % storage(side) % AviscFlux(2:4,i,j), &
+                                        angle, rotationParams % axis)
          end do ; end do
       end do
 !$acc end parallel loop
@@ -231,7 +233,7 @@ module RotaryFaceRotations
          if (self % faces(fID) % rotaryAngle == 0.0_RP .or. self % faces(fID) % faceType == HMESH_MPI) cycle
          !$acc loop vector collapse(2)
          do j = 0, self % faces(fID) % NelRight(2) ; do i = 0, self % faces(fID) % NelRight(1)
-            call RotateGradients(self % faces(fID) % storage(2) % unStar(:,IX,i,j), self % faces(fID) % storage(2) % unStar(:,IY,i,j), &
+            call RotateGradients(NGRAD, self % faces(fID) % storage(2) % unStar(:,IX,i,j), self % faces(fID) % storage(2) % unStar(:,IY,i,j), &
                                  self % faces(fID) % storage(2) % unStar(:,IZ,i,j), self % faces(fID) % rotaryAngle)
          end do ; end do
       end do
@@ -259,8 +261,8 @@ module RotaryFaceRotations
          if (self % faces(fID) % rotaryAngle == 0.0_RP .or. self % faces(fID) % faceType == HMESH_MPI) cycle
          !$acc loop vector collapse(2)
          do j = 0, self % faces(fID) % NelRight(2) ; do i = 0, self % faces(fID) % NelRight(1)
-            self % faces(fID) % storage(2) % FStar(2:4,i,j) = RotateVectorAroundAxis(self % faces(fID) % storage(2) % FStar(2:4,i,j), &
-                                                                                    self % faces(fID) % rotaryAngle, rotationParams % axis)
+            call RotateVectorAroundAxis(self % faces(fID) % storage(2) % FStar(2:4,i,j), &
+                                        self % faces(fID) % rotaryAngle, rotationParams % axis)
          end do ; end do
       end do
 !$acc end parallel loop
@@ -350,20 +352,25 @@ module RotaryFaceRotations
 
    end subroutine BuildRotationMatrix
 
-   function RotateVectorAroundAxis(v, angle, axis) result(vRot)
+   subroutine RotateVectorAroundAxis(v, angle, axis)
      !$acc routine seq
      implicit none
-     real(kind=RP), intent(in) :: v(3), axis(3)
-     real(kind=RP), intent(in) :: angle
-     real(kind=RP)             :: vRot(3)
-     real(kind=RP)             :: R(3,3)
+     real(kind=RP), intent(inout) :: v(3)
+     real(kind=RP), intent(in)    :: axis(3)
+     real(kind=RP), intent(in)    :: angle
+     real(kind=RP)                :: R(3,3)
+     real(kind=RP)                :: v1, v2, v3
 
      call BuildRotationMatrix(R, angle, axis)
-     vRot = matmul(R, v)
 
-   end function
+     v1 = v(1) ; v2 = v(2) ; v3 = v(3)
+     v(1) = R(1,1)*v1 + R(1,2)*v2 + R(1,3)*v3
+     v(2) = R(2,1)*v1 + R(2,2)*v2 + R(2,3)*v3
+     v(3) = R(3,1)*v1 + R(3,2)*v2 + R(3,3)*v3
 
-   subroutine RotateGradients(U_x, U_y, U_z, rotAngle)
+   end subroutine RotateVectorAroundAxis
+
+   subroutine RotateGradients(n, U_x, U_y, U_z, rotAngle)
      !$acc routine seq
 !
 !     Rotate the gradient tensor G = [U_x U_y U_z] of one point by rotAngle around the
@@ -373,22 +380,34 @@ module RotaryFaceRotations
 !     Used for the gradients and for the gradient flux (unStar) of rotary periodic faces.
 !
       implicit none
-      real(kind=RP), intent(inout) :: U_x(:), U_y(:), U_z(:)
+      integer,       intent(in)    :: n
+      real(kind=RP), intent(inout) :: U_x(n), U_y(n), U_z(n)
       real(kind=RP), intent(in)    :: rotAngle
       real(kind=RP)                :: R(3,3), v(NDIM)
       integer                      :: k
 
       call BuildRotationMatrix(R, rotAngle, rotationParams % axis)
 
-      U_x(2:4) = matmul(R, U_x(2:4))
-      U_y(2:4) = matmul(R, U_y(2:4))
-      U_z(2:4) = matmul(R, U_z(2:4))
+      v(1) = U_x(2) ; v(2) = U_x(3) ; v(3) = U_x(4)
+      U_x(2) = R(1,1)*v(1) + R(1,2)*v(2) + R(1,3)*v(3)
+      U_x(3) = R(2,1)*v(1) + R(2,2)*v(2) + R(2,3)*v(3)
+      U_x(4) = R(3,1)*v(1) + R(3,2)*v(2) + R(3,3)*v(3)
 
-      do k = 1, size(U_x)
-         v      = matmul(R, [U_x(k), U_y(k), U_z(k)])
-         U_x(k) = v(1)
-         U_y(k) = v(2)
-         U_z(k) = v(3)
+      v(1) = U_y(2) ; v(2) = U_y(3) ; v(3) = U_y(4)
+      U_y(2) = R(1,1)*v(1) + R(1,2)*v(2) + R(1,3)*v(3)
+      U_y(3) = R(2,1)*v(1) + R(2,2)*v(2) + R(2,3)*v(3)
+      U_y(4) = R(3,1)*v(1) + R(3,2)*v(2) + R(3,3)*v(3)
+
+      v(1) = U_z(2) ; v(2) = U_z(3) ; v(3) = U_z(4)
+      U_z(2) = R(1,1)*v(1) + R(1,2)*v(2) + R(1,3)*v(3)
+      U_z(3) = R(2,1)*v(1) + R(2,2)*v(2) + R(2,3)*v(3)
+      U_z(4) = R(3,1)*v(1) + R(3,2)*v(2) + R(3,3)*v(3)
+
+      do k = 1, n
+         v(1) = U_x(k) ; v(2) = U_y(k) ; v(3) = U_z(k)
+         U_x(k) = R(1,1)*v(1) + R(1,2)*v(2) + R(1,3)*v(3)
+         U_y(k) = R(2,1)*v(1) + R(2,2)*v(2) + R(2,3)*v(3)
+         U_z(k) = R(3,1)*v(1) + R(3,2)*v(2) + R(3,3)*v(3)
       end do
 
    end subroutine RotateGradients
