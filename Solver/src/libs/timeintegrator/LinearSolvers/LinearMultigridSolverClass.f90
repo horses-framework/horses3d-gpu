@@ -486,7 +486,7 @@ contains
 !     Full (assembled) Jacobian only on the coarsest level (coarse solve); the other levels only need the
 !     diagonal blocks (Block-Jacobi smoother) and use matrix-free products
       Me % matrixBased = (S_MATCOMP == JACOBIANCOMP_MB) .or. ( mbCoarse .and. (lvl == 1) .and. (no_levels > 1) )
-      if ( checkJac .and. (lvl < no_levels) ) then
+      if ( checkJac ) then
          call Me % NJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
          Me % NJchk % preAllocate = .FALSE.   ! growing (list) storage: neighbours of neighbours, wall-model couplings
          call Me % AJchk % construct(Me % p_sem % mesh, nEqn, controlVariables)
@@ -1140,6 +1140,7 @@ contains
       end if
 
       if ( checkJac .and. (lvl < no_levels) ) call MG_CheckJacobian(Me, lvl, ComputeTimeDerivative, time, nEqn)   ! coarse levels
+      if ( checkJac .and. (lvl == no_levels) ) call MG_CheckJacobianBlocks(Me, lvl, ComputeTimeDerivative, time, nEqn)   ! finest level
 
       if (lvl > 1) then
          Child_p => Me % Child ! set local pointer to a child
@@ -1310,6 +1311,89 @@ contains
          end do
       end subroutine BFS
    end subroutine MG_GalerkinCoarse
+!
+!  ------------------------------------------------------------------------------------------------
+!  MG_CheckJacobianBlocks ("pmg check jacobians", finest level): the diagonal blocks of the analytical
+!  Jacobian (the Block-Jacobi preconditioner) against the diagonal blocks of the finite-difference
+!  Jacobian of the level's residual (forward and backward differences, as MG_CheckJacobian). Errors
+!  relative to the largest entry of the row of the reference block, reported by (row eq, column eq).
+!  ------------------------------------------------------------------------------------------------
+   subroutine MG_CheckJacobianBlocks(Me, lvl, ComputeTimeDerivative, time, nEqn)
+      use JacobianComputerClass, only: local2ijk
+      implicit none
+      type(LinearMultigridSolver_t), target :: Me
+      integer                , intent(in)   :: lvl, nEqn
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      real(kind=RP)          , intent(in)   :: time
+      !-------------------------------------------------------------------
+      real(kind=RP), parameter     :: EPSFD = 1.0e-7_RP
+      type(DenseBlockDiagMatrix_t) :: Bf, Bb, Ba
+      integer, allocatable         :: ndofEl(:)
+      real(kind=RP), allocatable   :: Q0(:)
+      integer       :: nElem, eID, r, c, ijR(4), ijC(4), nBad, nKink, worstE(nEqn,nEqn)
+      real(kind=RP) :: err(nEqn,nEqn), kinkAt(nEqn,nEqn), d, kink, rowScale, ref
+      real(kind=RP) :: worstX(2,nEqn,nEqn)
+      !-------------------------------------------------------------------
+      associate( sem => Me % p_sem, mesh => Me % p_sem % mesh, NJ => Me % NJchk, AJ => Me % AJchk )
+      nElem = size(mesh % elements)
+      call mesh % storage % local2GlobalQ(sem % NDOF)
+      Q0 = mesh % storage % Q
+      allocate(ndofEl(nElem))
+      do eID = 1, nElem
+         ndofEl(eID) = nEqn * product(mesh % elements(eID) % Nxyz + 1)
+      end do
+      call Bf % construct(num_of_Blocks = nElem) ; call Bf % PreAllocate(nnzs = ndofEl)
+      call Bb % construct(num_of_Blocks = nElem) ; call Bb % PreAllocate(nnzs = ndofEl)
+      call Ba % construct(num_of_Blocks = nElem) ; call Ba % PreAllocate(nnzs = ndofEl)
+      call NJ % Compute(sem, nEqn, time, Bf, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = EPSFD, BlockDiagonalized = .TRUE.)
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+      call NJ % Compute(sem, nEqn, time, Bb, ComputeTimeDerivative, ComputeTimeDerivative, eps_in = -EPSFD, BlockDiagonalized = .TRUE.)
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+      call AJ % Compute(sem, nEqn, time, Ba, ComputeTimeDerivative, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
+      mesh % storage % Q = Q0 ; call mesh % storage % global2LocalQ
+
+      err = 0.0_RP ; kinkAt = 0.0_RP ; worstE = 0 ; worstX = 0.0_RP ; nBad = 0 ; nKink = 0
+      do eID = 1, nElem
+         associate( e => mesh % elements(eID), A => Ba % Blocks(eID) % Matrix, F => Bf % Blocks(eID) % Matrix, &
+                    B => Bb % Blocks(eID) % Matrix )
+         do r = 1, size(A,1)
+            rowScale = 0.0_RP
+            do c = 1, size(A,2)
+               rowScale = max(rowScale, abs(0.5_RP * (F(r,c) + B(r,c))))
+            end do
+            rowScale = max(rowScale, tiny(1.0_RP))
+            ijR = local2ijk(r, nEqn, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+            do c = 1, size(A,2)
+               ijC  = local2ijk(c, nEqn, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+               ref  = 0.5_RP * (F(r,c) + B(r,c))
+               d    = abs(A(r,c) - ref) / rowScale
+               kink = abs(F(r,c) - B(r,c)) / rowScale
+               if ( d > 10.0_RP * kink ) then
+                  if ( d > err(ijR(1),ijC(1)) ) then
+                     err(ijR(1),ijC(1)) = d ; kinkAt(ijR(1),ijC(1)) = kink ; worstE(ijR(1),ijC(1)) = eID
+                     worstX(:,ijR(1),ijC(1)) = e % geom % x(1:2,ijR(2),ijR(3),ijR(4))
+                  end if
+                  if ( d > 1.0e-4_RP ) nBad = nBad + 1
+               else if ( d > 1.0e-4_RP ) then
+                  nKink = nKink + 1
+               end if
+            end do
+         end do
+         end associate
+      end do
+      write(STD_OUT,'(/,A,I0,A,3I2,A)') ' MG Jacobian check (diagonal blocks), level ', lvl, ' (N =', Me % Nx, Me % Ny, Me % Nz, ')'
+      write(STD_OUT,'(A,I0,A,I0)') '   entries with |Jan - Jfd| > 1e-4 max|row|: not kinks ', nBad, ', kinks ', nKink
+      write(STD_OUT,'(A)') '   max|Jan - Jfd|/max|row| by (row eq, column eq), excluding kinks:'
+      do r = 1, nEqn
+         write(STD_OUT,'(6X,*(ES10.2))') err(r,:)
+      end do
+      write(STD_OUT,'(A)') '   worst (row eq, column eq): element, x, y'
+      do r = 1, nEqn ; do c = 1, nEqn
+         if ( err(r,c) < 1.0e-4_RP ) cycle
+         write(STD_OUT,'(5X,"(",I0,",",I0,") ",ES9.2,2X,I6,2F10.5)') r, c, err(r,c), worstE(r,c), worstX(:,r,c)
+      end do ; end do
+      end associate
+   end subroutine MG_CheckJacobianBlocks
 !
 !  ------------------------------------------------------------------------------------------------
 !  MG_CheckJacobian ("pmg check jacobians = .true."): compares the analytical Jacobian of this level
