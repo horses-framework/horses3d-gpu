@@ -45,6 +45,8 @@ program TestNaNResiduals
    res = [1.0_RP, inf, 3.0_RP, 4.0_RP, 5.0_RP]
    call expect(.not. ContainsNaN(res), "5. Infinity is not NaN")
 
+   call MPI_Process % Close
+
    if (nfail == 0) then
       print '(A)', "TestNaNResiduals: all checks passed"
    else
