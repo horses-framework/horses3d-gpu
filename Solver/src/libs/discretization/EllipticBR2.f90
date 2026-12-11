@@ -49,6 +49,8 @@ module EllipticBR2
 !        ---------------
 !
          character(len=LINE_LENGTH)            :: BR2variant
+
+         self % scheme = ELLIPTIC_BR2
 !
 !        ----------------------------------------------------------
 !        Set the particular procedures to compute the elliptic flux
