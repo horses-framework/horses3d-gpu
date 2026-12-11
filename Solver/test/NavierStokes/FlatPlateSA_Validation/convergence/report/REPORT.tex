@@ -110,6 +110,7 @@ M2 & standard & 302400 & 10000\,s & 11800\,s & $N=1\to2\to4$\\
 R1 & standard & 345600 & 8.3\,h & -- & $N=1\to4$; plateau at $3\times10^{-3}$\\
 M1 & split & 201600 & 8700\,s & 10900\,s & partly shared cores\\
 R1 & split & 345600 & -- & -- & stalls at 2.7 (5.3\,h)\\}
+\newcommand{\NLAUDIT}{(pending)}
 \newcommand{\OPENRONE}{Wall-resolved meshes: plateau at x-momentum $\approx3\times10^{-3}$ after about 10\,h with the standard form (direct $N=1\to4$), unchanged by linear tolerance, implicit LTS and Jacobian reuse; with the $N=2$ stage both forms stall at x-momentum 3--4.}
 
 \title{Steady RANS--Spalart--Allmaras simulations with \textsc{horses3d-gpu}:\\
@@ -795,6 +796,10 @@ $\approx5\times10^{-4}$ (Block-Jacobi: $\approx5\times10^{-2}$). Over the hour i
 \emph{approximate} neighbour blocks (BR1 couples neighbours of neighbours), so it represents the wall-normal viscous coupling
 that dominates at large $\Delta t$ poorly, and the coarse BR1 boundary layer at $p\le3$ is a different discrete problem.
 At small $\Delta t$ the identity term dominates and the coarse level is consistent; at large $\Delta t$ it is not.
+\item \textbf{Revised} (Sec.~\ref{sec:audit}): these runs used a $p=0$ Jacobian that lacked the dependence of the SA source on the
+neighbours' gradients (a $\approx100\,\%$ error in the wall rows, larger than the $10^{-3}$ of the approximate BR1 blocks at $p=0$), and a
+single GAMG cycle as the coarse solve, which does not converge at large $\Delta t$ (Sec.~\ref{sec:galerkin}). An exact Galerkin coarse
+operator does not cure the two-level preconditioner either, so the diagnosis above (coarse-operator mismatch) is not supported.
 \end{itemize}
 \paragraph{Next steps.} (i) A Galerkin coarse operator $A_c=R\,A_f\,P$ for the $p=0$ level (exactly consistent with the fine
 Jacobian; assembled from the fine block-sparse Jacobian, which requires exact or at least compact fine neighbour blocks);
@@ -943,6 +948,48 @@ At $\Delta t=10^{-2}$ the cycle contracts.
 GMRES must be right-preconditioned (\kw{-ksp\_pc\_side right}): PETSc's default left preconditioning tests the preconditioned
 residual, which a diverging cycle makes meaningless. GMRES-GAMG to $10^{-2}$ then matches the exact coarse solve.
 \end{itemize}
+
+%==================================================================================================
+\section{Impact of the later fixes on the results of this report}\label{sec:audit}
+%==================================================================================================
+Several defects were found after the coupled-solver results above were first produced (Sec.~\ref{sec:bugs}). This section lists
+which results they could have changed, and what was rerun with the fixed code (clean build, commit 63dc391 and later).
+\begin{enumerate}
+\item \textbf{SA source term, neighbour gradients} (806f326). The source term depends on the lifted gradient, i.e.\ on the neighbouring
+elements through $\hat q$; only the element's own contribution was in the analytical Jacobian. Found with \kw{pmg check jacobians} on the
+flat plate: the SA row of the wall elements versus the element above was wrong by $\approx100\,\%$ at $p=0$ and $p=2$; the unit test
+missed it because it did not check the SA equation. It affects only the \emph{off-diagonal} blocks, i.e.\ every coupled preconditioner
+(Block-SGS, PETSc ILU/ASM/AMG on the full Jacobian, the coarse level of the $p$-multigrid preconditioners and of FAS-JFNK). The
+element's own gradient term is in the diagonal blocks, so Block-Jacobi was not affected.
+\item \textbf{Multilevel $p$-multigrid, finite-difference step} (e767dd7): only the multilevel option; all its reported results were
+produced after the fix.
+\item \textbf{IP scalar-penalty Jacobian with stale face viscosities} (e767dd7): only the scalar penalty, which no run of this study
+used (all IP runs use the tensor penalty).
+\item \textbf{Stale incremental builds}: when a derived type grew, modules that allocate it were not always recompiled, which corrupts
+the heap. All reruns use a clean build; the reruns reproduce the earlier counts where the code did not change (e.g.\ Block-Jacobi
+9 / 59 GMRES iterations), so this did not affect earlier results visibly.
+\item \textbf{Usage}: a single GAMG cycle as the coarse solve does not converge at large $\Delta t$, and PETSc's default left-preconditioned
+GMRES tests the preconditioned residual (Sec.~\ref{sec:galerkin}). This changes the interpretation of the ``one GAMG V-cycle'' results,
+not their numbers.
+\end{enumerate}
+\begin{center}\small
+\begin{longtable}{@{}p{4.6cm}p{3.6cm}p{6.6cm}@{}}
+\toprule
+result & affected by & status\\\midrule\endhead
+All Block-Jacobi SER runs (Secs.~\ref{sec:methods}--\ref{sec:rejected}, \ref{sec:ip}, \ref{sec:cost}; recommendations) & -- & not affected (diagonal blocks only); Block-Jacobi linear solves reproduce exactly\\
+Block-SGS and PETSc ILU on the approximate BR1 blocks; two-level $p$-MG with BR1 at $N=1$ (Fig.~\ref{fig:prec}) & 1 & not rerun: the BR1 neighbour blocks are approximate anyway (0.15--0.5 relative error in the unit tests at $N\ge1$); the verdict ``do not use'' stands\\
+$N=2$ PETSc comparison (Sec.~\ref{sec:parallel}) & 1 & rerun (ILU, block-Jacobi/ILU, GAMG-ILU 1/2/4 ranks, GAMG-GMRES): within a few iterations; conclusions unchanged\\
+$p=0$ PETSc table (Sec.~\ref{sec:p0}) & 1 & rerun (14 configurations, BR1 and IP): within a few iterations; conclusions unchanged\\
+FAS-JFNK and $p$-MG with BR1 at $p=0$ (Sec.~\ref{sec:fasjfnk}) & 1, 5 & not rerun (superseded by IP coarse levels); the diagnosis there is revised: at $p=0$ the BR1 neighbour blocks are only $10^{-3}$ off, the missing SA term and the non-contracting GAMG cycle are the better explanation\\
+Jacobian validation table (Sec.~\ref{sec:ipcoarse}) & 1 & rerun with the SA rows checked\\
+Two-level $p$-MG linear study (Sec.~\ref{sec:ipcoarse}) & 1, 5 & rerun: IP coarse levels within one iteration; BR1 coarse levels changed ($p_c=1$ LU: 201 $\to$ 91)\\
+Nonlinear $p$-MG and FAS-JFNK runs with IP coarse levels (Sec.~\ref{sec:ipcoarse}) & 1, 5 & rerun: \NLAUDIT\\
+Multilevel $p$-MG (Sec.~\ref{sec:mlpmg}) & 1, 2, 5 & rerun: within two iterations\\\bottomrule
+\end{longtable}
+\end{center}
+In short: the main results and recommendations, which use Block-Jacobi, are unaffected; the coupled-preconditioner results changed
+little for IP coarse levels; the explanation of the poor $p$-multigrid behaviour at large $\Delta t$ changes from ``coarse-operator
+mismatch'' to ``too coarse a coarse space for two levels, and a coarse solve (one GAMG cycle) that diverges''.
 
 %==================================================================================================
 \section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}
