@@ -33,6 +33,7 @@
                  Enable shock-capturing = .true.
                            Shock sensor = gmm
               Sensor number of clusters = 4
+                        Sensor GMM seed = 20240917
                      Shock first method = Non-filtered
                     Shock second method = Non-filtered
                    Shock viscous flux 1 = Physical

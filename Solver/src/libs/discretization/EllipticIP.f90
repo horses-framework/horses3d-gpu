@@ -254,7 +254,13 @@ module EllipticIP
 !
 !        The lifting of the solution jump is scaled by the IP variant (SIPG=-1, IIPG=0, NIPG=1).
 !        It is passed as a scalar so that the device kernels do not need to access self.
+!        TODO: iNS, multiphase and Cahn-Hilliard still use the BR1 face flux (Elliptic_RiemannSolver_acc
+!        is only used by NS), so they keep the previous lifting factor (1) until they are ported.
+#if defined(NAVIERSTOKES)
          IPfactor = real(self % IPmethod, kind=RP)
+#else
+         IPfactor = 1.0_RP
+#endif
 !
 !        *********************************
 !        Volume loops and prolong to faces
@@ -1004,11 +1010,10 @@ flux )
 !            
 !              Construct face point Jacobians
 !              ------------------------------
+!              Cartesian ∇q components: the elements contract them with their own volume metrics
                dF_dGradQ_out = 0._RP
                do m = 1, NDIM ; do n = 1, NDIM
-                  dF_dGradQ_out(:,:,1) = dF_dGradQ_out(:,:,1) + df_dgradq(:,:,n,m) * f % geom % GradXi  (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,2) = dF_dGradQ_out(:,:,2) + df_dgradq(:,:,n,m) * f % geom % GradEta (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,3) = dF_dGradQ_out(:,:,3) + df_dgradq(:,:,n,m) * f % geom % GradZeta(n,i,j) * nHat(m)
+                  dF_dGradQ_out(:,:,n) = dF_dGradQ_out(:,:,n) + df_dgradq(:,:,n,m) * nHat(m)
                end do          ; end do
                
 !              Multiply by 1/2 (IP scheme) and the jacobian (surface integral) 

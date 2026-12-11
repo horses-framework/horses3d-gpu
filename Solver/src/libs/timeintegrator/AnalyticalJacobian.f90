@@ -98,6 +98,14 @@ module AnalyticalJacobian
    end type BCJacobian_t
    type(BCJacobian_t), allocatable :: BCJacobians(:)      ! One per face (only allocated on boundary faces)
 !
+!  Contravariant vectors ∇ξ_a = Ja^a/J of the neighbor element at all its nodes (NDIM, axis a, 0:Nx,0:Ny,0:Nz):
+!  the viscous off-diagonal blocks need them. On MPI faces they are received from the neighbor process
+!  -----------------------------------------------------------------------------------------------------------
+   type NbGradXi_t
+      real(kind=RP), allocatable :: v(:,:,:,:,:)
+   end type NbGradXi_t
+   type(NbGradXi_t), allocatable :: nbGradXi(:)           ! One per face (only allocated on MPI faces)
+!
 !  BR1 (only diagonal blocks and Gauss-Lobatto nodes): the face gradients are the lifted ones
 !  -------------------------------------------------------------------------------------------
    logical :: isBR1 = .false.
@@ -348,6 +356,10 @@ contains
       
       
       call Matrix % Reset (ForceDiagonal = .TRUE.)
+!
+!     Metrics of the neighbor elements across MPI faces (viscous off-diagonal blocks)
+!     -------------------------------------------------------------------------------
+      if (flowIsNavierStokes .and. (.not. BlockDiagonal)) call ExchangeNeighbourGradXi(sem % mesh)
       
 !$omp parallel
 !     ------------------
@@ -527,6 +539,7 @@ contains
       integer :: eID, fID, elSide, side
       type(Element), pointer :: e_plus
       type(Face)   , pointer :: f
+      real(kind=RP), allocatable :: gradXiNb(:,:,:,:,:)   ! ∇ξ_a of the neighbor element (viscous fluxes)
       !--------------------------------------------
       
 !
@@ -558,7 +571,7 @@ contains
 !
 !     Compute the off-diagonal blocks for each element's equations
 !     ------------------------------------------------------------
-!$omp do schedule(runtime) private(e_plus,elSide,fID,side,f)
+!$omp do schedule(runtime) private(e_plus,elSide,fID,side,f,gradXiNb)
       do eID = 1, mesh % no_of_elements
          e_plus => mesh % elements(eID)
 !
@@ -571,8 +584,17 @@ contains
             side = e_plus % faceSide(elSide)
             
             f => mesh % faces(fID)
+!
+!           Contravariant vectors of the neighbor (viscous face terms); received on MPI faces
+            if ( .not. flowIsNavierStokes ) then
+               if (.not. allocated(gradXiNb)) allocate(gradXiNb(NDIM,NDIM,0:0,0:0,0:0))
+            else if ( f % faceType == HMESH_MPI ) then
+               gradXiNb = nbGradXi(fID) % v
+            else
+               call ElementGradXi(mesh % elements(f % elementIDs(other(side))), gradXiNb)
+            end if
             
-            call Local_GetOffDiagonalBlock(f,e_plus,e_plus % Connection(elSide),side,Matrix)
+            call Local_GetOffDiagonalBlock(f,e_plus,e_plus % Connection(elSide),side,Matrix,gradXiNb)
          end do
       end do
 !$omp end do
@@ -617,7 +639,6 @@ contains
          select case (mesh % faces(fID) % faceType)
             case (HMESH_INTERIOR)
                call ComputeInterfaceFluxJacobian(mesh % faces(fID))
-               if (flowIsNavierStokes) call RightSideGradJacobianToOwnMetrics(mesh, mesh % faces(fID))
             case (HMESH_BOUNDARY)
                call ComputeBoundaryFluxJacobian(mesh % faces(fID),time)
          end select
@@ -747,14 +768,7 @@ contains
             associate ( dF_dGradQ_out => f % storage(LEFT ) % dFv_dGradQF(:,:,:,i,j), &
                         nHat => f % geom % normal(:,i,j))
          
-            dF_dGradQ_out = 0._RP
-            do n = 1, NDIM
-               dF_dGradQ_out(:,:,1) = dF_dGradQ_out(:,:,1) + dF_dgradQ(:,:,n) * f % geom % GradXi  (n,i,j)
-               dF_dGradQ_out(:,:,2) = dF_dGradQ_out(:,:,2) + dF_dgradQ(:,:,n) * f % geom % GradEta (n,i,j)
-               dF_dGradQ_out(:,:,3) = dF_dGradQ_out(:,:,3) + dF_dgradQ(:,:,n) * f % geom % GradZeta(n,i,j)
-            end do
-            
-            dF_dGradQ_out = dF_dGradQ_out * f % geom % jacobian(i,j)
+            dF_dGradQ_out = dF_dgradQ * f % geom % jacobian(i,j)   ! Cartesian ∇q components
             
             end associate
             
@@ -808,140 +822,6 @@ contains
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !  -----------------------------------------------------------------------------------------------
-!  RightSideGradJacobianToOwnMetrics:
-!     The viscous Riemann solver Jacobians (BR1 and IP) give, for each side, the derivative of the
-!     face flux with respect to the reference-space gradient of that side's element,
-!        S_c = Σ_n a_n G_c(n),   a_n = Σ_m dFv_m/d(∂_n q) n_m J_f / 2,
-!     with G_c (c = ξ,η,ζ) the contravariant vectors stored in the face geometry. On interior faces
-!     these are the left element's, so the right side is only correct when both elements have
-!     the same metrics (e.g. same size): the derivative is then scaled with the size ratio
-!     across the face. Here the right side is re-expressed with the right element's own
-!     contravariant vectors G'_d at the face node: S'_d = Σ_c [G' G⁻¹]_dc S_c.
-!     The right element's vectors are interpolated to the face as for the face geometry
-!     (Gauss and Gauss-Lobatto nodes, rotated and p-nonconforming faces).
-!  -----------------------------------------------------------------------------------------------
-   subroutine RightSideGradJacobianToOwnMetrics(mesh, f)
-!
-!     The transformation T = G_R G_L^-1 depends only on the geometry: it is computed once per face
-!     and cached (rebuilding the face geometry at every Jacobian evaluation leaked memory).
-!
-      use MappedGeometryClass, only: MappedGeometryFace
-      use NodalStorageClass  , only: NodalStorage
-      implicit none
-      type(HexMesh), intent(in)    :: mesh
-      type(Face)   , intent(inout) :: f
-      !--------------------------------------------
-      integer       :: fi, fj, c, d, eID
-      real(kind=RP) :: Gf(NDIM,NDIM), Ge(NDIM,NDIM), GfInv(NDIM,NDIM), det
-      real(kind=RP) :: S(NCONS,NCONS,NDIM)
-      type(MappedGeometryFace) :: geomR
-      logical       :: rebuild
-      integer       :: slot, sl
-      !--------------------------------------------
-
-      eID = f % elementIDs(RIGHT)
-      if ( eID <= 0 ) return
-
-      if ( .not. allocated(RightMetricsT) ) then
-         allocate( RightMetricsT(size(mesh % faces), NRMSLOTS) )
-      else if ( size(RightMetricsT,1) < size(mesh % faces) ) then
-         deallocate( RightMetricsT )
-         allocate( RightMetricsT(size(mesh % faces), NRMSLOTS) )
-      end if
-!
-!     Slot holding this face order (else the first empty one, else slot 2)
-!
-      slot = 0
-      do sl = 1, NRMSLOTS
-         if ( allocated(RightMetricsT(f % ID, sl) % T) ) then
-            if ( all(ubound(RightMetricsT(f % ID, sl) % T) == [NDIM, NDIM, f % Nf(1), f % Nf(2)]) ) then
-               slot = sl ; exit
-            end if
-         end if
-      end do
-      if ( slot == 0 ) then
-         slot = NRMSLOTS
-         do sl = NRMSLOTS, 1, -1
-            if ( .not. allocated(RightMetricsT(f % ID, sl) % T) ) slot = sl
-         end do
-      end if
-
-      associate ( TC => RightMetricsT(f % ID, slot) )
-      rebuild = .not. allocated(TC % T)
-      if ( .not. rebuild ) rebuild = any(ubound(TC % T) /= [NDIM, NDIM, f % Nf(1), f % Nf(2)])
-
-      if ( rebuild ) then
-         if ( allocated(TC % T) ) deallocate( TC % T )
-         allocate( TC % T(NDIM, NDIM, 0:f % Nf(1), 0:f % Nf(2)) )
-         TC % T = 0.0_RP
-!
-!        Contravariant vectors of the right element on the face (face indexing), computed as
-!        the face geometry is computed from the left element (and on MPI faces from the local one)
-!        ------------------------------------------------------------------------------------------
-         associate ( e => mesh % elements(eID) )
-         call geomR % construct(f % Nf, f % NfRight, f % NelRight, e % Nxyz, &
-                                NodalStorage(f % Nf), NodalStorage(e % Nxyz), &
-                                e % geom, e % hexMap, f % elementSide(RIGHT), &
-                                f % projectionType(RIGHT), RIGHT, f % rotation)
-         end associate
-
-         do fj = 0, f % Nf(2) ; do fi = 0, f % Nf(1)
-            Gf(1,:) = f % geom % GradXi  (:,fi,fj)
-            Gf(2,:) = f % geom % GradEta (:,fi,fj)
-            Gf(3,:) = f % geom % GradZeta(:,fi,fj)
-            Ge(1,:) = geomR % GradXi  (:,fi,fj)
-            Ge(2,:) = geomR % GradEta (:,fi,fj)
-            Ge(3,:) = geomR % GradZeta(:,fi,fj)
-!
-!           S_c = Σ_n Gf(c,n) a_n  ->  a = Gf⁻¹ S  ->  S'_d = Σ_n Ge(d,n) a_n = [Ge Gf⁻¹]_dc S_c
-!           ---------------------------------------------------------------------------------
-            det = Gf(1,1)*(Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) - Gf(1,2)*(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) &
-                + Gf(1,3)*(Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1))
-            if ( abs(det) <= tiny(1.0_RP) ) then
-               do d = 1, NDIM ; TC % T(d,d,fi,fj) = 1.0_RP ; end do
-               cycle
-            end if
-            GfInv(1,1) =  (Gf(2,2)*Gf(3,3) - Gf(2,3)*Gf(3,2)) / det
-            GfInv(1,2) = -(Gf(1,2)*Gf(3,3) - Gf(1,3)*Gf(3,2)) / det
-            GfInv(1,3) =  (Gf(1,2)*Gf(2,3) - Gf(1,3)*Gf(2,2)) / det
-            GfInv(2,1) = -(Gf(2,1)*Gf(3,3) - Gf(2,3)*Gf(3,1)) / det
-            GfInv(2,2) =  (Gf(1,1)*Gf(3,3) - Gf(1,3)*Gf(3,1)) / det
-            GfInv(2,3) = -(Gf(1,1)*Gf(2,3) - Gf(1,3)*Gf(2,1)) / det
-            GfInv(3,1) =  (Gf(2,1)*Gf(3,2) - Gf(2,2)*Gf(3,1)) / det
-            GfInv(3,2) = -(Gf(1,1)*Gf(3,2) - Gf(1,2)*Gf(3,1)) / det
-            GfInv(3,3) =  (Gf(1,1)*Gf(2,2) - Gf(1,2)*Gf(2,1)) / det
-            TC % T(:,:,fi,fj) = matmul(Ge, GfInv)
-         end do               ; end do
-
-         call geomR % destruct
-         if ( allocated(geomR % x       ) ) deallocate(geomR % x       )
-         if ( allocated(geomR % jacobian) ) deallocate(geomR % jacobian)
-         if ( allocated(geomR % GradXi  ) ) deallocate(geomR % GradXi  )
-         if ( allocated(geomR % GradEta ) ) deallocate(geomR % GradEta )
-         if ( allocated(geomR % GradZeta) ) deallocate(geomR % GradZeta)
-         if ( allocated(geomR % normal  ) ) deallocate(geomR % normal  )
-         if ( allocated(geomR % t1      ) ) deallocate(geomR % t1      )
-         if ( allocated(geomR % t2      ) ) deallocate(geomR % t2      )
-         if ( allocated(geomR % dWall   ) ) deallocate(geomR % dWall   )
-      end if
-
-      do fj = 0, f % Nf(2) ; do fi = 0, f % Nf(1)
-         S = f % storage(RIGHT) % dFv_dGradQF(:,:,:,fi,fj)
-         do d = 1, NDIM
-            f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = 0.0_RP
-            do c = 1, NDIM
-               f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) = f % storage(RIGHT) % dFv_dGradQF(:,:,d,fi,fj) &
-                                                             + TC % T(d,c,fi,fj) * S(:,:,c)
-            end do
-         end do
-      end do               ; end do
-      end associate
-
-   end subroutine RightSideGradJacobianToOwnMetrics
-!
-!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-!
-!  -----------------------------------------------------------------------------------------------
 !  ComputeBoundaryConditionJacobians:
 !     Obtains numerically, for every boundary face point,
 !     -> dQext_dQ  : the Jacobian of the external state, dQ⁻/dQ⁺ (BCs(zone) % bc % FlowState)
@@ -958,6 +838,7 @@ contains
       type(HexMesh), intent(inout) :: mesh
       !--------------------------------------------
       real(kind=RP), parameter :: eps = 1.e-8_RP
+      real(kind=RP), parameter :: epsGrad = 1.e-6_RP   ! dFv*/d∇Q⁺: Fv is linear in ∇Q⁺, and with eps the round-off of Fv is amplified by 1/eps
       integer :: zoneID, zonefID, fID, k, dir, Nf(2)
       !--------------------------------------------
 
@@ -1083,12 +964,12 @@ contains
             end do
 
             do dir = 1, NDIM ; do k = 1, NCONS
-               call ZoneViscousFlux(mesh, zoneID, k, dir, eps)
+               call ZoneViscousFlux(mesh, zoneID, k, dir, epsGrad)
 
                do zonefID = 1, zone % no_of_faces
                   fID = zone % faces(zonefID)
                   Nf  = mesh % faces(fID) % Nf
-                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
+                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / epsGrad
                end do
             end do           ; end do
 !
@@ -1599,6 +1480,7 @@ contains
       real(kind=RP) :: dqHat_dqp ! Derivative of solution numerical flux, qHat, with respect to q⁺ (viscous method)
       real(kind=RP) :: dqHat_dqm ! Derivative of solution numerical flux, qHat, with respect to q⁻ (viscous method)
       real(kind=RP) :: temp
+      real(kind=RP) :: Gsum(NCONS,NCONS,NDIM) ! ∇q-Jacobians acting on the ∇q at a node: volume flux and prolongation to the faces
       real(kind=RP) :: JacF( NCONS,NCONS, 0:e % Nxyz(1), 0:e % Nxyz(3) )   ! Jacobian for FRONT  face
       real(kind=RP) :: JacB( NCONS,NCONS, 0:e % Nxyz(1), 0:e % Nxyz(3) )   ! Jacobian for BACK   face
       real(kind=RP) :: JacO( NCONS,NCONS, 0:e % Nxyz(1), 0:e % Nxyz(2) )   ! Jacobian for BOTTOM face
@@ -1674,7 +1556,10 @@ contains
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
          ! TODO: Read this from Viscous discretization
+!        The local gradient is lifted with the jump (qHat - q), as in the solver: d(qHat - q)/dq
+!        (qHat of the viscous scheme: BR1 and SIPG 1/2 and 1/2, IIPG 1 and 0, NIPG 3/2 and -1/2)
          call QHatDerivatives(dqHat_dqp, dqHat_dqm)
+         dqHat_dqp = dqHat_dqp - 1.0_RP
          
          call AnJac_GetFaceJac(fF, sideF, JacF, dqHat_dqp, dqHat_dqm)
          call AnJac_GetFaceJac(fB, sideB, JacB, dqHat_dqp, dqHat_dqm)
@@ -1818,18 +1703,19 @@ contains
                
                xiAux(:,:,4)   = xiAux(:,:,4)   + temp *  ( spAXi   % b(r,LEFT  ) * spAXi   % v(i2,LEFT  ) * matmul( dot_product( Gvec_xi  , nL(:,j12,k12) ) , JacL(:,:,j12,k12) ) &
                                                           +spAXi   % b(r,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_xi  , nR(:,j12,k12) ) , JacR(:,:,j12,k12) ) )
-               temp = temp * spAxi   % hatD(r,i2)
-               
-               xiAux  (:,:,1:3) = xiAux  (:,:,1:3) + temp * Gvec_xi
+!              ∇q at r as in the solver: strong derivative D(r,i2) with the metrics at r, used by the volume flux and by the
+!              face fluxes (prolongation). The minus sign: the strong-form D replaces the weak-form hatD(r,i2) of the bracket
+               Gsum = - spAxi % hatD(i1,r) * Gvec_xi &
+                    + spAxi % b(i1,LEFT) * spAxi % v(r,LEFT) * dfdGradQ_le(:,:,:,j12,k12) &
+                    + spAxi % b(i1,RIGHT) * spAxi % v(r,RIGHT) * dfdGradQ_ri(:,:,:,j12,k12)
+               xiAux(:,:,1) = xiAux(:,:,1) + spAxi % D(r,i2) * e % geom % invJacobian(r,j12,k12) * dot_product( Gsum, e % geom % jGradXi(:,r,j12,k12) )
             end do
             
 !
 !           Compute contributions to the Xi-component of the flux
 !           -----------------------------------------------------
             MatEntries =  MatEntries &
-                  +  dot_product(xiAux  (:,:,1:3), e % geom % jGradXi  (:,i2,j12,k12) ) - xiAux(:,:,4)        & ! Volumetric contribution: xi-gradient to xi-component of the flux
-                  +   dfdGradQ_ri(:,:,1,j12,k12) * spAXi   % b(i1,RIGHT ) * spAXi   % vd(i2,RIGHT ) & ! Right face contribution (outer surface integral)
-                  +   dfdGradQ_le(:,:,1,j12,k12) * spAXi   % b(i1,LEFT  ) * spAXi   % vd(i2,LEFT  )   ! Left face contribution  (outer surface integral)
+                  +  xiAux(:,:,1) - xiAux(:,:,4)   ! xi-gradient to the xi-component of the volume and face fluxes
             
             MatEntries = MatEntries * e % geom % invJacobian(i1,j12,k12) ! Scale with Jacobian from mass matrix
             
@@ -1864,17 +1750,18 @@ contains
                
                etaAux(:,:,4)  = etaAux(:,:,4)  + temp * ( spAEta  % b(r,FRONT ) * spAEta  % v(j2,FRONT ) * matmul( dot_product( Gvec_eta , nF(:,i12,k12) ), JacF(:,:,i12,k12)) &
                                                          +spAEta  % b(r,BACK  ) * spAEta  % v(j2,BACK  ) * matmul( dot_product( Gvec_eta , nB(:,i12,k12) ), JacB(:,:,i12,k12)) )
-               temp = temp * spAEta  % hatD(r,j2)
-               
-               etaAux (:,:,1:3) = etaAux (:,:,1:3) + temp * Gvec_eta
+!              ∇q at r as in the solver: strong derivative D(r,i2) with the metrics at r, used by the volume flux and by the
+!              face fluxes (prolongation). The minus sign: the strong-form D replaces the weak-form hatD(r,i2) of the bracket
+               Gsum = - spAEta % hatD(j1,r) * Gvec_eta &
+                    + spAEta % b(j1,FRONT) * spAEta % v(r,FRONT) * dfdGradQ_fr(:,:,:,i12,k12) &
+                    + spAEta % b(j1,BACK) * spAEta % v(r,BACK) * dfdGradQ_ba(:,:,:,i12,k12)
+               etaAux(:,:,1) = etaAux(:,:,1) + spAEta % D(r,j2) * e % geom % invJacobian(i12,r,k12) * dot_product( Gsum, e % geom % jGradEta(:,i12,r,k12) )
             end do
 !
 !           Compute contributions to the Eta-component of the flux
 !           ------------------------------------------------------
             MatEntries =  MatEntries &
-                  + dot_product(etaAux (:,:,1:3), e % geom % jGradEta (:,i12,j2,k12) ) - etaAux(:,:,4)        & ! Volumetric contribution: eta-gradient to eta-component of the flux
-                  +   dfdGradQ_fr(:,:,2,i12,k12) * spAEta  % b(j1,FRONT ) * spAEta  % vd(j2,FRONT ) & ! Front face contribution (outer surface integral)
-                  +   dfdGradQ_ba(:,:,2,i12,k12) * spAEta  % b(j1,BACK  ) * spAEta  % vd(j2,BACK  )   ! Back face contribution (outer surface integral)
+                  + etaAux(:,:,1) - etaAux(:,:,4)   ! eta-gradient to the eta-component of the volume and face fluxes
             
             MatEntries = MatEntries * e % geom % invJacobian(i12,j1,k12) ! Scale with Jacobian from mass matrix
             
@@ -1909,17 +1796,18 @@ contains
                
                zetaAux(:,:,4) = zetaAux(:,:,4) + temp * ( spAZeta % b(r,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul( dot_product( Gvec_zeta, nO(:,i12,j12) ), JacO(:,:,i12,j12)) &
                                                          +spAZeta % b(r,TOP   ) * spAZeta % v(k2,TOP   ) * matmul( dot_product( Gvec_zeta, nT(:,i12,j12) ), JacT(:,:,i12,j12)) )
-               temp = temp * spAZeta % hatD(r,k2)
-               
-               zetaAux(:,:,1:3) = zetaAux(:,:,1:3) + temp * Gvec_zeta
+!              ∇q at r as in the solver: strong derivative D(r,i2) with the metrics at r, used by the volume flux and by the
+!              face fluxes (prolongation). The minus sign: the strong-form D replaces the weak-form hatD(r,i2) of the bracket
+               Gsum = - spAZeta % hatD(k1,r) * Gvec_zeta &
+                    + spAZeta % b(k1,BOTTOM) * spAZeta % v(r,BOTTOM) * dfdGradQ_bo(:,:,:,i12,j12) &
+                    + spAZeta % b(k1,TOP) * spAZeta % v(r,TOP) * dfdGradQ_to(:,:,:,i12,j12)
+               zetaAux(:,:,1) = zetaAux(:,:,1) + spAZeta % D(r,k2) * e % geom % invJacobian(i12,j12,r) * dot_product( Gsum, e % geom % jGradZeta(:,i12,j12,r) )
             end do
 !
 !           Compute contributions to the Zeta-component of the flux
 !           -------------------------------------------------------
             MatEntries = MatEntries &
-                  + dot_product(zetaAux(:,:,1:3), e % geom % jGradZeta(:,i12,j12,k2) ) - zetaAux(:,:,4)       & ! Volumetric contribution: zeta-gradient to zeta-component of the flux
-                  +   dfdGradQ_bo(:,:,3,i12,j12) * spAZeta % b(k1,BOTTOM) * spAZeta % vd(k2,BOTTOM) & ! Bottom face contribution (outer surface integral) 
-                  +   dfdGradQ_to(:,:,3,i12,j12) * spAZeta % b(k1,TOP   ) * spAZeta % vd(k2,TOP   )   ! Top  face contribution (outer surface integral)
+                  + zetaAux(:,:,1) - zetaAux(:,:,4)   ! zeta-gradient to the zeta-component of the volume and face fluxes
             
             MatEntries = MatEntries * e % geom % invJacobian(i12,j12,k1) ! Scale with Jacobian from mass matrix
             
@@ -1955,14 +1843,14 @@ contains
 !                    Volumetric contribution: zeta-gradient to eta-component of the flux
 !                    -------------------------------------------------------------------
                         + spAEta  % hatD(j1,j2) * e % geom % invJacobian(i12,j2,k1) *                                                  &
-                           (  spAZeta % hatD(k1,k2) * dot_product( Gvec_eta , e % geom % jGradZeta(:,i12,j2,k2) )                      &
+                           ( - spAZeta % D(k1,k2) * dot_product( Gvec_eta , e % geom % jGradZeta(:,i12,j2,k1) )                      &
                             - (  spAZeta % b(k1,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul ( dot_product( Gvec_eta , nO(:,i12,j2) ), JacO(:,:,i12,j2) ) &
                                + spAZeta % b(k1,TOP   ) * spAZeta % v(k2,TOP   ) * matmul ( dot_product( Gvec_eta , nT(:,i12,j2) ), JacT(:,:,i12,j2) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
-                        +   dfdGradQ_bo(:,:,2,i12,j1) * spAZeta % b(k1,BOTTOM) * spAEta  % D(j1,j2) * spAZeta % v(k2,BOTTOM) & ! Bottom face outer surface integral
-                        +   dfdGradQ_to(:,:,2,i12,j1) * spAZeta % b(k1,TOP   ) * spAeta  % D(j1,j2) * spAZeta % v(k2,TOP   )   ! Top face outer surface integral
+                        +   dot_product( dfdGradQ_bo(:,:,:,i12,j1), e % geom % jGradEta (:,i12,j1,k2) ) * e % geom % invJacobian(i12,j1,k2) * spAZeta % b(k1,BOTTOM) * spAEta  % D(j1,j2) * spAZeta % v(k2,BOTTOM) & ! Bottom face outer surface integral
+                        +   dot_product( dfdGradQ_to(:,:,:,i12,j1), e % geom % jGradEta (:,i12,j1,k2) ) * e % geom % invJacobian(i12,j1,k2) * spAZeta % b(k1,TOP   ) * spAeta  % D(j1,j2) * spAZeta % v(k2,TOP   )   ! Top face outer surface integral
 !
 !                 Contributions to the Zeta-component of the flux
 !                 ***********************************************
@@ -1971,14 +1859,14 @@ contains
 !                    Volumetric contribution: eta-gradient to zeta-component of the flux
 !                    -------------------------------------------------------------------
                         + spAZeta % hatD(k1,k2) * e % geom % invJacobian(i12,j1,k2) *                                                  &
-                           (  spAEta  % hatD(j1,j2) * dot_product( Gvec_zeta, e % geom % jGradEta (:,i12,j2,k2) )                      &
+                           ( - spAEta  % D(j1,j2) * dot_product( Gvec_zeta, e % geom % jGradEta (:,i12,j1,k2) )                      &
                             - (  spAEta  % b(j1,FRONT ) * spAEta  % v(j2,FRONT ) * matmul( dot_product( Gvec_zeta, nF(:,i12,k2) ), JacF(:,:,i12,k2) ) &
                                + spAEta  % b(j1,BACK  ) * spAEta  % v(j2,BACK  ) * matmul( dot_product( Gvec_zeta, nB(:,i12,k2) ), JacB(:,:,i12,k2) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
-                        +   dfdGradQ_fr(:,:,3,i12,k1) * spAEta  % b(j1,FRONT ) * spAZeta % D(k1,k2) * spAEta  % v(j2,FRONT ) & ! Front face outer surface integral
-                        +   dfdGradQ_ba(:,:,3,i12,k1) * spAEta  % b(j1,BACK  ) * spAZeta % D(k1,k2) * spAEta  % v(j2,BACK  )   ! Back face outer surface integral
+                        +   dot_product( dfdGradQ_fr(:,:,:,i12,k1), e % geom % jGradZeta(:,i12,j2,k1) ) * e % geom % invJacobian(i12,j2,k1) * spAEta  % b(j1,FRONT ) * spAZeta % D(k1,k2) * spAEta  % v(j2,FRONT ) & ! Front face outer surface integral
+                        +   dot_product( dfdGradQ_ba(:,:,:,i12,k1), e % geom % jGradZeta(:,i12,j2,k1) ) * e % geom % invJacobian(i12,j2,k1) * spAEta  % b(j1,BACK  ) * spAZeta % D(k1,k2) * spAEta  % v(j2,BACK  )   ! Back face outer surface integral
                
                
                   MatEntries = MatEntries * e % geom % invJacobian(i12,j1,k1) ! Scale with Jacobian from mass matrix
@@ -2017,14 +1905,14 @@ contains
 !                    Volumetric contribution: zeta-gradient to xi-component of the flux
 !                    ------------------------------------------------------------------
                         + spAXi   % hatD(i1,i2) * e % geom % invJacobian(i2,j12,k1) *                                                  &
-                           (  spAZeta % hatD(k1,k2) * dot_product( Gvec_xi  , e % geom % jGradZeta(:,i2,j12,k2) )                      & 
+                           ( - spAZeta % D(k1,k2) * dot_product( Gvec_xi  , e % geom % jGradZeta(:,i2,j12,k1) )                      & 
                             - (  spAZeta % b(k1,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul( dot_product( Gvec_xi  , nO(:,i2,j12) ), JacO(:,:,i2,j12) ) &
                                + spAZeta % b(k1,TOP   ) * spAZeta % v(k2,TOP   ) * matmul( dot_product( Gvec_xi  , nT(:,i2,j12) ), JacT(:,:,i2,j12) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
-                        +   dfdGradQ_bo(:,:,1,i1,j12) * spAZeta % b(k1,BOTTOM) * spAXi   % D(i1,i2) * spAZeta % v(k2,BOTTOM) & ! Bottom face outer surface integral
-                        +   dfdGradQ_to(:,:,1,i1,j12) * spAZeta % b(k1,TOP   ) * spAXi   % D(i1,i2) * spAZeta % v(k2,TOP   )   ! Top face outer surface integral
+                        +   dot_product( dfdGradQ_bo(:,:,:,i1,j12), e % geom % jGradXi  (:,i1,j12,k2) ) * e % geom % invJacobian(i1,j12,k2) * spAZeta % b(k1,BOTTOM) * spAXi   % D(i1,i2) * spAZeta % v(k2,BOTTOM) & ! Bottom face outer surface integral
+                        +   dot_product( dfdGradQ_to(:,:,:,i1,j12), e % geom % jGradXi  (:,i1,j12,k2) ) * e % geom % invJacobian(i1,j12,k2) * spAZeta % b(k1,TOP   ) * spAXi   % D(i1,i2) * spAZeta % v(k2,TOP   )   ! Top face outer surface integral
 !
 !                 Contributions to the Zeta-component of the flux
 !                 ***********************************************
@@ -2033,14 +1921,14 @@ contains
 !                    Volumetric contribution: xi-gradient to zeta-component of the flux
 !                    ------------------------------------------------------------------
                         + spAZeta % hatD(k1,k2) * e % geom % invJacobian(i1,j12,k2) *                                                  &
-                           (  spAXi   % hatD(i1,i2) * dot_product( Gvec_zeta, e % geom % jGradXi  (:,i2,j12,k2) )                      &
+                           ( - spAXi   % D(i1,i2) * dot_product( Gvec_zeta, e % geom % jGradXi  (:,i1,j12,k2) )                      &
                             - (  spAXi   % b(i1,LEFT  ) * spAXi   % v(i2,LEFT  ) * matmul( dot_product( Gvec_zeta, nL(:,j12,k2) ), JacL(:,:,j12,k2) ) &
                                + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_zeta, nR(:,j12,k2) ), JacR(:,:,j12,k2) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
-                        +   dfdGradQ_ri(:,:,3,j12,k1) * spAXi   % b(i1,RIGHT ) * spAZeta % D(k1,k2) * spAXi   % v(i2,RIGHT ) & ! Right face outer surface integral
-                        +   dfdGradQ_le(:,:,3,j12,k1) * spAXi   % b(i1,LEFT  ) * spAZeta % D(k1,k2) * spAXi   % v(i2,LEFT  )   ! Left  face outer surface integral
+                        +   dot_product( dfdGradQ_ri(:,:,:,j12,k1), e % geom % jGradZeta(:,i2,j12,k1) ) * e % geom % invJacobian(i2,j12,k1) * spAXi   % b(i1,RIGHT ) * spAZeta % D(k1,k2) * spAXi   % v(i2,RIGHT ) & ! Right face outer surface integral
+                        +   dot_product( dfdGradQ_le(:,:,:,j12,k1), e % geom % jGradZeta(:,i2,j12,k1) ) * e % geom % invJacobian(i2,j12,k1) * spAXi   % b(i1,LEFT  ) * spAZeta % D(k1,k2) * spAXi   % v(i2,LEFT  )   ! Left  face outer surface integral
                
                
                   MatEntries = MatEntries * e % geom % invJacobian(i1,j12,k1) ! Scale with Jacobian from mass matrix
@@ -2078,14 +1966,14 @@ contains
 !                    Volumetric contribution: eta-gradient to xi-component of the flux
 !                    ------------------------------------------------------------------
                         + spAXi   % hatD(i1,i2) * e % geom % invJacobian(i2,j1,k12) *                                                  &
-                           (  spAEta  % hatD(j1,j2) * dot_product( Gvec_xi  , e % geom % jGradEta (:,i2,j2,k12) )                      &
+                           ( - spAEta  % D(j1,j2) * dot_product( Gvec_xi  , e % geom % jGradEta (:,i2,j1,k12) )                      &
                             - (  spAEta  % b(j1,FRONT ) * spAEta  % v(j2,FRONT ) * matmul( dot_product( Gvec_xi  , nF(:,i2,k12) ), JacF(:,:,i2,k12) ) &
                                + spAEta  % b(j1,BACK  ) * spAEta  % v(j2,BACK  ) * matmul( dot_product( Gvec_xi  , nB(:,i2,k12) ), JacB(:,:,i2,k12) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                            
-                        +   dfdGradQ_fr(:,:,1,i1,k12) * spAEta  % b(j1,FRONT ) * spAXi   % D(i1,i2) * spAEta  % v(j2,FRONT ) & ! Front face outer surface integral
-                        +   dfdGradQ_ba(:,:,1,i1,k12) * spAEta  % b(j1,BACK  ) * spAXi   % D(i1,i2) * spAEta  % v(j2,BACK  )   ! Back  face outer surface integral
+                        +   dot_product( dfdGradQ_fr(:,:,:,i1,k12), e % geom % jGradXi  (:,i1,j2,k12) ) * e % geom % invJacobian(i1,j2,k12) * spAEta  % b(j1,FRONT ) * spAXi   % D(i1,i2) * spAEta  % v(j2,FRONT ) & ! Front face outer surface integral
+                        +   dot_product( dfdGradQ_ba(:,:,:,i1,k12), e % geom % jGradXi  (:,i1,j2,k12) ) * e % geom % invJacobian(i1,j2,k12) * spAEta  % b(j1,BACK  ) * spAXi   % D(i1,i2) * spAEta  % v(j2,BACK  )   ! Back  face outer surface integral
 !
 !                 Contributions to the Eta-component of the flux
 !                 **********************************************
@@ -2094,14 +1982,14 @@ contains
 !                    Volumetric contribution: xi-gradient to eta-component of the flux
 !                    -----------------------------------------------------------------
                         + spAEta  % hatD(j1,j2) * e % geom % invJacobian(i1,j2,k12) *                                                  &
-                           (  spAXi   % hatD(i1,i2) * dot_product( Gvec_eta , e % geom % jGradXi  (:,i2,j2,k12) )                      &
+                           ( - spAXi   % D(i1,i2) * dot_product( Gvec_eta , e % geom % jGradXi  (:,i1,j2,k12) )                      &
                             - (  spAXi   % b(i1,LEFT  ) * spAXi   % v(i2,LEFT  ) * matmul( dot_product( Gvec_eta , nL(:,j2,k12) ), JacL(:,:,j2,k12) ) &
                                + spAXi   % b(i1,RIGHT ) * spAXi   % v(i2,RIGHT ) * matmul( dot_product( Gvec_eta , nR(:,j2,k12) ), JacR(:,:,j2,k12) ) &
                               )                                                                                                  &
                            )                                                                                                              &
                         
-                        +   dfdGradQ_ri(:,:,2,j1,k12) * spAXi   % b(i1,RIGHT ) * spAeta  % D(j1,j2) * spAXi   % v(i2,RIGHT ) & ! Right face outer surface integral
-                        +   dfdGradQ_le(:,:,2,j1,k12) * spAXi   % b(i1,LEFT  ) * spAeta  % D(j1,j2) * spAXi   % v(i2,LEFT  )   ! Left face outer surface integral
+                        +   dot_product( dfdGradQ_ri(:,:,:,j1,k12), e % geom % jGradEta (:,i2,j1,k12) ) * e % geom % invJacobian(i2,j1,k12) * spAXi   % b(i1,RIGHT ) * spAeta  % D(j1,j2) * spAXi   % v(i2,RIGHT ) & ! Right face outer surface integral
+                        +   dot_product( dfdGradQ_le(:,:,:,j1,k12), e % geom % jGradEta (:,i2,j1,k12) ) * e % geom % invJacobian(i2,j1,k12) * spAXi   % b(i1,LEFT  ) * spAeta  % D(j1,j2) * spAXi   % v(i2,LEFT  )   ! Left face outer surface integral
                
                   MatEntries = MatEntries * e % geom % invJacobian(i1,j1,k12) ! Scale with Jacobian from mass matrix
                   
@@ -2158,8 +2046,8 @@ contains
 !           ------
             do i2 = 0, e % Nxyz(1)
                MatEntries = spAXi % D(i12,i2) * GradContraction(dSdGradQ, e % geom % jGradXi(:,i12,j12,k12)) &
-                          + spAXi % b(i12,LEFT ) * spAXi % v(i2,LEFT ) * matmul(GradContraction(dSdGradQ, nL(:,j12,k12)), JacL(:,:,j12,k12) - Identity) &
-                          + spAXi % b(i12,RIGHT) * spAXi % v(i2,RIGHT) * matmul(GradContraction(dSdGradQ, nR(:,j12,k12)), JacR(:,:,j12,k12) - Identity)
+                          + spAXi % b(i12,LEFT ) * spAXi % v(i2,LEFT ) * matmul(GradContraction(dSdGradQ, nL(:,j12,k12)), JacL(:,:,j12,k12)) &
+                          + spAXi % b(i12,RIGHT) * spAXi % v(i2,RIGHT) * matmul(GradContraction(dSdGradQ, nR(:,j12,k12)), JacR(:,:,j12,k12))
                call AddSourceGradEntries(i2*NCONS + j12*EtaSpa + k12*ZetaSpa)
             end do
 !
@@ -2167,8 +2055,8 @@ contains
 !           ------
             do j2 = 0, e % Nxyz(2)
                MatEntries = spAEta % D(j12,j2) * GradContraction(dSdGradQ, e % geom % jGradEta(:,i12,j12,k12)) &
-                          + spAEta % b(j12,FRONT) * spAEta % v(j2,FRONT) * matmul(GradContraction(dSdGradQ, nF(:,i12,k12)), JacF(:,:,i12,k12) - Identity) &
-                          + spAEta % b(j12,BACK ) * spAEta % v(j2,BACK ) * matmul(GradContraction(dSdGradQ, nB(:,i12,k12)), JacB(:,:,i12,k12) - Identity)
+                          + spAEta % b(j12,FRONT) * spAEta % v(j2,FRONT) * matmul(GradContraction(dSdGradQ, nF(:,i12,k12)), JacF(:,:,i12,k12)) &
+                          + spAEta % b(j12,BACK ) * spAEta % v(j2,BACK ) * matmul(GradContraction(dSdGradQ, nB(:,i12,k12)), JacB(:,:,i12,k12))
                call AddSourceGradEntries(i12*NCONS + j2*EtaSpa + k12*ZetaSpa)
             end do
 !
@@ -2176,8 +2064,8 @@ contains
 !           ------
             do k2 = 0, e % Nxyz(3)
                MatEntries = spAZeta % D(k12,k2) * GradContraction(dSdGradQ, e % geom % jGradZeta(:,i12,j12,k12)) &
-                          + spAZeta % b(k12,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul(GradContraction(dSdGradQ, nO(:,i12,j12)), JacO(:,:,i12,j12) - Identity) &
-                          + spAZeta % b(k12,TOP   ) * spAZeta % v(k2,TOP   ) * matmul(GradContraction(dSdGradQ, nT(:,i12,j12)), JacT(:,:,i12,j12) - Identity)
+                          + spAZeta % b(k12,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul(GradContraction(dSdGradQ, nO(:,i12,j12)), JacO(:,:,i12,j12)) &
+                          + spAZeta % b(k12,TOP   ) * spAZeta % v(k2,TOP   ) * matmul(GradContraction(dSdGradQ, nT(:,i12,j12)), JacT(:,:,i12,j12))
                call AddSourceGradEntries(i12*NCONS + j12*EtaSpa + k2*ZetaSpa)
             end do
          end do                  ; end do                  ; end do
@@ -2310,7 +2198,7 @@ contains
 !     -> Currently, this routine only works for p-conforming representations
 !           TODO: Add routine for p-nonconforming representations (block computation is more expensive and delta cycling is ruled out)
 !  -----------------------------------------------------------------------------------------------
-   subroutine Local_GetOffDiagonalBlock(f,e_plus,e_minus,side,Matrix)
+   subroutine Local_GetOffDiagonalBlock(f,e_plus,e_minus,side,Matrix,gradXi_minus)
       implicit none
       !-arguments----------------------------------------------------------------------
       type(Face), target, intent(in)    :: f       !<  Face connecting elements
@@ -2318,6 +2206,7 @@ contains
       type(Connectivity), intent(in)    :: e_minus !<  Element that connects with e_plus through "f"
       integer           , intent(in)    :: side    !<  side of face where e_plus is
       class(Matrix_t)   , intent(inout) :: Matrix  !<> Jacobian matrix
+      real(kind=RP)     , intent(in)    :: gradXi_minus(:,:,0:,0:,0:) !<  ∇ξ_a of e⁻ at its nodes (NDIM, a, i,j,k) (only needed for viscous fluxes)
       !-local-variables----------------------------------------------------------------
       integer :: i, j                     ! Matrix indexes
       integer :: i1, j1, k1, eq1          ! variable counters
@@ -2348,6 +2237,7 @@ contains
       integer :: elInd_plus_norm(3)       ! Element indexes on e⁺, but the index in the normal direction has been replaced by a specified value "r"
       integer :: elInd_plus_tan1(3)       ! Element indexes on e⁺, but the index in the first tangent direction has been replaced by the index on e⁻ (in the reference frame of e⁺)
       integer :: elInd_plus_tan2(3)       ! Element indexes on e⁺, but the index in the second tangent direction has been replaced by the index on e⁻ (in the reference frame of e⁺)
+      integer :: elInd_minus_aux(3)       ! Element indexes on e⁻ of a node where ∇q⁻ is taken (only needed for viscous fluxes)
       real(kind=RP) :: MatEntries(NCONS,NCONS)           ! Values of the matrix entries
       type(NodalStorage_t), target  :: spA_plus (3)      ! Nodal storage in the different directions for e_plus  - local copy
       type(NodalStorage_t), target  :: spA_minus(3)      ! Nodal storage in the different directions for e_minus - local copy
@@ -2605,20 +2495,38 @@ contains
 !              *********************************************************************
 !
 !
-               MatEntries = MatEntries &
-                   +   df_dGradQ_f(:,:,tanAx_minus(1),faceInd_plus(1),faceInd_plus(2))                               &
-                     * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
-                     * spAtan1_minus % D   (faceInd_plus2minus(1),faceInd_minus(1))                                     &
-                     * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus ) * dtan2_minus               & ! Tangent direction 1
-                     
-                   +   df_dGradQ_f(:,:, normAx_minus ,faceInd_plus(1),faceInd_plus(2))                               &
-                     * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
-                     * spAnorm_minus % vd  (elInd_minus( normAx_minus ), normAxSide_minus ) * dtan1_minus * dtan2_minus & ! Normal direction
-                     
-                   +   df_dGradQ_f(:,:,tanAx_minus(2),faceInd_plus(1),faceInd_plus(2))                               &
-                     * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
-                     * spAtan2_minus % D   (faceInd_plus2minus(2),faceInd_minus(2))                                     &
-                     * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus ) * dtan1_minus                 ! Tangent direction 2 
+!              ∇q⁻ on the face is the prolongation of the ∇q⁻ of e⁻ (strong derivatives with the metrics of e⁻):
+!              the Cartesian ∇q-Jacobian is contracted with ∇ξ⁻ (ξ = normal or tangent axis) at the node where ∇q⁻ is taken
+!              Tangent directions: node faceInd_plus2minus on the face line through the column
+               if ( dtan2_minus > 0.5_RP ) then
+                  elInd_minus_aux = elInd_minus
+                  elInd_minus_aux(tanAx_minus(1)) = faceInd_plus2minus(1)
+                  MatEntries = MatEntries &
+                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,tanAx_minus(1),elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
+                        * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
+                        * spAtan1_minus % D   (faceInd_plus2minus(1),faceInd_minus(1))                                     &
+                        * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus )
+               end if
+               if ( dtan1_minus > 0.5_RP ) then
+                  elInd_minus_aux = elInd_minus
+                  elInd_minus_aux(tanAx_minus(2)) = faceInd_plus2minus(2)
+                  MatEntries = MatEntries &
+                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,tanAx_minus(2),elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
+                        * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
+                        * spAtan2_minus % D   (faceInd_plus2minus(2),faceInd_minus(2))                                     &
+                        * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus )
+               end if
+!              Normal direction: nodes r on the normal line through the column
+               if ( dtan1_minus*dtan2_minus > 0.5_RP ) then
+                  do r = 0, e_minus % Nxyz ( normAx_minus )
+                     elInd_minus_aux = elInd_minus
+                     elInd_minus_aux(normAx_minus) = r
+                     MatEntries = MatEntries &
+                         +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,normAx_minus,elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
+                           * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                          &
+                           * spAnorm_minus % v   (r, normAxSide_minus ) * spAnorm_minus % D(r, elInd_minus( normAx_minus ))
+                  end do
+               end if
                
                MatEntries = MatEntries * e_plus % geom % invJacobian(i1,j1,k1) ! Scale with Jacobian from mass matrix
                
@@ -2718,6 +2626,108 @@ contains
       end select
       
    end subroutine AnJac_GetNormalVec  
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ElementGradXi: contravariant vectors ∇ξ_a = Ja^a / J (a = 1, 2, 3) of element e at all its nodes
+!  -----------------------------------------------------------------------------------------------
+   subroutine ElementGradXi(e, gradXi)
+      implicit none
+      type(Element)             , intent(in)  :: e
+      real(kind=RP), allocatable, intent(out) :: gradXi(:,:,:,:,:)
+      integer :: i, j, k
+
+      allocate(gradXi(NDIM,NDIM,0:e % Nxyz(1),0:e % Nxyz(2),0:e % Nxyz(3)))
+      do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+         gradXi(:,1,i,j,k) = e % geom % jGradXi  (:,i,j,k) * e % geom % invJacobian(i,j,k)
+         gradXi(:,2,i,j,k) = e % geom % jGradEta (:,i,j,k) * e % geom % invJacobian(i,j,k)
+         gradXi(:,3,i,j,k) = e % geom % jGradZeta(:,i,j,k) * e % geom % invJacobian(i,j,k)
+      end do                ; end do                ; end do
+   end subroutine ElementGradXi
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ExchangeNeighbourGradXi: on every MPI face, each process sends ElementGradXi of its element and
+!  stores the one of the neighbor element in nbGradXi(fID). The MPI faces of a domain are ordered
+!  in the same way in both processes. Only geometry and polynomial orders are involved.
+!  -----------------------------------------------------------------------------------------------
+   subroutine ExchangeNeighbourGradXi(mesh)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+#ifdef _HAS_MPI_
+      integer, parameter :: GRADXI_TAG = 1032
+      integer :: domain, mpifID, fID, thisSide, eID, nb(3), nSend, nRecv, nReq, ierr
+      integer :: req(2*MPI_Process % nProcs)
+      real(kind=RP), allocatable :: gradXi(:,:,:,:,:)
+      type(NbGradXi_t), allocatable :: sendBuf(:), recvBuf(:)   ! v(:,1,1,1,1) used as a buffer
+
+      if (allocated(nbGradXi)) deallocate(nbGradXi)
+      allocate(nbGradXi(size(mesh % faces)))
+      if (.not. MPI_Process % doMPIAction) return
+      if (.not. allocated(mesh % MPIfaces % faces)) return
+
+      allocate(sendBuf(MPI_Process % nProcs), recvBuf(MPI_Process % nProcs))
+!
+!     Pack the own metrics and post the messages
+!     ------------------------------------------
+      nReq = 0
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+
+         nSend = 0 ; nRecv = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(thisSide)
+            nb       = mesh % elements(eID) % Connection(mesh % faces(fID) % elementSide(thisSide)) % Nxyz
+            nSend = nSend + NDIM*NDIM*product(mesh % elements(eID) % Nxyz + 1)
+            nRecv = nRecv + NDIM*NDIM*product(nb + 1)
+         end do
+         allocate(sendBuf(domain) % v(nSend,1,1,1,1), recvBuf(domain) % v(nRecv,1,1,1,1))
+
+         nSend = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(mf % elementSide(mpifID))
+            call ElementGradXi(mesh % elements(eID), gradXi)
+            sendBuf(domain) % v(nSend+1:nSend+size(gradXi),1,1,1,1) = reshape(gradXi, [size(gradXi)])
+            nSend = nSend + size(gradXi)
+         end do
+
+         nReq = nReq + 1
+         call mpi_irecv(recvBuf(domain) % v, nRecv, MPI_DOUBLE_PRECISION, domain-1, GRADXI_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         nReq = nReq + 1
+         call mpi_isend(sendBuf(domain) % v, nSend, MPI_DOUBLE_PRECISION, domain-1, GRADXI_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         end associate
+      end do
+
+      call mpi_waitall(nReq, req(1:nReq), MPI_STATUSES_IGNORE, ierr)
+!
+!     Unpack the neighbor metrics
+!     ---------------------------
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+         nRecv = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(thisSide)
+            nb       = mesh % elements(eID) % Connection(mesh % faces(fID) % elementSide(thisSide)) % Nxyz
+            allocate(nbGradXi(fID) % v(NDIM,NDIM,0:nb(1),0:nb(2),0:nb(3)))
+            nbGradXi(fID) % v = reshape(recvBuf(domain) % v(nRecv+1:nRecv+NDIM*NDIM*product(nb+1),1,1,1,1), &
+                                        [NDIM,NDIM,nb(1)+1,nb(2)+1,nb(3)+1])
+            nRecv = nRecv + NDIM*NDIM*product(nb + 1)
+         end do
+         end associate
+      end do
+
+      deallocate(sendBuf, recvBuf)
+#endif
+   end subroutine ExchangeNeighbourGradXi
    
    !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2779,8 +2789,9 @@ contains
 !
 !  ----------------------------------------------------------------------
 !  AnJac_GetFaceJacBR1Boundary:
-!  dq̂/dQ⁺ on a boundary face for BR1, from unStar = (q̂ - Q⁺) J_f n:
-!     dq̂/dQ⁺ = I + (dunStar/dQ⁺)_c / (J_f n_c),   c: largest component of n
+!  d(q̂ - Q⁺)/dQ⁺ on a boundary face for BR1 (the lifted jump, as in AnJac_GetFaceJac), from
+!  unStar = (q̂ - Q⁺) J_f n:
+!     d(q̂ - Q⁺)/dQ⁺ = (dunStar/dQ⁺)_c / (J_f n_c),   c: largest component of n
 !  Boundary faces are always on side 1, so the face and element indexing coincide.
 !  ----------------------------------------------------------------------
    subroutine AnJac_GetFaceJacBR1Boundary(f, faceJac)
@@ -2794,8 +2805,8 @@ contains
 
       do j = 0, f % Nf(2)   ; do i = 0, f % Nf(1)
          c = maxloc(abs(f % geom % normal(:,i,j)), dim=1)
-         faceJac(:,:,i,j) = Identity + BCJacobians(f % ID) % dUnStar_dQ(:,:,c,i,j) &
-                                       / (f % geom % jacobian(i,j) * f % geom % normal(c,i,j))
+         faceJac(:,:,i,j) = BCJacobians(f % ID) % dUnStar_dQ(:,:,c,i,j) &
+                            / (f % geom % jacobian(i,j) * f % geom % normal(c,i,j))
       end do                ; end do
 
    end subroutine AnJac_GetFaceJacBR1Boundary
