@@ -103,6 +103,9 @@ MODULE HexMeshClass
          integer                                   :: dir2D_ctrl  = 0               ! dir2D as in the control file
          logical                                   :: anisotropic = .FALSE.         ! Is the mesh composed by elements with anisotropic polynomial orders? default false
          logical                                   :: ignoreBCnonConformities = .FALSE.
+         logical                                   :: hostSolutionModified = .FALSE. ! Set by a problem file that changed Q on the host in
+                                                                                     ! UserDefinedPeriodicOperation: the time integrator then
+                                                                                     ! copies Q to the device (GPU builds)
          integer,                     allocatable  :: HO_Elements(:)           !List of elements with polynomial order greater than 1
          integer,                     allocatable  :: LO_Elements(:)           !List of elements with polynomial order less or equal than 1
          integer,                     allocatable  :: HO_FacesInterior(:)      !List of interior faces with polynomial order greater than 1
