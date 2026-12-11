@@ -30,10 +30,12 @@
 
       private
       public  EulerFlux
-      public  ViscousFlux_STATE, ViscousFlux_ENTROPY, ViscousFlux_ENERGY
+      public  ViscousFlux_STATE, ViscousFlux_ENTROPY, ViscousFlux_ENERGY, ViscousFlux_GradVars
       public  GuermondPopovFlux_ENTROPY
       public  InviscidJacobian, ComputeEigenvaluesForState
       public  getStressTensor, ViscousJacobian, getFrictionVelocity, getFrictionVelocityWithSign
+      public  getFrictionVelocityVector, getFrictionVelocityMagnitude
+      public  EulerFlux_Rotref, Source_Rotref
 !
 !     ========
       CONTAINS 
@@ -413,6 +415,36 @@
 
       end subroutine ViscousFlux_ENERGY
 
+      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+!
+!        ------------------------------------------------------------------
+!        Viscous flux computed from the gradients of the gradient variables
+!        selected by the user (grad_vars)
+!        ------------------------------------------------------------------
+!
+         !$acc routine seq
+         implicit none
+         integer,       intent(in)  :: nEqn, nGradEqn
+         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
+         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
+         real(kind=RP), intent(in)  :: mu
+         real(kind=RP), intent(in)  :: beta
+         real(kind=RP), intent(in)  :: kappa
+         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
+
+         select case (grad_vars)
+         case (GRADVARS_ENTROPY)
+            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case (GRADVARS_ENERGY)
+            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case default
+            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         end select
+
+      end subroutine ViscousFlux_GradVars
+
       pure subroutine GuermondPopovFlux_ENTROPY(nEqn, nGradEqn, Q, Q_x, Q_y, Q_z, mu, beta, kappa, F)
 !
 !        //////////////////////////////////////////////////////////////////////////////
@@ -476,6 +508,7 @@
 !
 !        where vt²=uu+vv+ww.
 !
+         !$acc routine seq
          implicit none
          integer,       intent(in)  :: nEqn
          integer,       intent(in)  :: nGradEqn
@@ -911,6 +944,75 @@
 
       End Subroutine getFrictionVelocity
 
+      Subroutine getFrictionVelocityVector(Q,Q_x,Q_y,Q_z,normal,u_tau_vec)
+         implicit none
+         real(kind=RP), intent(in)      :: Q   (1:NCONS   )
+         real(kind=RP), intent(in)      :: Q_x (1:NGRAD   )
+         real(kind=RP), intent(in)      :: Q_y (1:NGRAD   )
+         real(kind=RP), intent(in)      :: Q_z (1:NGRAD   )
+         real(kind=RP), intent(in)      :: normal (1:NDIM )
+         real(kind=RP), intent(out)     :: u_tau_vec (1:NDIM )   ! friction velocity vector (velocity units)
+
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         real(kind=RP)                  :: tau (1:NDIM, 1:NDIM   )
+         real(kind=RP)                  :: tau_w_vec(1:NDIM)
+         real(kind=RP)                  :: tangential_tau(1:NDIM)
+         real(kind=RP)                  :: tau_w_mag
+
+         call getStressTensor(Q, Q_x, Q_y, Q_z, tau)
+         tau_w_vec = -1.0_RP * matmul(tau, normal)
+
+         ! keep only the tangential part of the traction vector (remove the wall-normal component)
+         tangential_tau = tau_w_vec - dot_product(tau_w_vec, normal) * normal
+         tau_w_mag = sqrt(dot_product(tangential_tau, tangential_tau))
+
+         ! rescale the (stress-valued) tangential traction into a friction-velocity vector:
+         ! same direction as the wall shear stress, magnitude equal to sqrt(|tau_w|/rho)
+         if ( tau_w_mag > tiny(1.0_RP) .and. Q(IRHO) > tiny(1.0_RP) ) then
+            u_tau_vec = tangential_tau * sqrt(tau_w_mag / Q(IRHO)) / tau_w_mag
+         else
+            u_tau_vec = 0.0_RP
+         end if
+
+      End Subroutine getFrictionVelocityVector
+
+      Subroutine getFrictionVelocityMagnitude(Q,Q_x,Q_y,Q_z,normal,u_tau)
+         implicit none
+         real(kind=RP), intent(in)      :: Q   (1:NCONS   )
+         real(kind=RP), intent(in)      :: Q_x (1:NGRAD   )
+         real(kind=RP), intent(in)      :: Q_y (1:NGRAD   )
+         real(kind=RP), intent(in)      :: Q_z (1:NGRAD   )
+         real(kind=RP), intent(in)      :: normal (1:NDIM )
+         real(kind=RP), intent(out)     :: u_tau                 ! friction velocity magnitude, sqrt(|tau_w|/rho)
+
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         real(kind=RP)                  :: tau (1:NDIM, 1:NDIM   )
+         real(kind=RP)                  :: tau_w_vec(1:NDIM)
+         real(kind=RP)                  :: tangential_tau(1:NDIM)
+
+         call getStressTensor(Q, Q_x, Q_y, Q_z, tau)
+         tau_w_vec = -1.0_RP * matmul(tau, normal)
+
+         ! magnitude of the tangential part of the traction vector (Euclidean norm), so that it matches
+         ! the magnitude of the friction velocity vector returned by getFrictionVelocityVector
+         tangential_tau = tau_w_vec - dot_product(tau_w_vec, normal) * normal
+
+         if ( Q(IRHO) > tiny(1.0_RP) ) then
+            u_tau = sqrt(sqrt(dot_product(tangential_tau, tangential_tau)) / Q(IRHO))
+         else
+            u_tau = 0.0_RP
+         end if
+
+      End Subroutine getFrictionVelocityMagnitude
+
       !@mark -
 
       Subroutine getFrictionVelocityWithSign(Q,Q_x,Q_y,Q_z,normal,tangent_1,tangent_2,freestream_dir, u_tau)
@@ -960,6 +1062,66 @@
 
       End Subroutine getFrictionVelocityWithSign      
 !
+!//////////////////////////////////////////////////////////////////////////////
+!
+!           ROTATING REFERENCE FRAME
+!           ------------------------
+!
+!//////////////////////////////////////////////////////////////////////////////
+!
+      pure subroutine EulerFlux_Rotref(Q, x, omega, x0, F)
+         !$acc routine seq
+         use RotationData, only: FrameVelocity
+         implicit none
+         real(kind=RP), intent(in)  :: Q(NCONS), x(NDIM), omega(NDIM), x0(NDIM)
+         real(kind=RP), intent(out) :: F(NCONS, NDIM)
+         real(kind=RP) :: u, v, w, p, u_r, v_r, w_r, omega_x_r(NDIM)
+
+         u = Q(IRHOU) / Q(IRHO)
+         v = Q(IRHOV) / Q(IRHO)
+         w = Q(IRHOW) / Q(IRHO)
+
+         omega_x_r = FrameVelocity(omega, x, x0)
+
+         u_r = u - omega_x_r(IX)
+         v_r = v - omega_x_r(IY)
+         w_r = w - omega_x_r(IZ)
+
+         p = thermodynamics % gammaMinus1 * (Q(IRHOE) - 0.5_RP*(Q(IRHOU)*u + Q(IRHOV)*v + Q(IRHOW)*w))
+
+         F(IRHO, IX) = Q(IRHO)*u_r
+         F(IRHOU,IX) = Q(IRHOU)*u_r + p
+         F(IRHOV,IX) = Q(IRHOV)*u_r
+         F(IRHOW,IX) = Q(IRHOW)*u_r
+         F(IRHOE,IX) = Q(IRHOE)*u_r + p*u
+
+         F(IRHO, IY) = Q(IRHO)*v_r
+         F(IRHOU,IY) = Q(IRHOU)*v_r
+         F(IRHOV,IY) = Q(IRHOV)*v_r + p
+         F(IRHOW,IY) = Q(IRHOW)*v_r
+         F(IRHOE,IY) = Q(IRHOE)*v_r + p*v
+
+         F(IRHO, IZ) = Q(IRHO)*w_r
+         F(IRHOU,IZ) = Q(IRHOU)*w_r
+         F(IRHOV,IZ) = Q(IRHOV)*w_r
+         F(IRHOW,IZ) = Q(IRHOW)*w_r + p
+         F(IRHOE,IZ) = Q(IRHOE)*w_r + p*w
+      end subroutine EulerFlux_Rotref
+
+      pure subroutine Source_Rotref(Q, omega, S)
+         !$acc routine seq
+         implicit none
+         real(kind=RP), intent(in)  :: Q(NCONS)
+         real(kind=RP), intent(in)  :: omega(NDIM)
+         real(kind=RP), intent(out) :: S(NCONS)
+
+         S(IRHO)  = 0.0_RP
+         S(IRHOU) = -(omega(IY)*Q(IRHOW) - omega(IZ)*Q(IRHOV))
+         S(IRHOV) = -(-omega(IX)*Q(IRHOW) + omega(IZ)*Q(IRHOU))
+         S(IRHOW) = -(omega(IX)*Q(IRHOV) - omega(IY)*Q(IRHOU))
+         S(IRHOE) = 0.0_RP
+      end subroutine Source_Rotref
+
 ! /////////////////////////////////////////////////////////////////////
 !
 !----------------------------------------------------------------------

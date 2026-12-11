@@ -23,6 +23,7 @@
 
       private
       public   Face, Face_ProjectFluxToElements, Face_AdaptSolToFace, Face_AdaptGradientsToFace, Face_ProjectGradientFluxToElements
+      public   Face_AdaptAviscToFace
 !
 !     ************************************************************************************
 !
@@ -76,6 +77,7 @@
          integer                         :: elementSide(2)
          integer                         :: projectionType(2)
          CHARACTER(LEN=BC_STRING_LENGTH) :: boundaryName
+         real(kind=RP)                   :: rotaryAngle = 0.0_RP  ! Periodic revolution: angle (rad) rotating side 1 onto side 2 (0: not rotary)
          type(MappedGeometryFace), pointer :: geom => Null()
          type(FaceStorage_t), pointer      :: storage(:) => Null()
          contains
@@ -84,6 +86,7 @@
             procedure   :: Print                         => PrintFace
             procedure   :: LinkWithElements              => Face_LinkWithElements
             procedure   :: AdaptSolutionToFace           => Face_AdaptSolutionToFace
+            procedure   :: AdaptQdotToFace               => Face_AdaptQdotToFace
             !procedure   :: AdaptGradientsToFace          => Face_AdaptGradientsToFace
             procedure   :: AdaptAviscFluxToFace          => Face_AdaptAviscFluxToFace
             !procedure   :: ProjectFluxToElements         => Face_ProjectFluxToElements
@@ -295,7 +298,7 @@
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-   subroutine Face_AdaptSolutionToFace(self, nEqn, Nelx, Nely, Qe, side, QdotE, computeQdot)
+   subroutine Face_AdaptSolutionToFace(self, nEqn, Nelx, Nely, Qe, side)
       !$acc routine vector
       use MappedGeometryClass
       implicit none
@@ -304,24 +307,12 @@
       integer,       intent(in)                 :: Nelx, Nely
       real(kind=RP), intent(in)                 :: Qe(1:nEqn, 0:Nelx, 0:Nely)
       integer,       intent(in)                 :: side
-      real(kind=RP), intent(in), optional       :: QdotE(1:nEqn, 0:Nelx, 0:Nely)
-      logical,       intent(in), optional       :: computeQdot
 !
 !     ---------------
 !     Local variables
 !     ---------------
 !
-      integer       :: i, j, k, l, m, ii, jj
-      real(kind=RP) :: Qe_rot(1:nEqn, 0:self % NfRight(1), 0:self % NfRight(2))
-      ! real(kind=RP) :: QdotE_rot(1:nEqn, 0:self % NfRight(1), 0:self % NfRight(2))
-      logical :: prolongQdot
-
-      ! prolongQdot = present(QdotE)
-      if (present(computeQdot)) then
-          prolongQdot = computeQdot
-      else
-          prolongQdot = .FALSE.
-      end if
+      integer       :: i, j, ii, jj
 
       select case (side)
       case(1)
@@ -330,19 +321,54 @@
             !$acc loop vector collapse(2)
             do j = 0, self % NfRight(2)   ; do i = 0, self % NfRight(1)
                self % storage(1) % Q(:,i,j) = Qe(:,i,j)
-!               if (prolongQdot) self % storage(1) % Qdot(:,i,j) = QdotE(:,i,j)
             enddo ; enddo
          end select
       case(2)
          !$acc loop vector collapse(2)
          do j = 0, self % NfRight(2)   ; do i = 0, self % NfRight(1)
             call leftIndexes2Right(i,j,self % NfRight(1), self % NfRight(2), self % rotation, ii, jj)
-            self % storage(2) % Q(:,i,j) = Qe(:,ii,jj) 
+            self % storage(2) % Q(:,i,j) = Qe(:,ii,jj)
          end do                        ; end do
 
       end select
 
    end subroutine Face_AdaptSolutionToFace
+
+   subroutine Face_AdaptQdotToFace(self, nEqn, Nelx, Nely, Qe, side)
+      !$acc routine vector
+      use MappedGeometryClass
+      implicit none
+      class(Face),   intent(inout)              :: self
+      integer,       intent(in)                 :: nEqn
+      integer,       intent(in)                 :: Nelx, Nely
+      real(kind=RP), intent(in)                 :: Qe(1:nEqn, 0:Nelx, 0:Nely)
+      integer,       intent(in)                 :: side
+!
+!     ---------------
+!     Local variables
+!     ---------------
+!
+      integer       :: i, j, ii, jj
+
+      select case (side)
+      case(1)
+         select case ( self % projectionType(1) )
+         case (0)
+            !$acc loop vector collapse(2)
+            do j = 0, self % NfRight(2)   ; do i = 0, self % NfRight(1)
+               self % storage(1) % Qdot(:,i,j) = Qe(:,i,j)
+            enddo ; enddo
+         end select
+      case(2)
+         !$acc loop vector collapse(2)
+         do j = 0, self % NfRight(2)   ; do i = 0, self % NfRight(1)
+            call leftIndexes2Right(i,j,self % NfRight(1), self % NfRight(2), self % rotation, ii, jj)
+            self % storage(2) % Qdot(:,i,j) = Qe(:,ii,jj)
+         end do                        ; end do
+
+      end select
+
+   end subroutine Face_AdaptQdotToFace
    
    ! Simplified version of Face_AdaptSolutionToFace, which takes into account rotation
    ! but not projections. I.e., non-conforming (mortar) faces are not supported
@@ -353,22 +379,28 @@
       type(Face),   intent(inout)              :: self
       integer,       intent(in)                :: nEqn
       integer,       intent(in)                :: Nelx, Nely
-      real(kind=RP), intent(in)                :: Qe(1:NCONS, 0:Nelx, 0:Nely)
       integer,       intent(in)                :: side
+!
+!     Qe (the face's Q_aux) has the extents of this side's storage orders, Nel, which on
+!     meshes made 2D for MPI keep order 1 where the element has order 0. Declaring it with
+!     Nelx, Nely would read it with the wrong stride.
+      real(kind=RP), intent(in)                :: Qe(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
 !
 !     ---------------
 !     Local variables
 !     ---------------
 !
       integer       :: i, j, k, l, m, ii, jj, eq
-
+!
+!     Meshes made 2D for MPI: the clamped indices repeat the element value across the
+!     face, which is what the projection gives
       select case (side)
       case(1)
             !$acc loop vector collapse(2)
             do j = 0, self % NfLeft(2)   ; do i = 0, self % NfLeft(1)
                !$acc loop seq
                do eq = 1, nEqn
-                  self % storage(1) % Q(eq,i,j) = Qe(eq,i,j)
+                  self % storage(1) % Q(eq,i,j) = Qe(eq,min(i,Nelx),min(j,Nely))
                enddo
             enddo ; enddo
       case(2)
@@ -377,7 +409,7 @@
             call leftIndexes2Right(i,j,self % NfRight(1), self % NfRight(2), self % rotation, ii, jj)
             !$acc loop seq
             do eq = 1, nEqn
-               self % storage(2) % Q(eq,i,j) = Qe(eq,ii,jj)
+               self % storage(2) % Q(eq,i,j) = Qe(eq,min(ii,Nelx),min(jj,Nely))
             enddo 
          enddo ; enddo 
 
@@ -394,8 +426,8 @@
       type(Face),   intent(inout)  :: self
       integer,       intent(in)     :: nEqn 
       integer,       intent(in)     :: Nelx, Nely
-      real(kind=RP), intent(in)     :: Uxe(1:NCONS, 0:Nelx, 0:Nely)
       integer,       intent(in)     :: side
+      real(kind=RP), intent(in)     :: Uxe(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
       integer,       intent(in)     :: dir
 
 !
@@ -407,15 +439,18 @@
 
       select case (side)
       case(1)
+!
+!           Both sides loop over the face's orders and clamp the element index, as in
+!           Face_AdaptSolToFace (meshes made 2D for MPI)
             !$acc loop vector collapse(3)
-            do j=0,Nely ; do i=0,Nelx ; do eq = 1, nEqn
+            do j = 0, self % NfLeft(2) ; do i = 0, self % NfLeft(1) ; do eq = 1, nEqn
                select case (dir)
                case (1)
-                     self % storage(1) % U_x(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_x(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                case (2)
-                     self % storage(1) % U_y(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_y(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                case (3)
-                     self % storage(1) % U_z(eq,i,j) = Uxe(eq,i,j)
+                     self % storage(1) % U_z(eq,i,j) = Uxe(eq,min(i,Nelx),min(j,Nely))
                end select
             end do ; end do ; end do
       case(2)
@@ -424,11 +459,11 @@
             call leftIndexes2Right(i,j,self % NfRight(1), self % NfRight(2), self % rotation, ii, jj)
             select case (dir)
             case (1)
-                  self % storage(2) % U_x(eq,i,j) = Uxe(eq,ii,jj)
+                  self % storage(2) % U_x(eq,i,j) = Uxe(eq,min(ii,Nelx),min(jj,Nely))
             case (2)
-                  self % storage(2) % U_y(eq,i,j) = Uxe(eq,ii,jj)
+                  self % storage(2) % U_y(eq,i,j) = Uxe(eq,min(ii,Nelx),min(jj,Nely))
             case (3)
-                  self % storage(2) % U_z(eq,i,j) = Uxe(eq,ii,jj)
+                  self % storage(2) % U_z(eq,i,j) = Uxe(eq,min(ii,Nelx),min(jj,Nely))
             end select
          end do ; end do ; end do
       end select
@@ -518,6 +553,50 @@
       end select
 
    end subroutine Face_AdaptAviscFluxToFace
+
+   ! Device version of Face_AdaptAviscFluxToFace, simplified as Face_AdaptSolToFace is:
+   ! rotation, but no projection (non-conforming faces are not supported).
+   ! AVn_e is the element's AV flux along its outward normal. That normal points against
+   ! the face normal on side 2, hence the minus sign there: both sides then hold the flux
+   ! along the face normal, and computeElementInterfaceFlux averages them directly.
+   subroutine Face_AdaptAviscToFace(self, nEqn, Nelx, Nely, AVn_e, side)
+      !$acc routine vector
+      use MappedGeometryClass
+      implicit none
+      type(Face),    intent(inout)  :: self
+      integer,       intent(in)     :: nEqn
+      integer,       intent(in)     :: Nelx, Nely
+      integer,       intent(in)     :: side
+      real(kind=RP), intent(in)     :: AVn_e(1:NCONS, 0:self % storage(side) % Nel(1), 0:self % storage(side) % Nel(2))
+!
+!     ---------------
+!     Local variables
+!     ---------------
+!
+      integer       :: i, j, ii, jj, eq
+
+      select case (side)
+      case(1)
+            !$acc loop vector collapse(2)
+            do j = 0, self % NfLeft(2)   ; do i = 0, self % NfLeft(1)
+               !$acc loop seq
+               do eq = 1, nEqn
+                  self % storage(1) % AviscFlux(eq,i,j) = AVn_e(eq,min(i,Nelx),min(j,Nely))
+               enddo
+            enddo ; enddo
+      case(2)
+         !$acc loop vector collapse(2)
+         do j = 0, self % NfRight(2)   ; do i = 0, self % NfRight(1)
+            call leftIndexes2Right(i,j,self % NfRight(1), self % NfRight(2), self % rotation, ii, jj)
+            !$acc loop seq
+            do eq = 1, nEqn
+               self % storage(2) % AviscFlux(eq,i,j) = -AVn_e(eq,min(ii,Nelx),min(jj,Nely))
+            enddo
+         enddo ; enddo
+
+      end select
+
+   end subroutine Face_AdaptAviscToFace
 
    subroutine Face_ProjectFluxToElements(self, nEqn, flux, side)
       !$acc routine vector
@@ -1043,17 +1122,18 @@
          to % elementSide = from % elementSide
          to % projectionType = from % projectionType
          to % boundaryName = from % boundaryName
+         to % rotaryAngle = from % rotaryAngle
          if (associated(from % geom)) then
             if (.not. associated(to % geom)) then
                allocate(to % geom)
-               to % geom => from % geom
             end if
+            to % geom = from % geom
          end if
          if (associated(from % storage)) then
             if (.not. associated(to % storage)) then
-               allocate(to % storage(2))
-               to % storage => from % storage
+               allocate(to % storage(size(from % storage)))
             end if
+            to % storage = from % storage
          end if
       end subroutine Face_Assign
 end Module FaceClass

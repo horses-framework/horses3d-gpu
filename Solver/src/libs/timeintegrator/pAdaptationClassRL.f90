@@ -82,6 +82,7 @@ module pAdaptationClassRL
       ! For block reading
       character(LINE_LENGTH)         :: paramFile
       character(LINE_LENGTH)         :: in_label
+      character(LINE_LENGTH)         :: simulationType
       character(LINE_LENGTH)         :: agentFile
       character(20*BC_STRING_LENGTH) :: confBoundaries
       character(LINE_LENGTH)         :: R_Nmax, R_Nmin, R_OrderAcrossFaces, replacedValue, R_mode, R_interval, cwd, R_ErrorType, R_ErrorVariable
@@ -282,7 +283,9 @@ module pAdaptationClassRL
       this % solutionFileName = trim(getFileName(controlVariables % stringValueForKey("solution file name", requestedLength = LINE_LENGTH)))
       this % saveGradients    = controlVariables % logicalValueForKey("save gradients with solution")
       this % saveSensor       = controlVariables % logicalValueForKey("save sensor with solution")
-      if ( trim( controlVariables % StringValueForKey("simulation type",LINE_LENGTH) ) == 'time-accurate' ) this % UnSteady = .TRUE.
+      simulationType = controlVariables % StringValueForKey("simulation type",LINE_LENGTH)
+      call toLower(simulationType)
+      if ( trim(simulationType) == 'time-accurate' ) this % UnSteady = .TRUE.
       
       
 !     Adaptation overenriching
@@ -476,7 +479,7 @@ module pAdaptationClassRL
       call Stopwatch % Pause("pAdapt: Adaptation")
       
       ! Reconstruct probes
-      do i=1, sem % monitors % no_of_probes
+      do i=1, sem % monitors % no_of_probes - sem % monitors % no_of_fileProbes
          call sem % monitors % probes(i) % Initialization (sem % mesh, i, trim(sem % monitors % solution_file), .FALSE.)
       end do
           
