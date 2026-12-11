@@ -40,7 +40,7 @@ MODULE HexMeshClass
       public      GetOriginalNumberOfFaces
       public      ConstructFaces, ConstructPeriodicFaces
       public      DeletePeriodicMinusFaces, GetElementsFaceIDs
-      public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables
+      public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables, no_of_sgs_variables
       public      HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
       public      HexMesh_UpdateMPIFacesSolution, HexMesh_UpdateMPIFacesGradients
       public      HexMesh_GatherMPIFacesSolution, HexMesh_GatherMPIFacesGradients
@@ -179,6 +179,7 @@ MODULE HexMeshClass
       integer            :: no_of_stats_variables
       integer            :: no_of_reynolds_variables = 0
       integer            :: no_of_favre_variables    = 0
+      integer            :: no_of_sgs_variables      = 0   ! LES SGS block: <rho k_sgs>, <mu_sgs>
 
       TYPE Neighbor_t         ! added to introduce colored computation of numerical Jacobian (is this the best place to define this type??) - only usable for conforming meshes
          INTEGER :: elmnt(NUM_OF_NEIGHBORS+1) ! "7" hardcoded for 3D hexahedrals in conforming meshes (the last one is itself)... This definition must change if the code is expected to be more general
@@ -3907,9 +3908,13 @@ slavecoord:             DO l = 1, 4
                Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:no_stat_s+NCONS+no_of_favre_variables+3*NGRAD,:,:,:)
                write(fid) Q
                deallocate(Q)
+            end if
+!           LES SGS block, stored last in data (after the gradient slots, if allocated)
+            if (no_of_sgs_variables > 0) then
+               write(fid) e % storage % stats % data(no_of_stats_variables-no_of_sgs_variables+1:no_of_stats_variables,:,:,:)
             end if
             end associate
          end do
@@ -3996,9 +4001,13 @@ slavecoord:             DO l = 1, 4
                Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:no_stat_s+NCONS+no_of_favre_variables+3*NGRAD,:,:,:)
                write(fid) Q
                deallocate(Q)
+            end if
+!           LES SGS block, stored last in data (after the gradient slots, if allocated)
+            if (no_of_sgs_variables > 0) then
+               write(fid) e % storage % stats % data(no_of_stats_variables-no_of_sgs_variables+1:no_of_stats_variables,:,:,:)
             end if
             end associate
          end do

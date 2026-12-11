@@ -11,7 +11,7 @@ module Storage
    public NVARS, NGRADVARS, hasMPIranks, hasBoundaries, isOldStats
    public partitionFileName, boundaryFileName, flowEq
    public gradVarsOfSolution, SetGradientVariablesOfSolution
-   public NFAVRE_VARS, statsHasFavre, statsHasGrads, NSTATS_GRAD_VARS
+   public NFAVRE_VARS, statsHasFavre, statsHasGrads, NSTATS_GRAD_VARS, NSGS_VARS, statsHasSGS
    public hasExtraGradients, hasMu_NS, hasUt_NS, hasUTauVec_NS, hasWallY, NSTAT, hasMu_sgs
 
    integer                          :: NVARS, NGRADVARS
@@ -28,6 +28,8 @@ module Storage
    integer, parameter               :: NFAVRE_VARS = 6
    logical                          :: statsHasFavre = .false.
    logical                          :: statsHasGrads = .false.   ! Statistics file stores the mean gradients
+   integer, parameter               :: NSGS_VARS = 3             ! LES SGS block: <k_sgs>, <rho k_sgs>, <mu_sgs>
+   logical                          :: statsHasSGS   = .false.   ! Statistics file stores the LES SGS block
    integer, parameter               :: NSTATS_GRAD_VARS = 9      ! Mean velocity gradient components exported
 
    type Element_t
@@ -53,6 +55,7 @@ module Storage
       real(kind=RP), pointer     :: mu_sgs(:,:,:,:) => null()
       real(kind=RP), pointer     :: stats(:,:,:,:) => null()
       real(kind=RP), pointer     :: favre(:,:,:,:) => null()
+      real(kind=RP), pointer     :: sgs(:,:,:,:) => null()     ! LES SGS statistics (NSGS_VARS)
       real(kind=RP)              :: sensor
 !                                /* Output quantities */
       integer                    :: Nout(NDIM)
@@ -341,14 +344,15 @@ module Storage
       
          statsHasGrads    = .false.
          statsHasFavre    = .false.
+         statsHasSGS      = .false.
          statsHasReynolds = .true.
          if ( self % isStatistics ) then
             NSTAT = 9
             if ( .not. isOldStats ) then
-!              Which blocks the file stores: [Reynolds] Q [Favre] [gradients]
+!              Which blocks the file stores: [Reynolds] Q [Favre] [gradients] [SGS]
                call getNVARS(0, .true.)
-               call getStatsFileLayout(solutionName, NSTAT, NVARS, NFAVRE_VARS, NVARS, &
-                                       statsHasReynolds, statsHasFavre, statsHasGrads)
+               call getStatsFileLayout(solutionName, NSTAT, NVARS, NFAVRE_VARS, NVARS, NSGS_VARS, &
+                                       statsHasReynolds, statsHasFavre, statsHasGrads, statsHasSGS)
                if ( .not. statsHasReynolds ) NSTAT = 0
             end if
          end if
@@ -413,6 +417,10 @@ module Storage
                         end do               ; end do                ; end do
                      end if
                      deallocate( e % Q_x, e % Q_y, e % Q_z )
+                  end if
+                  if ( statsHasSGS ) then
+                     allocate( e % sgs(1:NSGS_VARS, 0:e%Nsol(1), 0:e%Nsol(2), 0:e%Nsol(3)) )
+                     read(fid) e % sgs
                   end if
                end if
 
