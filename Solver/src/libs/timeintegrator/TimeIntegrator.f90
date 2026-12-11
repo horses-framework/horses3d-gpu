@@ -803,6 +803,11 @@
                write(STD_OUT,'(A)') "   *** Stopping the simulation."
             end if
             sem % numberOfTimeSteps = k + 1
+            if (k == 0) then
+               call Stopwatch % Pause("Solver")
+               call Monitors % WriteToFile(sem % mesh, force = .true.)
+               call Stopwatch % Start("Solver")
+            end if
             exit
          end if
 !
