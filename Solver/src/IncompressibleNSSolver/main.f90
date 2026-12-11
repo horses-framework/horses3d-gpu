@@ -31,6 +31,7 @@
       use openacc
 #endif    
       IMPLICIT NONE
+      logical :: nanStopped   ! The time integrator stopped because the residuals are NaN
       TYPE( FTValueDictionary)            :: controlVariables
       TYPE( DGSem )                       :: sem
       TYPE( TimeIntegrator_t )            :: timeIntegrator
@@ -198,6 +199,7 @@
       print*, "I delete the data from the GPU"
 #endif
       call Stopwatch % destruct
+      nanStopped = timeIntegrator % nanDetected
       CALL timeIntegrator % destruct()
       CALL sem % destruct()
       call DestructBoundaryConditions
@@ -212,6 +214,9 @@
       call h5close_f(ierr)
 #endif
       call MPI_Process % Close
+
+      ! Non-zero exit code (after cleanup) so that scripts/CI do not take a diverged run as successful
+      if (nanStopped) error stop "HORSES3D: simulation stopped because the residuals are NaN"
       
       END PROGRAM HORSES3DMainiNS
 !

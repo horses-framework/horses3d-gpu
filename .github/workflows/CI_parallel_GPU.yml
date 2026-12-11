@@ -229,7 +229,7 @@ jobs:
 
       - name: Run unit test NaNResiduals
         working-directory: ./Solver/test/Components/NaNResiduals
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestNaNResiduals_Parallel mpirun -np 1 --bind-to none ./bin/TestNaNResiduals
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestNaNResiduals_Parallel mpirun -np 2 --bind-to none ./bin/TestNaNResiduals
         if: '!cancelled()'
 
 #
