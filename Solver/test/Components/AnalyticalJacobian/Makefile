@@ -14,7 +14,7 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
-CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
 # With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
 CONTROL_MPI   := $(CONTROL_FILES)
 MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
