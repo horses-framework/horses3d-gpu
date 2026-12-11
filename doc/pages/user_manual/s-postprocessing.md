@@ -219,6 +219,19 @@ If the simulation was run with Favre (density-weighted) averaging, the following
 
 If the simulation was run with `save gradients with solution = .true.`, the statistics file also stores the mean gradients, and the mean velocity gradients are exported as well: `u_x`, `v_x`, `w_x`, `u_y`, `v_y`, `w_y`, `u_z`, `v_z`, `w_z`. They are computed from the mean conservative variables and the mean gradients of the gradient variables, so `--gradient-variables` must match the `gradient variables` of the simulation. With `state` (the default) the result is exact, and it is the gradient of the density-weighted mean velocity \(\overline{\rho u_i}/\overline{\rho}\); with `entropy` or `energy` it is an approximation, since those variables depend non-linearly on the solution.
 
+If the simulation was run with an LES model and `averaging = ..., sgs` (see [Statistics Monitor](monitors.html#statistics-monitor)), the following LES quality variables are also available:
+
+| Variable   | Definition |
+|------------|------------|
+| `kres`     | Resolved turbulent kinetic energy: \(\tfrac{1}{2}\overline{\rho u_i'' u_i''}/\overline{\rho}\) with Favre averages, \(\tfrac{1}{2}R_{ii}\) otherwise |
+| `ksgs`     | Modelled (subgrid-scale) kinetic energy: \(\overline{\rho k_{sgs}}/\overline{\rho}\) with Favre averages, \(\overline{k_{sgs}}\) otherwise |
+| `TKEratio` | Ratio of resolved to total turbulent kinetic energy, \(k_{res}/(k_{res}+k_{sgs})\), in \([0,1]\) |
+| `mu_sgs`   | Mean eddy viscosity \(\overline{\mu_{sgs}}\) |
+
+The Favre definitions are used when the statistics file stores the Favre averages, and the Reynolds ones otherwise (horses2plt prints which). Where \(k_{res}+k_{sgs}\) is negligible (below \(10^{-10}\) of the total kinetic energy \(\tfrac{1}{2}\overline{u_i u_i}\)), there are no fluctuations to resolve or model and `TKEratio` is set to 1.
+
+The TKE ratio is a common a-posteriori check of the resolution of an LES, a value above about 0.8 being usually considered well resolved. It is only a simple indicator: it accounts for the explicit SGS model only, not for the numerical dissipation of the discretization (which also acts as an implicit SGS model, so the ratio overestimates the resolution), and it tends to 1 near walls with models whose eddy viscosity vanishes there (WALE, Vreman), even on coarse meshes. It is most useful to compare meshes, polynomial orders or model constants.
+
 As with standard solution files, the variables to export can be restricted with **-{}-output-variables=** (or the `output variables` keyword). The following shorthands are also accepted:
 
 | Token           | Expands to                                    |
@@ -227,7 +240,8 @@ As with standard solution files, the variables to export can be restricted with 
 | `Rij`           | `Rxx, Ryy, Rzz, Rxy, Rxz, Ryz`                  |
 | `Fij`           | `Fxx, Fyy, Fzz, Fxy, Fxz, Fyz`                  |
 | `gradV`         | `u_x, v_x, w_x, u_y, v_y, w_y, u_z, v_z, w_z`   |
-| `all`           | Every Reynolds and (if available) Favre variable and mean velocity gradient, plus `rho` and `rhoe` |
+| `TKE`           | `kres, ksgs, TKEratio, mu_sgs`                  |
+| `all`           | Every Reynolds and (if available) Favre variable, mean velocity gradient and LES quality variable, plus `rho` and `rhoe` |
 
 The mean density `rho` and mean total energy `rhoe` (from the averaged conservative variables) are exported by default and can also be selected by name.
 

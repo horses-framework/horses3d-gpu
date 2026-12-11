@@ -72,6 +72,7 @@ module Storage
       real(kind=RP), pointer     :: mu_sgsout(:,:,:,:) => null()
       real(kind=RP), pointer     :: statsout(:,:,:,:) => null()
       real(kind=RP), pointer     :: favreout(:,:,:,:) => null()
+      real(kind=RP), pointer     :: sgsout(:,:,:,:) => null()
 
       real(kind=RP), allocatable :: outputVars(:,:,:,:)
    end type Element_t
