@@ -19,6 +19,7 @@ WITH_METIS?=NO
 WITH_HDF5?=NO
 WITH_MKL?=NO
 PROFILE?=NO
+TIMERS?=NO
 EXTRA_FFLAGS?=
 
 MAKE=make
@@ -167,6 +168,16 @@ ifeq ($(PROFILE),YES)
   else
     $(warning PROFILE=YES only adds flags for COMPILER=nvfortran; ignored for $(FC))
   endif
+endif
+
+##########################
+##  KERNEL TIMERS (opt-in)
+##########################
+# TIMERS=YES times each part of the Navier-Stokes right-hand side
+# (BR1 gradients, volume integral, face fluxes, surface integral, ...)
+# with the same code on CPU and GPU. See src/libs/foundation/KernelTimers.f90.
+ifeq ($(TIMERS),YES)
+  MACROS+= -DKERNEL_TIMERS
 endif
 
 ##########################
@@ -606,6 +617,9 @@ header: FORCE
 	@echo "================================"
 ifeq ($(PROFILE),YES)
 	@echo ">>   PROFILE=YES: profiling build, run 'make profile-help' for usage"
+endif
+ifeq ($(TIMERS),YES)
+	@echo ">>   TIMERS=YES: per-region timers of the NS right-hand side, written to kernel_timers_rank<N>.txt"
 endif
 	@echo
 	@echo

@@ -82,3 +82,6 @@ doc/doc_output
 Solver/build_profile.log
 Solver/test/NavierStokes/TaylorGreenProfiling/*.log
 Solver/test/NavierStokes/TaylorGreenProfiling/*.txt
+
+# Kernel timer reports (TIMERS=YES)
+kernel_timers_rank*.txt

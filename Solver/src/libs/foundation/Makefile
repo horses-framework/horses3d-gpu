@@ -13,6 +13,7 @@ MOD_FLAG?=-J
 
 LIBOBJS = 	./build/SMConstants.o \
 		./build/Stopwatch.o \
+		./build/KernelTimers.o \
 		./build/Utilities.o \
       ./build/IntegerArrayLinkedListTable.o \
 		./build/IntegerDataLinkedList.o \

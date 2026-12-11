@@ -9,6 +9,7 @@
       USE mainKeywordsModule
       USE Headers
       use StopwatchClass
+      use KernelTimers
       use MPI_Process_Info
       use SpatialDiscretization
       use pAdaptationClass          , only: GetMeshPolynomialOrders
@@ -45,6 +46,7 @@
       INTEGER                             :: ierr
       real(kind=RP)                       :: initial_time, t_elaps
       character(len=LINE_LENGTH)          :: solutionFileName
+      character(len=64)                   :: ktFileName
       integer, allocatable                :: Nx(:), Ny(:), Nz(:)
       integer                             :: Nmax
 
@@ -150,7 +152,10 @@
       call cudaProfilerStart() !Set up the profiling here to avoid memory transfers
 #endif
 
+      call KT_Begin()
+      call KT_Start(KT_TIMELOOP)
       CALL timeIntegrator % integrate(sem, controlVariables, sem % monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
+      call KT_Stop(KT_TIMELOOP)
 !
 !     ------------------------------------------
 !     Finish measuring the total simulation time
@@ -167,6 +172,11 @@
 !     --------------------------
 !
       call DisplaySimulationStatistics(sem % numberOftimeSteps, sem % mesh)
+!
+!     Per-region timings of the right-hand side (only with TIMERS=YES)
+!     ---------------------------------------------------------------
+      write(ktFileName,'(A,I0,A)') "kernel_timers_rank", MPI_Process % rank, ".txt"
+      call KT_Report(sem % numberOfTimeSteps - initial_iteration, trim(ktFileName))
 !
 !     -----------------------------------------------------
 !     Let the user perform actions on the computed solution

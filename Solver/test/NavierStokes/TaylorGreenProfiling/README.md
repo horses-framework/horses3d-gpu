@@ -186,6 +186,54 @@ To read the result, write it to a text file with `ncu --import kernel.ncu-rep > 
 
 Nsight Compute adds short recommendations under each section. They are usually worth reading.
 
+## 6. Time per region on CPU and GPU
+
+Kernel names tell you which loops take the time on the GPU, but they do not line up with the parts of the method, and they say nothing about the CPU. The `TIMERS=YES` build option adds wall-clock timers around each part of the Navier–Stokes right-hand side. The same timers run in the CPU (OpenMP) and GPU (OpenACC) builds, so you can compare the two part by part:
+
+| Region | Code |
+|---|---|
+| Prolongation to faces + BC states | `HexMesh_ProlongSolToFaces`, boundary states (`ComputeTimeDerivative`) |
+| BR1: local gradients | `ComputeLocalGradients` (`EllipticBR1.f90`) |
+| BR1: lifting | `LiftGradients`: face averages, lifting, prolongation of the gradients |
+| Viscosity (elements + faces) | `get_laminar_mu_kappa`, `compute_viscosity_at_faces` |
+| Volume integral (split fluxes, fused) | `TimeDerivative_VolumetricContribution_Split`: viscous fluxes, two-point fluxes and the split-form volume integral, all in one GPU kernel |
+| Face fluxes (Riemann + BR1 viscous) | `computeElementInterfaceFlux(_viscous)`, `computeBoundaryFlux` |
+| Surface integral | `TimeDerivative_FacesContribution` |
+| MPI faces | exchange, fluxes and surface integral of MPI faces (MPI builds only) |
+| Source terms + final sync | source terms and the final `!$acc wait` |
+
+The split-form two-point fluxes are evaluated inside the volume-integral kernel, so they cannot be timed separately. To estimate their share, use the per-line samples of Nsight Compute (section 5) on that kernel: the lines of `TwoPointFlux_Selector` against the rest.
+
+Build each version with the timers, from the `Solver` folder. Use separate clones or run `make allclean` between the two builds:
+
+```bash
+make allclean
+make ns COMPILER=nvfortran TIMERS=YES                    # GPU
+make ns COMPILER=gfortran ENABLE_THREADS=YES TIMERS=YES  # CPU, OpenMP
+```
+
+Rebuild the problem file in `SETUP` with the same `COMPILER`. Then run the case on one GPU and on all the cores of one CPU node:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 ./horses3d.ns TaylorGreenProfiling.control | tee gpu.log
+OMP_NUM_THREADS=<cores> OMP_PROC_BIND=close OMP_PLACES=cores ./horses3d.ns TaylorGreenProfiling.control | tee cpu.log
+```
+
+Each run writes `kernel_timers_rank0.txt` (and prints the same table). Rename it after each run, then compare:
+
+```bash
+python3 kernel_timers_table.py --cpu cpu_timers*.txt --gpu gpu_timers*.txt --latex
+```
+
+Give several files per option to average repeats. The script prints the time per step of each region, its share of the right-hand side and the GPU speedup.
+
+How the timers work, and their cost:
+
+- Before reading the clock, each timer waits for the GPU (`!$acc wait`) or for all OpenMP threads (`!$omp barrier`). The timers therefore measure the work of each region and not only the kernel launches, but they also remove the overlap between regions. Compare `Solver efficiency` with a build without `TIMERS=YES`; the difference is the cost of the timers.
+- Only the time loop is timed: the solver starts the timers just before it and writes the report after it.
+- The regions add up to `RHS: ComputeTimeDerivative (total)`; the line `RHS not covered by the regions above` should be small. `Time loop outside RHS` is the Runge–Kutta update, residuals, monitors and output.
+- Do not combine `TIMERS=YES` with `nsys` or `ncu` timings: the extra synchronizations change the timeline.
+
 ## Comparing two versions
 
 Profile both versions with the same case, number of steps, GPU and build options. Give each version its own report names, for example `-o tgv_old` and `-o tgv_new`, and write their `nsys stats` output to separate files. Compare `Solver efficiency` first, then put the two kernel summaries side by side. Differences of a few percent are usually noise, so repeat the runs before you draw conclusions. In `ncu-ui`, open both reports, show the old result and choose Compare > Add Baseline on the Details page. The new result then shows every metric next to the baseline.

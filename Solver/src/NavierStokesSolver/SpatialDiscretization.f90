@@ -25,6 +25,7 @@ module SpatialDiscretization
       use BoundaryConditions
       use IBMClass
       use RandomNumberGenerator_OpenACC
+      use KernelTimers
 #ifdef _HAS_MPI_
       use mpi
 #endif
@@ -256,6 +257,7 @@ module SpatialDiscretization
             HOElements = .false.
          end if
 
+         call KT_Start(KT_RHS)
          call SetBoundaryConditionsEqn(NS_BC)
 !
 !        -----------------------------------------
@@ -263,6 +265,7 @@ module SpatialDiscretization
 !        -----------------------------------------
 !
 !$omp parallel shared(mesh, time)
+         call KT_Start(KT_PROLONG)
          call HexMesh_ProlongSolToFaces(mesh, NCONS)
          call RotateRotaryFacesSolution(mesh)
 !        ----------------
@@ -287,6 +290,7 @@ module SpatialDiscretization
          do zoneID=1, nZones
             CALL BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))  
          enddo
+         call KT_Stop(KT_PROLONG)
 !  
 !        -----------------
 !        Compute gradients
@@ -313,6 +317,7 @@ module SpatialDiscretization
          
          end if
 !$omp end parallel
+         call KT_Stop(KT_RHS)
 !
       END SUBROUTINE ComputeTimeDerivative
 !
@@ -394,11 +399,13 @@ module SpatialDiscretization
          integer,       allocatable :: i_(:), j_(:), k_(:)
 
 #ifdef _HAS_MPI_
+         call KT_Start(KT_MPI_FACES)
 !$omp single
          if ( flowIsNavierStokes ) then
             call HexMesh_UpdateMPIFacesGradients(mesh, NGRAD)
          end if
 !$omp end single
+         call KT_Stop(KT_MPI_FACES)
 #endif
 
 !
@@ -406,6 +413,7 @@ module SpatialDiscretization
 !        Compute the viscosity at the elements and faces
 !        ***********************************************
 !
+         call KT_Start(KT_VISCOSITY)
          if (flowIsNavierStokes) then
 !$omp do schedule(runtime) private(i,j,k)
             !$acc parallel loop gang present(mesh) async(1)
@@ -450,17 +458,20 @@ module SpatialDiscretization
 !        ------------------------------------------------
          call compute_viscosity_at_faces(size(mesh % faces_interior), 2, mesh % faces_interior, mesh)
          call compute_viscosity_at_faces(size(mesh % faces_boundary), 1, mesh % faces_boundary, mesh)
+         call KT_Stop(KT_VISCOSITY)
 !
 !        ****************
 !        Volume integrals
 !        ****************
 !
+         call KT_Start(KT_VOLUME)
          select type ( HyperbolicDiscretization )
          type is (StandardDG_t)
             call TimeDerivative_VolumetricContribution(mesh)         
          type is (SplitDG_t)
                call TimeDerivative_VolumetricContribution_Split(mesh)
          end select
+         call KT_Stop(KT_VOLUME)
 
 #if defined(_HAS_MPI_)
 !$omp single
@@ -474,6 +485,7 @@ module SpatialDiscretization
 !        Compute Riemann solver of non-shared faces
 !        ******************************************
 !
+      call KT_Start(KT_FACE_FLUX)
 !$omp do schedule(runtime) private(fID)
 !$acc parallel loop gang collapse(2) present(mesh) async(1)
       do iFace = 1, size(mesh % faces_interior) ; do side = 1,2
@@ -495,11 +507,13 @@ module SpatialDiscretization
          call RotateBackRotaryFacesFlux(mesh, size(mesh % faces_interior), mesh % faces_interior)
 
          call computeBoundaryFlux(mesh, t)
+         call KT_Stop(KT_FACE_FLUX)
 !
 !        ***************************************************************
 !        Surface integrals and scaling of elements with non-shared faces
 !        ***************************************************************
 !
+         call KT_Start(KT_SURFACE)
 !$omp do schedule(runtime) private(i,j,k,eID)
 !$acc parallel loop gang num_gangs(size(mesh % elements_sequential)) vector_length(128) present(mesh) async(1)
          do iEl = 1, size(mesh % elements_sequential)
@@ -508,12 +522,14 @@ module SpatialDiscretization
          end do
 !$acc end parallel loop 
 !$omp end do
+         call KT_Stop(KT_SURFACE)
 !
 !        ****************************
 !        Wait until messages are sent
 !        ****************************
 !
 #ifdef _HAS_MPI_
+         call KT_Start(KT_MPI_FACES)
          if ( MPI_Process % doMPIAction ) then
 !$omp single
             if ( flowIsNavierStokes ) then
@@ -573,8 +589,10 @@ module SpatialDiscretization
 !            call mpi_barrier(MPI_COMM_WORLD, ierr)
 !$omp end single
          end if
+         call KT_Stop(KT_MPI_FACES)
          
 #endif
+         call KT_Start(KT_SOURCES)
 !
 !        *****************************************************************************************************************************
 !        Compute contributions to source term
@@ -715,6 +733,7 @@ module SpatialDiscretization
          end if
 
          !$acc wait
+         call KT_Stop(KT_SOURCES)
 
       end subroutine TimeDerivative_ComputeQDot
 

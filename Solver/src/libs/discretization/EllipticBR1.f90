@@ -12,6 +12,7 @@ module EllipticBR1
    use EllipticDiscretizationClass
    use FluidData
    use BoundaryConditions, only: BCs
+   use KernelTimers
    implicit none
 !
 !
@@ -111,12 +112,15 @@ module EllipticBR1
 !        Compute local gradients
 !        ***********************
 !
+      call KT_Start(KT_GRAD_LOCAL)
       call self % ComputeLocalGradients(nEqn, nGradEqn, mesh)
+      call KT_Stop(KT_GRAD_LOCAL)
 !
 !        **************
 !        Lift gradients
 !        **************
 !
+      call KT_Start(KT_GRAD_LIFT)
       !$acc data copyin(self)
 
       if (HOElements) then
@@ -126,6 +130,7 @@ module EllipticBR1
       end if
 
       !$acc end data
+      call KT_Stop(KT_GRAD_LIFT)
 
       end subroutine BR1_ComputeGradient
 !
