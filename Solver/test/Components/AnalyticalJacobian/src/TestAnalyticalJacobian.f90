@@ -1,7 +1,7 @@
 !
 !//////////////////////////////////////////////////////////////////////////////////////
 !
-!     Unit test: analytical vs. numerical Jacobian of the NS time derivative
+!     Unit test: analytical vs. numerical Jacobian of the NS (or NSSA) time derivative
 !
 !     The NS solver is set up from the control file given as the first argument
 !     (as horses3d.ns does). The state is replaced by a smooth non-uniform field
@@ -32,6 +32,12 @@
 !        - analytical vs. central FD:                 ~5e-10 (relative to max|J|)
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
+!
+!     Block-diagonal mode ("jacobian test block diagonal = .true." in the control file,
+!     single process): only the diagonal blocks (the Block-Jacobi preconditioner) are
+!     computed and compared, block by block, so that it can be run on larger cases. With
+!     "restart = .true." the state of the restart file is used (instead of the non-uniform
+!     field above).
 !
 !     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
 !     blocks and Gauss-Lobatto nodes only), standard (non-split) volume integral, state gradient variables,
@@ -113,12 +119,26 @@ contains
 
 end module JxRecorderModule
 !
+!     Built with -DSPALARTALMARAS (make unittest-nssa), it tests the Spalart-Allmaras
+!     solver: the state also has a smooth, positive SA variable (chi = 1.5-4.5, where fv1
+!     varies strongly). The analytical Jacobian of the SA source term is computed at constant
+!     gradients: its dependence through the gradients (vorticity, |∇nuTilde|²), which the
+!     numerical Jacobian sees, is neglected. Therefore, in the SA case:
+!        - the NS equations (rows 1-5) are compared with the numerical Jacobian as above;
+!        - the SA equation (row 6) is only reported;
+!        - the pointwise Jacobians used for the SA equation (source term at constant
+!          gradients, viscous flux and Lax-Friedrichs flux) are compared with central
+!          finite differences of the corresponding residual routines.
+!
 !//////////////////////////////////////////////////////////////////////////////////////
 !
 program TestAnalyticalJacobian
    use SMConstants
    use FTValueDictionaryClass
    use PhysicsStorage            , only: NCONS, IRHO, IRHOU, IRHOW, IRHOE, CTD_IGNORE_MODE, ConstructPhysicsStorage
+#if defined(SPALARTALMARAS)
+   use PhysicsStorage            , only: IRHOTHETA
+#endif
    use FluidData                 , only: thermodynamics, dimensionless, refValues
    use SharedBCModule            , only: ConstructSharedBCModule
    use DGSEMClass                , only: DGSem
@@ -171,7 +191,11 @@ program TestAnalyticalJacobian
    logical                    :: blockDiagonal        ! Only the diagonal blocks (BR1)
    character(len=LINE_LENGTH) :: viscousScheme
 
+#if defined(SPALARTALMARAS)
+   call SetSolver(NAVIERSTOKESSA_SOLVER)
+#else
    call SetSolver(NAVIERSTOKES_SOLVER)
+#endif
    call MPI_Process % Init
 #ifdef HAS_HDF5
    call h5open_f(ierr)
@@ -214,7 +238,7 @@ program TestAnalyticalJacobian
 !
 !  Non-uniform state
 !  -----------------
-   call SetNonUniformState(sem)
+   if ( .not. controlVariables % logicalValueForKey("restart") ) call SetNonUniformState(sem)
 !
 !  Global solution arrays (NumJacobian_Compute expects them, the time integrator sets them up)
 !  -------------------------------------------------------------------------------------------
@@ -228,6 +252,21 @@ program TestAnalyticalJacobian
 !
    call AnJac  % Construct(sem % mesh, NCONS, controlVariables)
    call NumJac % Construct(sem % mesh, NCONS, controlVariables)
+
+   if ( controlVariables % logicalValueForKey("jacobian test block diagonal") ) then
+      if ( severalProcs ) then
+         if ( MPI_Process % isRoot ) print*, 'TestAnalyticalJacobian: "jacobian test block diagonal" runs on a single process'
+         error stop 1
+      end if
+      call BlockDiagonalComparison(success)
+      if ( .not. success ) then
+         print*, "TestAnalyticalJacobian: FAILED"
+         error stop 1
+      end if
+      print*, "TestAnalyticalJacobian: PASSED"
+      call MPI_Process % Close
+      stop
+   end if
 
    nElem = sem % mesh % no_of_elements
    nDOF  = NCONS * sem % NDOF
@@ -281,6 +320,12 @@ program TestAnalyticalJacobian
 !  **********
 !
    call CompareMatrices(Jan, Jnum, scale, errDiag, errOff, maxOff)
+#if defined(SPALARTALMARAS)
+   if ( .not. PointwiseChecksSA(sem) ) then
+      print*, "TestAnalyticalJacobian: FAILED (pointwise SA Jacobians)"
+      error stop 1
+   end if
+#endif
 
    if ( blockDiagonal ) then
       write(STD_OUT,'(A)') "   (BR1: only the diagonal blocks are computed and checked)"
@@ -309,7 +354,93 @@ program TestAnalyticalJacobian
 contains
 !
 !  --------------------------------------------------------------------------
-!  Several MPI processes: J·x of the analytical Jacobian vs. the serial run
+!  Block-diagonal mode: analytical vs. numerical diagonal blocks
+!  --------------------------------------------------------------------------
+   subroutine BlockDiagonalComparison(ok)
+!
+!     Errors are measured relative to the maximum of the row of the numerical block (so that
+!     the rows of all the equations are seen), and reported by (row eq, column eq) together
+!     with the worst entry and the boundary faces of its element.
+!
+      use MeshTypes, only: HMESH_INTERIOR
+      implicit none
+      logical, intent(out) :: ok
+      type(DenseBlockDiagMatrix_t) :: Ban, Bnum
+      integer, allocatable :: ndofEl(:)
+      real(kind=RP) :: errEq(NCONS,NCONS), d, rowScale, worstVal(2,NCONS,NCONS)
+      integer       :: eID, r, c, eqR, eqC, ijklR(4), ijklC(4), worst(3,NCONS,NCONS), nBad, fc
+      character(len=256) :: bcs
+
+      nElem = sem % mesh % no_of_elements
+      call Bnum % construct(num_of_Blocks = nElem)
+      call Ban  % construct(num_of_Blocks = nElem)
+      allocate( ndofEl(nElem) )
+      do eID = 1, nElem
+         ndofEl(eID) = NCONS * product(sem % mesh % elements(eID) % Nxyz + 1)
+      end do
+      call Bnum % PreAllocate(nnzs = ndofEl)
+      call Ban  % PreAllocate(nnzs = ndofEl)
+
+      call NumJac % Compute(sem, NCONS, time, Bnum, ComputeTimeDerivative, ComputeTimeDerivative, &
+                            eps_in = EPS_NUM, BlockDiagonalized = .true.)
+      call AnJac  % Compute(sem, NCONS, time, Ban,  ComputeTimeDerivative, ComputeTimeDerivative, &
+                            BlockDiagonalized = .true.)
+
+      errEq = 0.0_RP ; worst = 0 ; worstVal = 0.0_RP ; nBad = 0
+      do eID = 1, nElem
+         associate( e => sem % mesh % elements(eID), A => Ban % Blocks(eID) % Matrix, N => Bnum % Blocks(eID) % Matrix )
+         do r = 1, size(N,1)
+            rowScale = max(maxval(abs(N(r,:))), tiny(1.0_RP))
+            ijklR = local2ijk(r, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+            do c = 1, size(N,2)
+               ijklC = local2ijk(c, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+               d = abs(A(r,c) - N(r,c)) / rowScale
+               if ( d > errEq(ijklR(1),ijklC(1)) ) then
+                  errEq(ijklR(1),ijklC(1)) = d
+                  worst(:,ijklR(1),ijklC(1)) = [eID, r, c]
+                  worstVal(:,ijklR(1),ijklC(1)) = [A(r,c), N(r,c)]
+               end if
+            end do
+            if ( maxval(abs(A(r,:) - N(r,:))) > 1.0e-4_RP * rowScale ) nBad = nBad + 1
+         end do
+         end associate
+      end do
+
+      write(STD_OUT,'(A)') "   max|Ban - Bnum|/max|Bnum(row,:)| by (row eq, column eq):"
+      do eqR = 1, NCONS
+         write(STD_OUT,'(6X,*(ES10.2))') errEq(eqR,:)
+      end do
+      write(STD_OUT,'(A,I0)') "   rows with max|Ban - Bnum| > 1e-4 max|Bnum(row,:)|: ", nBad
+      write(STD_OUT,'(A)') "   worst entries (eqR,eqC): element, x, (i,j,k) row, (i,j,k) column, Ban, Bnum, boundary faces"
+      do eqR = 1, NCONS ; do eqC = 1, NCONS
+         if ( errEq(eqR,eqC) < 1.0e-5_RP ) cycle
+         associate( e => sem % mesh % elements(worst(1,eqR,eqC)) )
+         ijklR = local2ijk(worst(2,eqR,eqC), NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+         ijklC = local2ijk(worst(3,eqR,eqC), NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+         bcs = ""
+         do fc = 1, 6
+            if ( sem % mesh % faces(e % faceIDs(fc)) % faceType /= HMESH_INTERIOR ) &
+               write(bcs,'(A,1X,I0,":",A)') trim(bcs), fc, trim(sem % mesh % faces(e % faceIDs(fc)) % boundaryName)
+         end do
+         write(STD_OUT,'(5X,"(",I0,",",I0,") ",ES9.2,2X,I0,2X,2ES11.3,2X,3(I0,1X),2X,3(I0,1X),2ES12.4,1X,A)') &
+               eqR, eqC, errEq(eqR,eqC), worst(1,eqR,eqC), e % geom % x(1:2,ijklR(2),ijklR(3),ijklR(4)), &
+               ijklR(2:4), ijklC(2:4), worstVal(:,eqR,eqC), trim(bcs)
+#if defined(SPALARTALMARAS)
+         write(STD_OUT,'(9X,"theta(row node), theta(column node) =",2ES12.4,", rho =",2ES12.4)') &
+               e % storage % Q(IRHOTHETA,ijklR(2),ijklR(3),ijklR(4)) / e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), &
+               e % storage % Q(IRHOTHETA,ijklC(2),ijklC(3),ijklC(4)) / e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4)), &
+               e % storage % Q(1,ijklR(2),ijklR(3),ijklR(4)), e % storage % Q(1,ijklC(2),ijklC(3),ijklC(4))
+#endif
+         end associate
+      end do            ; end do
+
+      ok = maxval(errEq) < TOL
+
+   end subroutine BlockDiagonalComparison
+!
+!  --------------------------------------------------------------------------
+!  Several MPI processes: diagonal blocks of the local elements, errors reduced
+!  over the processes
 !  --------------------------------------------------------------------------
    subroutine TestSeveralProcesses
 #ifdef _HAS_MPI_
@@ -429,6 +560,10 @@ contains
             e % storage % Q(IRHO,i,j,k)        = rho
             e % storage % Q(IRHOU:IRHOW,i,j,k) = rho * u
             e % storage % Q(IRHOE,i,j,k)       = p * thermodynamics % InvGammaMinus1 + 0.5_RP * rho * sum(u*u)
+#if defined(SPALARTALMARAS)
+!           rho*nuTilde = chi * mu(T), with mu(T) ~ 1
+            e % storage % Q(IRHOTHETA,i,j,k)   = 3.0_RP + 1.5_RP * sin(a(1)*x(1) + 0.2_RP) * cos(a(3)*x(3) - 0.4_RP)
+#endif
          end do                ; end do                ; end do
          end associate
       end do
@@ -479,6 +614,9 @@ contains
       errDiag = 0.0_RP ; errOff = 0.0_RP ; maxDiag = 0.0_RP ; maxOff = 0.0_RP
       worstDiag = 1    ; worstOff = 1
       do col = 1, nDOF ; do row = 1, nDOF
+#if defined(SPALARTALMARAS)
+         if ( eqOf(row) == IRHOTHETA ) cycle      ! SA equation: only reported (see the header)
+#endif
          if ( elemOf(row) == elemOf(col) ) then
             maxDiag = max(maxDiag, abs(Jref(row,col)))
             if ( abs(Jdiff(row,col)) > errDiag ) then
@@ -492,15 +630,201 @@ contains
          end if
       end do           ; end do
 
+      call ReportByEquation(Jdiff, scale)
       write(STD_OUT,'(A,ES12.4)') "   max|J| (numerical Jacobian)             : ", scale
       write(STD_OUT,'(A,ES12.4)') "   max|J| in the diagonal blocks           : ", maxDiag
       write(STD_OUT,'(A,ES12.4)') "   max|J| in the off-diagonal blocks       : ", maxOff
+#if defined(SPALARTALMARAS)
+      write(STD_OUT,'(A)')        "   (NS equations only, rows 1-5)"
+#endif
       write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jnum|/max|J|, diagonal blocks : ", errDiag / scale
       call ReportEntry("diagonal",     worstDiag, Jref(worstDiag(1), worstDiag(2)))
       write(STD_OUT,'(A,ES12.4)') "   max|Jan - Jnum|/max|J|, off-diagonal    : ", errOff / scale
       call ReportEntry("off-diagonal", worstOff,  Jref(worstOff(1), worstOff(2)))
 
    end subroutine CompareMatrices
+!
+!  --------------------------------------------------------------------------
+!  Equation of a matrix row/column
+!  --------------------------------------------------------------------------
+   integer function eqOf(idx)
+      implicit none
+      integer, intent(in) :: idx
+      integer :: ijkl(4)
+      associate( e => sem % mesh % elements(elemOf(idx)) )
+      ijkl = local2ijk(idx - firstIdx(elemOf(idx)) + 1, NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3))
+      end associate
+      eqOf = ijkl(1)
+   end function eqOf
+#if defined(SPALARTALMARAS)
+!
+!  --------------------------------------------------------------------------
+!  Pointwise Jacobians of the SA solver vs. central finite differences:
+!     * source term, at constant gradients (all the element nodes)
+!     * viscous flux, dF/dQ and dF/d∇Q (all the element nodes)
+!     * Lax-Friedrichs flux, dF*/dQL and dF*/dQR (all the interior face nodes)
+!  Errors are relative to the largest entry of each Jacobian.
+!  --------------------------------------------------------------------------
+   logical function PointwiseChecksSA(sem) result(ok)
+      use Physics_NSSA              , only: ViscousJacobian, ViscousFlux_STATE, SA_Viscosities
+      use SpallartAlmarasTurbulence , only: SAmodel, SA_SOURCE_JAC_FULL
+      use RiemannSolvers_NSSA       , only: RiemannSolver, RiemannSolver_dFdQ
+      use VariableConversion        , only: get_laminar_mu_kappa
+      use MeshTypes                 , only: HMESH_INTERIOR
+      implicit none
+      type(DGSem), intent(inout) :: sem
+      real(kind=RP), parameter :: TOL_PW = 1.0e-6_RP
+      real(kind=RP) :: Q(NCONS), Qp(NCONS), Qm(NCONS), grad(NCONS,NDIM), gp(NCONS,NDIM), gm(NCONS,NDIM)
+      real(kind=RP) :: dS(NCONS,NCONS), dSfd(NCONS,NCONS), Sp(NCONS), Sm(NCONS)
+      real(kind=RP) :: dfdg(NCONS,NCONS,NDIM,NDIM), dfdq(NCONS,NCONS,NDIM), Fp(NCONS,NDIM), Fm(NCONS,NDIM)
+      real(kind=RP) :: dFn(NCONS,NCONS), fp1(NCONS), fm1(NCONS), QL(NCONS), QR(NCONS)
+      real(kind=RP) :: h, errS, maxS, errQ, maxQ, errG, maxG, errR, maxR
+      integer       :: eID, fID, i, j, k, c, d, side
+
+      errS = 0 ; maxS = 0 ; errQ = 0 ; maxQ = 0 ; errG = 0 ; maxG = 0 ; errR = 0 ; maxR = 0
+
+      do eID = 1, sem % mesh % no_of_elements
+         associate( e => sem % mesh % elements(eID) )
+         do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+            Q = e % storage % Q(:,i,j,k)
+            grad(:,IX) = e % storage % U_x(:,i,j,k)
+            grad(:,IY) = e % storage % U_y(:,i,j,k)
+            grad(:,IZ) = e % storage % U_z(:,i,j,k)
+!
+!           Source term
+!           -----------
+            call SAmodel % ComputeSourceJacobian(Q, grad(:,IX), grad(:,IY), grad(:,IZ), e % geom % dWall(i,j,k), &
+                                                 SA_SOURCE_JAC_FULL, dS)
+            do c = 1, NCONS
+               h  = 1.0e-6_RP * max(1.0_RP, abs(Q(c)))
+               Qp = Q ; Qp(c) = Q(c) + h
+               Qm = Q ; Qm(c) = Q(c) - h
+               call Source(Qp, grad, e % geom % dWall(i,j,k), Sp)
+               call Source(Qm, grad, e % geom % dWall(i,j,k), Sm)
+               dSfd(:,c) = (Sp - Sm) / (2.0_RP * h)
+            end do
+            errS = max(errS, maxval(abs(dS - dSfd))) ; maxS = max(maxS, maxval(abs(dSfd)))
+!
+!           Viscous flux
+!           ------------
+            call ViscousJacobian(Q, grad(:,IX), grad(:,IY), grad(:,IZ), dfdg, dfdq)
+            do c = 1, NCONS
+               h  = 1.0e-6_RP * max(1.0_RP, abs(Q(c)))
+               Qp = Q ; Qp(c) = Q(c) + h
+               Qm = Q ; Qm(c) = Q(c) - h
+               call Flux(Qp, grad, Fp)
+               call Flux(Qm, grad, Fm)
+               errQ = max(errQ, maxval(abs(dfdq(:,c,:) - (Fp - Fm) / (2.0_RP * h))))
+               maxQ = max(maxQ, maxval(abs(dfdq(:,c,:))))
+               do d = 1, NDIM
+                  h  = 1.0e-6_RP * max(1.0_RP, abs(grad(c,d)))
+                  gp = grad ; gp(c,d) = grad(c,d) + h
+                  gm = grad ; gm(c,d) = grad(c,d) - h
+                  call Flux(Q, gp, Fp)
+                  call Flux(Q, gm, Fm)
+                  errG = max(errG, maxval(abs(dfdg(:,c,d,:) - (Fp - Fm) / (2.0_RP * h))))
+                  maxG = max(maxG, maxval(abs(dfdg(:,c,d,:))))
+               end do
+            end do
+         end do                ; end do                ; end do
+         end associate
+      end do
+!
+!     Lax-Friedrichs flux
+!     -------------------
+      do fID = 1, size(sem % mesh % faces)
+         associate( f => sem % mesh % faces(fID) )
+         if ( f % faceType /= HMESH_INTERIOR ) cycle
+         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+            do side = 1, 2
+               call RiemannSolver_dFdQ(f % storage(1) % Q(:,i,j), f % storage(2) % Q(:,i,j), f % geom % normal(:,i,j), dFn, side)
+               do c = 1, NCONS
+                  QL = f % storage(1) % Q(:,i,j) ; QR = f % storage(2) % Q(:,i,j)
+                  if (side == 1) then
+                     h = 1.0e-6_RP * max(1.0_RP, abs(QL(c))) ; QL(c) = QL(c) + h
+                  else
+                     h = 1.0e-6_RP * max(1.0_RP, abs(QR(c))) ; QR(c) = QR(c) + h
+                  end if
+                  call RiemannSolver(QL, QR, f % geom % normal(:,i,j), f % geom % t1(:,i,j), f % geom % t2(:,i,j), fp1)
+                  if (side == 1) then
+                     QL(c) = QL(c) - 2.0_RP * h
+                  else
+                     QR(c) = QR(c) - 2.0_RP * h
+                  end if
+                  call RiemannSolver(QL, QR, f % geom % normal(:,i,j), f % geom % t1(:,i,j), f % geom % t2(:,i,j), fm1)
+                  errR = max(errR, maxval(abs(dFn(:,c) - (fp1 - fm1) / (2.0_RP * h))))
+                  maxR = max(maxR, maxval(abs(dFn(:,c))))
+               end do
+            end do
+         end do              ; end do
+         end associate
+      end do
+
+      write(STD_OUT,'(A)') "   Pointwise SA Jacobians vs. central finite differences (relative to max|J|):"
+      write(STD_OUT,'(A,ES12.4)') "      source term dS/dQ (constant gradients) : ", errS / maxS
+      write(STD_OUT,'(A,ES12.4)') "      viscous flux dF/dQ                     : ", errQ / maxQ
+      write(STD_OUT,'(A,ES12.4)') "      viscous flux dF/d∇Q                    : ", errG / maxG
+      write(STD_OUT,'(A,ES12.4)') "      Lax-Friedrichs flux dF*/dQ             : ", errR / maxR
+
+      ok = (errS / maxS < TOL_PW) .and. (errQ / maxQ < TOL_PW) .and. (errG / maxG < TOL_PW) .and. (errR / maxR < TOL_PW) &
+           .and. (maxS > 0.0_RP)
+
+   end function PointwiseChecksSA
+
+   subroutine Source(Q, grad, dWall, S)
+!     SA source term as in the time derivative (TimeDerivative_ComputeQDot)
+      use SpallartAlmarasTurbulence , only: SAmodel
+      use VariableConversion        , only: get_laminar_mu_kappa
+      implicit none
+      real(kind=RP), intent(in)  :: Q(NCONS), grad(NCONS,NDIM), dWall
+      real(kind=RP), intent(out) :: S(NCONS)
+      real(kind=RP) :: mu, kappa
+      call get_laminar_mu_kappa(Q, mu, kappa)
+      call SAmodel % ComputeSourceTerms(Q(IRHOTHETA), mu / dimensionless % mu / Q(IRHO), Q(IRHO), dWall, Q, &
+                                        grad(:,IX), grad(:,IY), grad(:,IZ), S)
+   end subroutine Source
+
+   subroutine Flux(Q, grad, F)
+!     SA viscous flux with the viscosities of the time derivative
+      use Physics_NSSA              , only: ViscousFlux_STATE, SA_Viscosities
+      implicit none
+      real(kind=RP), intent(in)  :: Q(NCONS), grad(NCONS,NDIM)
+      real(kind=RP), intent(out) :: F(NCONS,NDIM)
+      real(kind=RP) :: mu, kappa, eta
+      call SA_Viscosities(Q, mu, kappa, eta)
+      call ViscousFlux_STATE(NCONS, NCONS, Q, grad(:,IX), grad(:,IY), grad(:,IZ), mu, eta, kappa, F)
+   end subroutine Flux
+#endif
+!
+!  --------------------------------------------------------------------------
+!  Largest discrepancy for each (row equation, column equation) pair
+!  --------------------------------------------------------------------------
+   subroutine ReportByEquation(Jdiff, scale)
+      implicit none
+      real(kind=RP), intent(in) :: Jdiff(:,:), scale
+      real(kind=RP) :: errEq(NCONS,NCONS,2)
+      integer :: row, col, eqR, eqC, ijkl(4), blk
+
+      errEq = 0.0_RP
+      do col = 1, nDOF ; do row = 1, nDOF
+         associate( eR => sem % mesh % elements(elemOf(row)), eC => sem % mesh % elements(elemOf(col)) )
+         ijkl = local2ijk(row - firstIdx(elemOf(row)) + 1, NCONS, eR % Nxyz(1), eR % Nxyz(2), eR % Nxyz(3)) ; eqR = ijkl(1)
+         ijkl = local2ijk(col - firstIdx(elemOf(col)) + 1, NCONS, eC % Nxyz(1), eC % Nxyz(2), eC % Nxyz(3)) ; eqC = ijkl(1)
+         end associate
+         blk = merge(1, 2, elemOf(row) == elemOf(col))
+         errEq(eqR,eqC,blk) = max(errEq(eqR,eqC,blk), abs(Jdiff(row,col)))
+      end do           ; end do
+
+      write(STD_OUT,'(A)') "   max|Jan - Jnum|/max|J| by (row eq, column eq), diagonal blocks:"
+      do eqR = 1, NCONS
+         write(STD_OUT,'(6X,*(ES10.2))') errEq(eqR,:,1) / scale
+      end do
+      write(STD_OUT,'(A)') "   max|Jan - Jnum|/max|J| by (row eq, column eq), off-diagonal blocks:"
+      do eqR = 1, NCONS
+         write(STD_OUT,'(6X,*(ES10.2))') errEq(eqR,:,2) / scale
+      end do
+
+   end subroutine ReportByEquation
 !
 !  --------------------------------------------------------------------------
 !  Print where the largest discrepancy is

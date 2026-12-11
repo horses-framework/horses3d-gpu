@@ -34,6 +34,29 @@ unittest: ./bin/$(PROG_UNITTEST)
 	$(FC) $(FFLAGS) -DNAVIERSTOKES $(MACROS) $(INCLUDE) $(INCLUDE)_ns -I$(NS_SOLVER_DIR)/include $(EXTLIB_INC) $(MOD_FLAG) ./build \
 	   -o $@ $< $(OBJS_SOLVER) $(HORSES_LIBS_NS) $(PROBLEM_LIB_NS) $(LIBS) $(RPATH_UNITTEST)
 
+#
+#  Spalart-Allmaras version (needs make nssa)
+#  ------------------------------------------
+PROG_UNITTEST_NSSA := TestAnalyticalJacobian_nssa
+CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control
+CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control
+NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
+OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o
+
+unittest-nssa: ./bin/$(PROG_UNITTEST_NSSA)
+
+./bin/$(PROG_UNITTEST_NSSA): ./src/$(PROG_UNITTEST).f90 FORCE
+	@mkdir -p ./bin ./build_nssa
+	$(FC) $(FFLAGS) -DNAVIERSTOKES -DSPALARTALMARAS $(MACROS) $(INCLUDE) $(INCLUDE)_nssa -I$(NSSA_SOLVER_DIR)/include $(EXTLIB_INC) $(MOD_FLAG) ./build_nssa \
+	   -o $@ $< $(OBJS_SOLVER_NSSA) $(HORSES_LIBS_NSSA) $(PROBLEM_LIB_NSSA) $(LIBS) $(RPATH_UNITTEST)
+
+run-unittest-nssa: unittest-nssa
+	@mkdir -p ./RESULTS ./MESH
+	@set -e; for f in $(CONTROL_FILES_NSSA); do echo "Running $$f"; ./bin/$(PROG_UNITTEST_NSSA) $$f; done
+ifeq ($(COMM),PARALLEL)
+	@echo "Running $(CONTROL_MPI_NSSA) on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST_NSSA) $(CONTROL_MPI_NSSA)
+endif
+
 run-unittest: unittest
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
@@ -41,4 +64,4 @@ ifeq ($(COMM),PARALLEL)
 	@set -e; for f in $(CONTROL_MPI); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $$f; done
 endif
 
-.PHONY: unittest run-unittest
+.PHONY: unittest run-unittest unittest-nssa run-unittest-nssa
