@@ -16,6 +16,14 @@
 !           computed into a CSR matrix.
 !        4) Both are compared entry by entry, separately for the diagonal blocks and
 !           the off-diagonal (neighbour) blocks, relative to max|J|.
+!        5) The products J·x of the analytical Jacobian with fixed vectors x (functions of
+!           the global element ID and the element DOF) are written to RESULTS/<case>.anjac.
+!
+!     On several MPI processes, only the analytical Jacobian is computed (the numerical one
+!     and the CSR matrix do not take blocks with columns in other processes): its products
+!     J·x, recorded block by block with JxRecorder_t, are compared with those of the serial
+!     run (RESULTS/<case>.anjac, step 5), which must be run first. This checks the MPI faces,
+!     including the off-diagonal blocks of the neighbours in other processes.
 !
 !     Both Jacobians were also checked (on this case) against a second-order (central)
 !     finite-difference Jacobian of ComputeTimeDerivative, column by column:
@@ -24,9 +32,83 @@
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
 !     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
-!     volume integral, state gradient variables, no LES/SVV/shock capturing. On
-!     curved elements the analytical Jacobian is only approximate, so use affine
-!     meshes.
+!     volume integral, state gradient variables, no LES/SVV/shock capturing.
+!
+!//////////////////////////////////////////////////////////////////////////////////////
+!
+!  --------------------------------------------------------------------------------------
+!  JxRecorder_t: a "matrix" that only accumulates the products y = J·x with the vectors x
+!  of TestVector, for the rows of the local elements, separately for the diagonal (part 1)
+!  and the off-diagonal blocks (part 2). Block indexes are global element IDs.
+!  --------------------------------------------------------------------------------------
+module JxRecorderModule
+   use SMConstants
+   use GenericMatrixClass   , only: Matrix_t
+   use PartitionedMeshClass , only: mpi_partition
+   implicit none
+
+   private
+   public JxRecorder_t, TestVector, N_TEST_VECTORS
+
+   integer, parameter :: N_TEST_VECTORS = 3
+
+   type, extends(Matrix_t) :: JxRecorder_t
+      real(kind=RP), allocatable :: y(:,:,:,:)   ! (DOF in element, local eID, vector, part)
+      logical                    :: remoteColumns = .false.   ! A block with a column element in another process?
+      contains
+         procedure :: Preallocate      => Rec_Preallocate
+         procedure :: Reset            => Rec_Reset
+         procedure :: SpecifyBlockInfo => Rec_SpecifyBlockInfo
+         procedure :: AddToBlockEntry  => Rec_AddToBlockEntry
+         procedure :: Assembly         => Rec_Assembly
+   end type JxRecorder_t
+
+contains
+
+   pure real(kind=RP) function TestVector(globID, dof, iVec)
+      integer, intent(in) :: globID, dof, iVec
+      TestVector = sin(0.37_RP*globID + 1.13_RP*dof + 2.71_RP*iVec) + 0.5_RP*cos(0.11_RP*dof*iVec + 0.29_RP*globID)
+   end function TestVector
+
+   subroutine Rec_Preallocate(this, nnz, nnzs)
+      class(JxRecorder_t), intent(inout) :: this
+      integer, optional, intent(in)      :: nnz
+      integer, optional, intent(in)      :: nnzs(:)
+   end subroutine Rec_Preallocate
+
+   subroutine Rec_Reset(this, ForceDiagonal)
+      class(JxRecorder_t), intent(inout) :: this
+      logical, optional, intent(in)      :: ForceDiagonal
+      this % y = 0.0_RP
+      this % remoteColumns = .false.
+   end subroutine Rec_Reset
+
+   subroutine Rec_SpecifyBlockInfo(this, BlockIdx, BlockSize)
+      class(JxRecorder_t), intent(inout) :: this
+      integer            , intent(in)    :: BlockIdx(:)
+      integer            , intent(in)    :: BlockSize(:)
+   end subroutine Rec_SpecifyBlockInfo
+
+   subroutine Rec_AddToBlockEntry(this, iBlock, jBlock, i, j, value)
+      class(JxRecorder_t), intent(inout) :: this
+      integer            , intent(in)    :: iBlock, jBlock
+      integer            , intent(in)    :: i, j
+      real(kind=RP)      , intent(in)    :: value
+      integer :: eID, part, iVec
+
+      eID  = mpi_partition % global2localeID(iBlock)
+      part = merge(1, 2, iBlock == jBlock)
+      if ( mpi_partition % global2localeID(jBlock) == 0 ) this % remoteColumns = .true.
+      do iVec = 1, N_TEST_VECTORS
+         this % y(i,eID,iVec,part) = this % y(i,eID,iVec,part) + value * TestVector(jBlock, j, iVec)
+      end do
+   end subroutine Rec_AddToBlockEntry
+
+   subroutine Rec_Assembly(this)
+      class(JxRecorder_t), intent(inout) :: this
+   end subroutine Rec_Assembly
+
+end module JxRecorderModule
 !
 !//////////////////////////////////////////////////////////////////////////////////////
 !
@@ -50,6 +132,7 @@ program TestAnalyticalJacobian
    use NumericalJacobian         , only: NumJacobian_t
    use CSRMatrixClass            , only: csrMat_t
    use JacobianComputerClass     , only: local2ijk
+   use JxRecorderModule          , only: JxRecorder_t, N_TEST_VECTORS
 #ifdef HAS_HDF5
    use HDF5
 #endif
@@ -59,6 +142,7 @@ program TestAnalyticalJacobian
    procedure(UserDefinedFinalSetup_f)  :: UserDefinedFinalSetup
 
    real(kind=RP), parameter :: TOL     = 1.0e-6_RP   ! Relative to max|J|
+   real(kind=RP), parameter :: TOL_MPI = 1.0e-10_RP  ! Several processes vs. serial run (same computation)
 !
 !  Step of the (forward) finite differences of the numerical Jacobian. Its default step,
 !  sqrt(eps)*(|Q|_2+1), is too large here: it crosses the kinks of the Lax-Friedrichs
@@ -78,6 +162,9 @@ program TestAnalyticalJacobian
    integer, allocatable       :: elemOf(:)            ! Element (local eID) of each matrix row/column
    integer, allocatable       :: firstIdx(:)          ! First matrix index of each local element
    real(kind=RP)              :: scale, errDiag, errOff, maxOff
+   type(JxRecorder_t)         :: Jx                   ! Products J·x of the analytical Jacobian
+   logical                    :: severalProcs
+   character(len=LINE_LENGTH) :: JxFile               ! Products J·x of the serial run
 
    call SetSolver(NAVIERSTOKES_SOLVER)
    call MPI_Process % Init
@@ -85,12 +172,8 @@ program TestAnalyticalJacobian
    call h5open_f(ierr)
 #endif
 
-   if ( MPI_Process % doMPIAction ) then
-      if ( MPI_Process % nProcs > 1 ) then
-         print*, "TestAnalyticalJacobian: run on a single process"
-         error stop 1
-      end if
-   end if
+   severalProcs = .false.
+   if ( MPI_Process % doMPIAction ) severalProcs = ( MPI_Process % nProcs > 1 )
 !
 !  *************************************
 !  Set up the solver (as in horses3d.ns)
@@ -139,6 +222,17 @@ program TestAnalyticalJacobian
 
    nElem = sem % mesh % no_of_elements
    nDOF  = NCONS * sem % NDOF
+
+   JxFile = controlVariables % stringValueForKey("solution file name", LINE_LENGTH)
+   JxFile = JxFile(1:index(JxFile, ".", back=.true.)-1) // ".anjac"
+   allocate( Jx % y(maxval(AnJac % ndofelm_l), nElem, N_TEST_VECTORS, 2) )
+
+   if ( severalProcs ) then
+      call TestSeveralProcesses
+      call MPI_Process % Close
+      stop
+   end if
+
    allocate( firstIdx(nElem), elemOf(nDOF) )
    do eID = 1, nElem
       firstIdx(eID) = AnJac % firstIdx( sem % mesh % elements(eID) % GlobID )
@@ -184,6 +278,12 @@ program TestAnalyticalJacobian
       error stop 1
    end if
    print*, "TestAnalyticalJacobian: PASSED"
+!
+!  Products J·x for the runs on several processes
+!  ----------------------------------------------
+   call AnJac % Compute(sem, NCONS, time, Jx, ComputeTimeDerivative, ComputeTimeDerivative, &
+                        BlockDiagonalized = .false.)
+   call WriteJx(trim(JxFile))
 
 #ifdef HAS_HDF5
    call h5close_f(ierr)
@@ -191,6 +291,93 @@ program TestAnalyticalJacobian
    call MPI_Process % Close
 
 contains
+!
+!  --------------------------------------------------------------------------
+!  Several MPI processes: J·x of the analytical Jacobian vs. the serial run
+!  --------------------------------------------------------------------------
+   subroutine TestSeveralProcesses
+#ifdef _HAS_MPI_
+      use mpi
+#endif
+      implicit none
+      real(kind=RP), allocatable :: yRef(:,:,:,:)
+      real(kind=RP) :: err(2), scl(2), buf(2)
+      integer       :: nRemote, part
+
+      call ScaleState(sem, 1.1_RP)        ! Stale faces, as in the serial run
+      call ComputeTimeDerivative(sem % mesh, sem % particles, time, CTD_IGNORE_MODE)
+      call ScaleState(sem, 1.0_RP / 1.1_RP)
+
+      call AnJac % Compute(sem, NCONS, time, Jx, ComputeTimeDerivative, ComputeTimeDerivative, &
+                           BlockDiagonalized = .false.)
+      call ReadJx(trim(JxFile), yRef)
+
+      do part = 1, 2
+         err(part) = maxval(abs(Jx % y(:,:,:,part) - yRef(:,:,:,part)))
+         scl(part) = maxval(abs(yRef(:,:,:,part)))
+      end do
+      nRemote = merge(1, 0, Jx % remoteColumns)
+#ifdef _HAS_MPI_
+      buf = err ; call mpi_allreduce(buf, err, 2, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+      buf = scl ; call mpi_allreduce(buf, scl, 2, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+      call mpi_allreduce(MPI_IN_PLACE, nRemote, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+      if ( MPI_Process % isRoot ) then
+         write(STD_OUT,'(A,I0,A)') "TestAnalyticalJacobian: ", MPI_Process % nProcs, " processes, J·x compared with the serial run"
+         write(STD_OUT,'(A,ES12.4)') "   max|J·x - (J·x)serial|/max|(J·x)serial|, diagonal blocks : ", err(1) / scl(1)
+         write(STD_OUT,'(A,ES12.4)') "   max|J·x - (J·x)serial|/max|(J·x)serial|, off-diagonal    : ", err(2) / scl(2)
+         write(STD_OUT,'(A,I0)')     "   processes with blocks of neighbours in other processes  : ", nRemote
+      end if
+      if ( (err(1) > TOL_MPI * scl(1)) .or. (err(2) > TOL_MPI * scl(2)) .or. (nRemote == 0) ) then
+         if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: FAILED"
+         error stop 1
+      end if
+      if ( MPI_Process % isRoot ) print*, "TestAnalyticalJacobian: PASSED"
+
+   end subroutine TestSeveralProcesses
+!
+!  --------------------------------------------------------------------------
+!  J·x of the local elements: write (serial run) and read (any partition)
+!  --------------------------------------------------------------------------
+   subroutine WriteJx(fileName)
+      implicit none
+      character(len=*), intent(in) :: fileName
+      integer :: fid
+
+      open(newunit=fid, file=fileName, form="unformatted", access="stream", status="replace")
+      write(fid) nElem, size(Jx % y, 1)
+      do eID = 1, nElem
+         write(fid) sem % mesh % elements(eID) % GlobID, Jx % y(:,eID,:,:)
+      end do
+      close(fid)
+
+   end subroutine WriteJx
+
+   subroutine ReadJx(fileName, yRef)
+      use PartitionedMeshClass, only: mpi_partition
+      implicit none
+      character(len=*)          , intent(in)  :: fileName
+      real(kind=RP), allocatable, intent(out) :: yRef(:,:,:,:)
+      integer       :: fid, nElemRef, nDofRef, iElem, globID, ios
+      real(kind=RP) :: y(size(Jx % y,1), N_TEST_VECTORS, 2)
+
+      open(newunit=fid, file=fileName, form="unformatted", access="stream", status="old", iostat=ios)
+      if ( ios /= 0 ) then
+         print*, "TestAnalyticalJacobian: ", fileName, " not found (run the serial case first)"
+         error stop 1
+      end if
+      read(fid) nElemRef, nDofRef
+      if ( nDofRef /= size(Jx % y,1) ) error stop "TestAnalyticalJacobian: J·x of the serial run has other polynomial orders"
+      allocate( yRef, mold = Jx % y )
+      yRef = huge(1.0_RP)
+      do iElem = 1, nElemRef
+         read(fid) globID, y
+         eID = mpi_partition % global2localeID(globID)
+         if ( eID > 0 ) yRef(:,eID,:,:) = y
+      end do
+      close(fid)
+
+   end subroutine ReadJx
 !
 !  --------------------------------------------------------------------------
 !  Q = smooth, non-uniform field: rho, u, v, w and T vary by O(10-50%)

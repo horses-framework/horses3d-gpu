@@ -15,6 +15,9 @@ include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
 CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control
+# With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
+CONTROL_MPI   := $(CONTROL_FILES)
+MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
 OBJS_SOLVER   := $(filter-out %/main.o,$(wildcard $(NS_SOLVER_DIR)/build/*.o))
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
@@ -34,5 +37,8 @@ unittest: ./bin/$(PROG_UNITTEST)
 run-unittest: unittest
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
+ifeq ($(COMM),PARALLEL)
+	@set -e; for f in $(CONTROL_MPI); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $$f; done
+endif
 
 .PHONY: unittest run-unittest
