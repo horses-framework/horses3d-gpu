@@ -18,6 +18,7 @@ module SpatialDiscretization
       use FluidData
       use RotationData
       use RotaryFaceRotations
+      use SpatialDiscretizationSRF
       use VariableConversion, only: NSGradientVariables_STATE, GetNSViscosity, NSGradientVariables_ENTROPY, &
                                     GetGradientValues_f, NSGradientVariables_ENERGY, get_laminar_mu_kappa, &
                                     set_getVelocityGradients
@@ -64,6 +65,9 @@ module SpatialDiscretization
          character(len=*), parameter      :: gradient_variables_key = "gradient variables"
          character(len=LINE_LENGTH)       :: gradient_variables
          real(RP)                         :: hnmin, hnmax
+         real(kind=RP)                    :: omega_magnitude
+         real(kind=RP)                    :: omega_nondim(NDIM)
+         type(RefValues_t)                :: refValues_updated
 
          if (.not. sem % mesh % child) then ! If this is a child mesh, all these constructs were already initialized for the parent mesh
 
@@ -79,8 +83,25 @@ module SpatialDiscretization
                write(STD_OUT,'(/)')
             end if
 
-            call DescribeRotation(CountRotaryFaces(sem % mesh))
-   !
+            omega_magnitude = 0.0_RP
+            if (rotationParams % srfEnabled) then
+               if (.not. controlVariables % containsKey("rotation rate")) then
+                  write(STD_OUT,'(A)') 'Rotating reference frame: "rotation rate" is missing in the control file.'
+                  errorMessage(STD_OUT)
+                  error stop
+               end if
+               omega_magnitude = controlVariables % doublePrecisionValueForKey("rotation rate")
+               omega_nondim = omega_magnitude * rotationParams % axis * Lref / refValues % V
+               call SetSRF(omega_nondim)
+
+               ! Update refValues with omega
+               refValues_updated = refValues
+               refValues_updated % omega = omega_nondim
+               call SetRefValues(refValues_updated)
+            end if
+
+            call DescribeRotation(omega_magnitude, CountRotaryFaces(sem % mesh))
+!
    !        Initialize inviscid discretization
    !        ----------------------------------
             inviscidDiscretizationName = controlVariables % stringValueForKey(inviscidDiscretizationKey,requestedLength = LINE_LENGTH)
@@ -105,7 +126,7 @@ module SpatialDiscretization
             end select
 
             call HyperbolicDiscretization % Initialize(controlVariables)
-   !
+!
    !        Initialize viscous discretization
    !        ---------------------------------
             if ( flowIsNavierStokes ) then
@@ -256,6 +277,14 @@ module SpatialDiscretization
          else
             HOElements = .false.
          end if
+!
+!        TimeDerivative_ComputeQDotHO (Euler RK3) does not compute the AV, but its face
+!        fluxes would subtract a stale face AviscFlux
+         if (HOElements .and. SCdev_isActive) then
+            write(STD_OUT,'(A)') "ERROR. Shock capturing is not available with 'Explicit method = Euler RK3'."
+            errorMessage(STD_OUT)
+            error stop
+         end if
 
          call SetBoundaryConditionsEqn(NS_BC)
 !
@@ -341,6 +370,10 @@ module SpatialDiscretization
 !        ---------------
 !
          INTEGER :: k
+!
+!        Shock capturing: the host AV path below reads the SVV filters of this mesh's orders
+!        -----------------------------------------------------------------------------------
+         if (SCdev_isActive) call SC_FitToMesh(mesh)
 !
 !        -----------------------------------------
 !        Prolongation of the solution to the faces
@@ -452,20 +485,37 @@ module SpatialDiscretization
          call compute_viscosity_at_faces(size(mesh % faces_interior), 2, mesh % faces_interior, mesh)
          call compute_viscosity_at_faces(size(mesh % faces_boundary), 1, mesh % faces_boundary, mesh)
 !
+!        **************************************
+!        Shock-capturing (artificial viscosity)
+!        **************************************
+!        After the gradients; before the volume integrals, the MPI send and the face fluxes
+!
+         if (SCdev_isActive) then
+            call TimeDerivative_ComputeArtificialViscosity(mesh)
+         end if
+!
 !        ****************
 !        Volume integrals
 !        ****************
 !
          select type ( HyperbolicDiscretization )
          type is (StandardDG_t)
-            call TimeDerivative_VolumetricContribution(mesh)         
+            if (rotationParams % srfEnabled) then
+               call TimeDerivative_VolumetricContribution_SRF(mesh)
+            else
+               call TimeDerivative_VolumetricContribution(mesh)         
+            end if
          type is (SplitDG_t)
+            if (rotationParams % srfEnabled) then
+               call TimeDerivative_VolumetricContribution_Split_SRF(mesh)
+            else
                call TimeDerivative_VolumetricContribution_Split(mesh)
+            end if
          end select
 
 #if defined(_HAS_MPI_)
 !$omp single
-         if (ShockCapturingDriver % isActive) then
+         if (SCdev_isActive) then
             call mesh % UpdateMPIFacesAviscflux(NCONS)
          end if
 !$omp end single
@@ -535,12 +585,15 @@ module SpatialDiscretization
 
 !$omp single
             if ( flowIsNavierStokes ) then
-               if ( ShockCapturingDriver % isActive ) then
+               if ( SCdev_isActive ) then
                   call mpi_barrier(MPI_COMM_WORLD, ierr)     ! TODO: This can't be the best way :(
                   call mesh % GatherMPIFacesAviscflux(NCONS)
                end if
             end if
 !$omp end single
+!
+!           Received AV flux of rotary periodic MPI faces into the local frame
+            if ( SCdev_isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
 !
 !           **************************************
 !           Compute Riemann solver of shared faces
@@ -605,6 +658,19 @@ module SpatialDiscretization
 !!$omp end do
             ! for the sponge, loops are in the internal subroutine as values are precalculated
 !            call sponge % addSource(mesh)
+            if (rotationParams % srfEnabled) then
+!$omp do schedule(runtime) private(i,j,k)
+               !$acc parallel loop gang present(mesh) async(1)
+               do eID = 1, mesh % no_of_elements
+                  !$acc loop vector collapse(3)
+                  do k = 0, mesh % elements(eID) % Nxyz(3)   ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                     call Source_Rotref(mesh % elements(eID) % storage % Q(:,i,j,k), rotationParams % omega, mesh % elements(eID) % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end do
+               !$acc end parallel loop
+!$omp end do
+            end if
+
             call ForcesFarm(farm, mesh, t)
             call channelSource(mesh)
 !
@@ -804,7 +870,7 @@ module SpatialDiscretization
 
 #if defined(_HAS_MPI_)
 !$omp single
-         if (ShockCapturingDriver % isActive) then
+         if (SCdev_isActive) then
             call mesh % UpdateMPIFacesAviscflux(NCONS)
          end if
 !$omp end single
@@ -867,7 +933,7 @@ module SpatialDiscretization
 
 !$omp single
             if ( flowIsNavierStokes ) then
-               if ( ShockCapturingDriver % isActive ) then
+               if ( SCdev_isActive ) then
                   call mpi_barrier(MPI_COMM_WORLD, ierr)     ! TODO: This can't be the best way :(
                   call mesh % GatherMPIFacesAviscflux(NCONS)
                end if
@@ -929,6 +995,11 @@ module SpatialDiscretization
                   call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, e % storage % S_NS(:,i,j,k), thermodynamics, dimensionless, refValues)
                   call randomTrip % getTripSource( e % geom % x(:,i,j,k), e % storage % S_NS(:,i,j,k) )
                end do                  ; end do                ; end do
+               if (rotationParams % srfEnabled) then
+                  do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+                        call Source_Rotref(e % storage % Q(:,i,j,k), rotationParams % omega, e % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end if
                end associate
             end do
 !$omp end do
@@ -1159,6 +1230,11 @@ module SpatialDiscretization
                   call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, e % storage % S_NS(:,i,j,k), thermodynamics, dimensionless, refValues)
                   call randomTrip % getTripSource( e % geom % x(:,i,j,k), e % storage % S_NS(:,i,j,k) )
                end do                  ; end do                ; end do
+               if (rotationParams % srfEnabled) then
+                  do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+                        call Source_Rotref(e % storage % Q(:,i,j,k), rotationParams % omega, e % storage % S_NS(:,i,j,k))
+                  end do                  ; end do                ; end do
+               end if
                end associate
             end do
 !$omp end do
@@ -1239,6 +1315,8 @@ module SpatialDiscretization
          real(kind=RP) :: viscousContravariantFlux ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: AviscContravariantFlux   ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
          real(kind=RP) :: contravariantFlux        ( 1:NCONS, 0:e%Nxyz(1) , 0:e%Nxyz(2) , 0:e%Nxyz(3), 1:NDIM )
+         real(kind=RP) :: cartesianFlux(1:NCONS, 1:NDIM)
+         integer       :: i, j, k
 
 !
 !        *************************************
@@ -1247,7 +1325,22 @@ module SpatialDiscretization
 !
 !        Compute inviscid contravariant flux
 !        -----------------------------------
-         call HyperbolicDiscretization % ComputeInnerFluxes ( e , EulerFlux, inviscidContravariantFlux )
+         if (rotationParams % srfEnabled) then
+            do k = 0, e%Nxyz(3); do j = 0, e%Nxyz(2); do i = 0, e%Nxyz(1)
+               call EulerFlux_Rotref(e % storage % Q(:,i,j,k), e % geom % x(:,i,j,k), rotationParams % omega, rotationParams % center, cartesianFlux)
+               inviscidContravariantFlux(:,i,j,k,IX) = cartesianFlux(:,IX) * e % geom % jGradXi(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradXi(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradXi(IZ,i,j,k)
+               inviscidContravariantFlux(:,i,j,k,IY) = cartesianFlux(:,IX) * e % geom % jGradEta(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradEta(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradEta(IZ,i,j,k)
+               inviscidContravariantFlux(:,i,j,k,IZ) = cartesianFlux(:,IX) * e % geom % jGradZeta(IX,i,j,k) + &
+                                                        cartesianFlux(:,IY) * e % geom % jGradZeta(IY,i,j,k) + &
+                                                        cartesianFlux(:,IZ) * e % geom % jGradZeta(IZ,i,j,k)
+            end do; end do; end do
+         else
+            call HyperbolicDiscretization % ComputeInnerFluxes ( e , EulerFlux, inviscidContravariantFlux )
+         end if
 !
 !        Compute viscous contravariant flux
 !        ----------------------------------
@@ -1300,6 +1393,38 @@ module SpatialDiscretization
          end select
 
       end subroutine TimeDerivative_StrongVolumetricContribution
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine TimeDerivative_ComputeArtificialViscosity(mesh)
+!
+!        Artificial viscous flux of every element, prolonged to the faces (device path,
+!        see ShockCapturing.f90). All kernels go to async queue 1.
+!        Called inside the OpenMP parallel region: SC_FitToMesh may reallocate module
+!        arrays, hence the single.
+!
+         use HexMeshClass
+         implicit none
+         type(HexMesh), intent(inout) :: mesh
+         integer :: eID
+
+!$omp single
+         call SC_FitToMesh(mesh)
+         call SC_CheckConformingFaces(mesh)
+!$omp end single
+
+!$omp do schedule(runtime)
+         !$acc parallel loop gang present(mesh) async(1)
+         do eID = 1, size(mesh % elements)
+            call SC_ComputeElementAviscFlux(mesh % elements(eID), eID)
+         end do
+         !$acc end parallel loop
+!$omp end do
+
+         call SC_ProlongAviscFluxToFaces(mesh)
+         call RotateRotaryFacesAviscFlux(mesh)
+
+      end subroutine TimeDerivative_ComputeArtificialViscosity
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -1370,6 +1495,25 @@ module SpatialDiscretization
                end do
             end do               ; end do                ; end do
 
+!
+!           Artificial viscosity, with the sign of the viscous flux
+!           -------------------------------------------------------
+!           contravariantFlux = F_inviscid - F_viscous here, so the AV is subtracted
+            if (SCdev_isActive) then
+               !$acc loop vector collapse(3)
+               do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IX)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IY)
+                     mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) &
+                                                                                     - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IZ)
+                  end do
+               end do               ; end do                ; end do
+            end if
+
             call ScalarWeakIntegrals_StdVolumeGreen( mesh % elements(eID) % Nxyz, NCONS, mesh % elements(eID) % storage % contravariantFlux, &
                                                      mesh % elements(eID) % storage % QDot)
       
@@ -1436,6 +1580,26 @@ module SpatialDiscretization
                      mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                   end do
             end do               ; end do                ; end do
+
+!
+!        Artificial viscosity, with the sign of the viscous flux
+!        -------------------------------------------------------
+!        Split form: contravariantFlux holds -F_viscous only (the inviscid part is the
+!        two-point flux below), so the AV is subtracted
+         if (SCdev_isActive) then
+            !$acc loop vector collapse(3)
+            do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+               !$acc loop seq
+               do eq = 1, NCONS
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) &
+                                                                                  - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IX)
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) &
+                                                                                  - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IY)
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) &
+                                                                                  - mesh % elements(eID) % storage % AviscContravariantFlux(eq,i,j,k,IZ)
+               end do
+            end do               ; end do                ; end do
+         end if
 !
 !           ***************************************************************************
 !           Compute split volume integral with viscous and two-point flux contributions
@@ -1531,27 +1695,56 @@ module SpatialDiscretization
             end do ; end do ; end do
          end if
 
-         call RiemannSolver_Selector(fc % Nf(1), &
-                                     fc % Nf(2), &
-                                     fc % storage(1) % Q, &
-                                     fc % storage(2) % Q, &
-                                     fc % geom % normal, &
-                                     fc % geom % t1, &
-                                     fc % geom % t2, &
-                                     fc % storage(1) % FStar )
+         if (rotationParams % srfEnabled) then
+            call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
+                                              Ny = fc % Nf(2), &
+                                              QLeft = fc % storage(1) % Q, &
+                                              QRight = fc % storage(2) % Q, &
+                                              nHat = fc % geom % normal, &
+                                              t1 = fc % geom % t1, &
+                                              t2 = fc % geom % t2, &
+                                              x = fc % geom % x, &
+                                              omega = rotationParams % omega, &
+                                              x0 = rotationParams % center, &
+                                              flux = fc % storage(1) % FStar)
+         else
+            call RiemannSolver_Selector(fc % Nf(1), &
+                                        fc % Nf(2), &
+                                        fc % storage(1) % Q, &
+                                        fc % storage(2) % Q, &
+                                        fc % geom % normal, &
+                                        fc % geom % t1, &
+                                        fc % geom % t2, &
+                                        fc % storage(1) % FStar )
+         end if
 
 !        ------------------------
 !        Multiply by the Jacobian
 !        ------------------------
-         !$acc loop vector collapse(3)
-         do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
-         end do ; end do ;  end do
+         if (SCdev_isActive) then
+!
+!           Artificial viscosity: average of both sides
+!           -------------------------------------------
+!           FStar(1) (Riemann) and FStar(2) (viscous) are per unit area, hence the face
+!           Jacobian. AviscFlux(1:2) already include it (Ja^i . F) and both point along the
+!           face normal (side 2 was stored with its sign flipped, Face_AdaptAviscToFace):
+!           their average is the central AV flux, with the viscous sign. The test is
+!           outside the node loop to keep the loop without shock capturing unchanged.
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
+                                                  - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
+            end do ; end do ;  end do
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+            end do ; end do ;  end do
+         end if
 !
 !        ---------------------------
 !        Return the flux to elements
 !        ---------------------------
-!         
         call Face_ProjectFluxToElements(fc, NCONS, fc % storage(1) % FStar, 1)
         call Face_ProjectFluxToElements(fc, NCONS, fc % storage(1) % FStar, 2)
 
@@ -1566,16 +1759,6 @@ module SpatialDiscretization
          type(Face)   , intent(inout) :: fc
          integer       :: i, j, eq, maxId
          integer       :: Sidearray
-!
-!        ---------------------------
-!        Artificial viscosity fluxes
-!        ---------------------------
-!
-         !if ( ShockCapturingDriver % isActive ) then
-         !   Avisc_flux = 0.5_RP * (f % storage(1) % AviscFlux + f % storage(2) % AviscFlux)
-         !else
-         !   Avisc_flux = 0.0_RP
-         !end if
 !
 !        --------------
 !        Viscous fluxes
@@ -1609,14 +1792,28 @@ module SpatialDiscretization
             end do ; end do ; end do
          end if
 
-         call RiemannSolver_Selector(fc % Nf(1), &
-                                     fc % Nf(2), &
-                                     fc % storage(1) % Q, &
-                                     fc % storage(2) % Q, &
-                                     fc % geom % normal, &
-                                     fc % geom % t1, &
-                                     fc % geom % t2, &
-                                     fc % storage(1) % FStar )
+         if (rotationParams % srfEnabled) then
+            call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
+                                              Ny = fc % Nf(2), &
+                                              QLeft = fc % storage(1) % Q, &
+                                              QRight = fc % storage(2) % Q, &
+                                              nHat = fc % geom % normal, &
+                                              t1 = fc % geom % t1, &
+                                              t2 = fc % geom % t2, &
+                                              x = fc % geom % x, &
+                                              omega = rotationParams % omega, &
+                                              x0 = rotationParams % center, &
+                                              flux = fc % storage(1) % FStar)
+         else
+            call RiemannSolver_Selector(fc % Nf(1), &
+                                        fc % Nf(2), &
+                                        fc % storage(1) % Q, &
+                                        fc % storage(2) % Q, &
+                                        fc % geom % normal, &
+                                        fc % geom % t1, &
+                                        fc % geom % t2, &
+                                        fc % storage(1) % FStar )
+         end if
 
 !        ------------------------
 !        Multiply by the Jacobian
@@ -1627,6 +1824,17 @@ module SpatialDiscretization
             do eq = 1, NCONS
                fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
             enddo
+!
+!           Artificial viscosity (see computeElementInterfaceFlux)
+!           ------------------------------------------------------
+!           The other side comes from the neighbour rank, already rotated on rotary faces
+            if (SCdev_isActive) then
+               !$acc loop seq
+               do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) &
+                                                  - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
+               enddo
+            end if
          end do ;  end do
 !
 !        ---------------------------
@@ -1687,10 +1895,36 @@ module SpatialDiscretization
             !$acc parallel loop gang present(mesh) async(1)
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
+!
+!              Viscous flux and AV first, as on other faces: WallViscousFlux replaces only the momentum rows
+!              ---------------------------------------------------------------------------------------------
+               call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
+                                         mesh % faces(fID) % Nf(2), 0, &
+                                         mesh % faces(fID) % storage(1) % Q , &
+                                         mesh % faces(fID) % storage(1) % U_x, &
+                                         mesh % faces(fID) % storage(1) % U_y, &
+                                         mesh % faces(fID) % storage(1) % U_z, &
+                                         mesh % faces(fID) % storage(1) % mu_NS, &
+                                         mesh % faces(fID) % storage(1) % unStar)
 
                !$acc loop vector collapse(2) private(Q, V, Vavg, x)
                do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
-                  
+
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
+                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
+                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
+                  end do
+                  if (SCdev_isActive) then
+                     !$acc loop seq
+                     do eq = 1, NCONS
+                        mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(2) % FStar(eq,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % AviscFlux(eq,i,j) &
+                                                                       / mesh % faces(fID) % geom % jacobian(i,j)
+                     end do
+                  end if
+
                   faceID_wm = fID_zoneStart + zonefID
 
                   call WallGetFaceConnectedQ(mesh, mesh % faces(fID), Q, x, faceID_wm, i, j)
@@ -1740,6 +1974,19 @@ module SpatialDiscretization
                                                                        + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
                                                                        + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
                      end do
+!
+!                 Artificial viscosity, before FlowNeumann so that the wall conditions act on it too
+!                 ----------------------------------------------------------------------------------
+!                 FStar(2) is per unit area here, so AviscFlux(1) (which includes the face Jacobian)
+!                 is divided by it; it then enters (FStar(1) - FStar(2)) * J with the viscous sign.
+                     if (SCdev_isActive) then
+                        !$acc loop seq
+                        do eq = 1, NCONS
+                           mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(2) % FStar(eq,i,j) &
+                                                                          + mesh % faces(fID) % storage(1) % AviscFlux(eq,i,j) &
+                                                                          / mesh % faces(fID) % geom % jacobian(i,j)
+                        end do
+                     end if
                   end do ; end do
                else
                   !$acc loop vector collapse(3)
@@ -1757,40 +2004,44 @@ module SpatialDiscretization
          CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))                             
 !$omp end single
          
+         if (rotationParams % srfEnabled) then
+            call computeBoundaryFlux_SRF(mesh, zoneID)
+         else
 !$omp do schedule(runtime)
-         !$acc parallel loop gang present(mesh) async(1)
-         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
-            fID =  mesh % zones(zoneID) % faces(zonefID)
+            !$acc parallel loop gang present(mesh) async(1)
+            do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+               fID =  mesh % zones(zoneID) % faces(zonefID)
 
-            call RiemannSolver_Selector(Nx = mesh % faces(fID) % Nf(1), &
-                                        Ny = mesh % faces(fID) % Nf(2), &
-                                        QLeft  = mesh % faces(fID) % storage(1) % Q, &
-                                        QRight = mesh % faces(fID) % storage(2) % Q, &
-                                        nHat   = mesh % faces(fID) % geom % normal, &
-                                        t1     = mesh % faces(fID) % geom % t1, &
-                                        t2     = mesh % faces(fID) % geom % t2, &
-                                        flux   = mesh % faces(fID) % storage(1) % FStar )
+               call RiemannSolver_Selector(Nx = mesh % faces(fID) % Nf(1), &
+                                           Ny = mesh % faces(fID) % Nf(2), &
+                                           QLeft  = mesh % faces(fID) % storage(1) % Q, &
+                                           QRight = mesh % faces(fID) % storage(2) % Q, &
+                                           nHat   = mesh % faces(fID) % geom % normal, &
+                                           t1     = mesh % faces(fID) % geom % t1, &
+                                           t2     = mesh % faces(fID) % geom % t2, &
+                                           flux   = mesh % faces(fID) % storage(1) % FStar )
 !           ------------------------
 !           Multiply by the Jacobian
 !           ------------------------
-            !$acc loop vector collapse(2)
-            do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1)
-               !$acc loop seq
-               do eq = 1, NCONS
-                  mesh % faces(fID) % storage(1) % FStar(eq,i,j) = (mesh % faces(fID) % storage(1) % FStar(eq,i,j)  - &
-                                                                    mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * &
-                                                                    mesh % faces(fID) % geom % jacobian(i,j)
-               enddo
-            end do ;  end do
+               !$acc loop vector collapse(2)
+               do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1)
+                  !$acc loop seq
+                  do eq = 1, NCONS
+                     mesh % faces(fID) % storage(1) % FStar(eq,i,j) = (mesh % faces(fID) % storage(1) % FStar(eq,i,j)  - &
+                                                                       mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * &
+                                                                       mesh % faces(fID) % geom % jacobian(i,j)
+                  enddo
+               end do ;  end do
 !
 !           ---------------------------
 !           Return the flux to elements
 !           ---------------------------
 !
-            call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
-         enddo
-         !$acc end parallel loop 
+               call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
+            enddo
+            !$acc end parallel loop 
 !$omp end do
+         end if
       enddo
       
       !$acc wait
@@ -1832,36 +2083,6 @@ module SpatialDiscretization
             enddo
       
       end subroutine ViscousFlux_selector
-
-      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-!
-!        ------------------------------------------------------------------
-!        Viscous flux computed from the gradients of the gradient variables
-!        selected by the user (grad_vars)
-!        ------------------------------------------------------------------
-!
-         !$acc routine seq
-         implicit none
-         integer,       intent(in)  :: nEqn, nGradEqn
-         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
-         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
-         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
-         real(kind=RP), intent(in)  :: mu
-         real(kind=RP), intent(in)  :: beta
-         real(kind=RP), intent(in)  :: kappa
-         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
-
-         select case (grad_vars)
-         case (GRADVARS_ENTROPY)
-            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case (GRADVARS_ENERGY)
-            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         case default
-            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
-         end select
-
-      end subroutine ViscousFlux_GradVars
 
       subroutine IBM_MaskVelocity( this, Q, nEqn, STLNum, x, t, Q_target ) 
          !$acc routine seq
