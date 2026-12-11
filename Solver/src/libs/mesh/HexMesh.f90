@@ -5160,9 +5160,6 @@ slavecoord:             DO l = 1, 4
 
          !$acc enter data copyin(self % elements(eID) % storage % rho)
          !$acc enter data copyin(self % elements(eID) % storage % G_NS)
-         !$acc enter data copyin(self % elements(eID) % storage % FluxF)
-         !$acc enter data copyin(self % elements(eID) % storage % FluxG)
-         !$acc enter data copyin(self % elements(eID) % storage % FluxH)
          !$acc enter data copyin(self % elements(eID) % storage % contravariantFlux)
 
          !$acc enter data copyin(self % elements(eID) % storage % S_NS)
@@ -5360,9 +5357,6 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % rho)
          !$acc exit data delete(self % elements(eID) % storage % QDot)
          !$acc exit data delete(self % elements(eID) % storage % G_NS)
-         !$acc exit data delete(self % elements(eID) % storage % FluxF)
-         !$acc exit data delete(self % elements(eID) % storage % FluxG)
-         !$acc exit data delete(self % elements(eID) % storage % FluxH)
          !$acc exit data delete(self % elements(eID) % storage % contravariantFlux)
          !$acc exit data delete(self % elements(eID) % storage % U_x)
          !$acc exit data delete(self % elements(eID) % storage % U_y)
