@@ -826,8 +826,8 @@
 !        --------------------------------------------------
          dMu_dQ    = SutherlandsLawDeriv(Q,T)
          
+!        F = ∂F/∂μ(T): the flux with the reference mu and kappa (no Sutherland factor)
          call ViscousFlux_STATE(NCONS, NCONS, Q, Q_x, Q_y, Q_z, dimensionless % mu, 0._RP, dimensionless % kappa, F)
-         F = F / sutherLaw
          
          df_dq(:,:,1) = df_dq(:,:,1) + outer_product(F(:,1),dMu_dQ)
          df_dq(:,:,2) = df_dq(:,:,2) + outer_product(F(:,2),dMu_dQ)
@@ -844,9 +844,16 @@
          real(kind=RP), intent(in) :: Q(NCONS)
          real(kind=RP), intent(in) :: T
          real(kind=RP)             :: dMu_dQ(NCONS)
+         !-local-variables--------------------------
+         real(kind=RP)             :: tildeT
          !------------------------------------------
-         
-         dMu_dQ = (1._RP + S_div_TRef_Sutherland)/(T + S_div_TRef_Sutherland) * sqrt(T) * (1.5_RP - T/(T + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
+!
+!        mu(T) = g(c*T), with c = TemperatureReNormalization_Sutherland (see SutherlandsLaw)
+!        -> dmu/dq = c * g'(c*T) * dT/dq
+!
+         tildeT = T * TemperatureReNormalization_Sutherland
+         dMu_dQ = TemperatureReNormalization_Sutherland * (1._RP + S_div_TRef_Sutherland)/(tildeT + S_div_TRef_Sutherland) &
+                * sqrt(tildeT) * (1.5_RP - tildeT/(tildeT + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
          
       end function SutherlandsLawDeriv
 !

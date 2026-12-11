@@ -1,0 +1,61 @@
+/* Analytical vs. numerical Jacobian: 3x3x3 affine box with walls, inflow and outflow */
+Flow equations          = "NS"
+mesh file name          = "../../TestMeshes/Box27.mesh"
+Polynomial order        = 2
+Discretization nodes    = Gauss
+Number of time steps    = 0
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+mach number             = 0.3d0
+Reynolds number         = 20.0d0
+Prandtl number          = 0.72d0
+AOA theta               = 0.0d0
+AOA phi                 = 0.0d0
+
+solution file name      = "RESULTS/AnalyticalJacobian_BCs.hsol"
+save gradients with solution = .false.
+restart                 = .false.
+restart file name       = "RESULTS/AnalyticalJacobian_BCs.hsol"
+
+inviscid discretization = "Standard"
+riemann solver          = "lax-friedrichs"
+viscous discretization  = "IP"
+interior penalty variant = "SIPG"
+
+simulation type         = time-accurate
+time integration        = explicit
+dt                      = 1.d-3
+
+#define jacobian
+   type = 2
+   print info = .FALSE.
+   preallocate = .FALSE.
+#end
+
+#define boundary left
+   type = Inflow
+#end
+
+#define boundary right
+   type = Outflow
+#end
+
+#define boundary bottom
+   type = NoSlipWall
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary top
+   type = NoSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+#end
+
+#define boundary front
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary back
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+#end

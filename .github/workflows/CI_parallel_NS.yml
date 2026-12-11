@@ -229,6 +229,14 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: ANALYTICAL JACOBIAN (vs. finite differences of the time derivative)
+# --------------------------------------------------------------------------------
+
+      - name: Build unit test AnalyticalJacobian
+        working-directory: ./Solver/test/Components/AnalyticalJacobian
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 # UNIT TESTS: GMM FIT OF THE GMM SHOCK SENSOR (cluster sort and overlap test)
 # --------------------------------------------------------------------------
 
@@ -238,6 +246,12 @@ jobs:
          make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
+      - name: Run unit test AnalyticalJacobian
+        working-directory: ./Solver/test/Components/AnalyticalJacobian
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+        
       - name: Run unit test GMMClustering
         working-directory: ./Solver/test/Components/GMMClustering
         run: |
