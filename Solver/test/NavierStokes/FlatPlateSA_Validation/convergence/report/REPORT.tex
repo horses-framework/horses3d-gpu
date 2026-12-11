@@ -588,6 +588,9 @@ e17654b & PETSc preconditioner with MPI on the distributed analytical Jacobian (
 6df328c, 4d7ee42 & FAS JFNK smoother (one BDF1 Newton step per sweep, own GMRES per level, SER control per cycle, correction safeguard) & \kw{mg smoother = JFNK}, \kw{mg jfnk ...}\\
 9329918 & IP Jacobian: $\partial\hat q/\partial q^\pm$ of each variant (SIPG, NIPG, IIPG) & --\\
 051ea2e & \textbf{polynomial order 0}: geometry built at order 1 and projected; FAS levels down to $p=0$ & \kw{polynomial order = 0}, \kw{mg minimum order}\\
+e767dd7, 39b56b9, c2d71c2 & multilevel linear $p$-multigrid preconditioner (revived \kw{LinearMultigridSolverClass}: Block-Jacobi on matrix-free levels, assembled coarsest level with PETSc) & \kw{preconditioner = "multilevel p-multigrid"}, \kw{multigrid levels}, \kw{define levels x/y/z}, \kw{pre/post smooths}, \kw{pmg matrix-based coarse levels}\\
+5c54977, 74a298a & per-level validation of the analytical Jacobian against forward/backward finite differences of the level's residual (kink indicator) & \kw{pmg check jacobians}\\
+814c394 & Galerkin coarse operator $R\,A\,P$ assembled by coloured probing & \kw{pmg galerkin coarse}\\
 \bottomrule
 \end{longtable}
 \normalsize
@@ -628,6 +631,11 @@ d3fe827 & inflow BC: \kw{Turbulence parameter theta} and \kw{TurbIntensity} look
 e17654b & \kw{PETScMatrix\_t}: local column size left to PETSc & wrong matrix layout with uneven MPI partitions\\
 a21a38b (tools) & \kw{stages.sh}: change of order restarted with $N_z=N$ & crash when restarting $N=2\to4$\\
 323a484 (tools) & \kw{lparse.py} read the continuity/energy columns & wrong numbers in an earlier comparison (corrected)\\
+\textbf{806f326} & \textbf{analytical Jacobian: the dependence of the SA source term on the neighbours' (lifted) gradients was missing in the off-diagonal blocks} & SA row of the wall elements vs the element above wrong by $\approx100\,\%$; affects every coupled preconditioner (Sec.~\ref{sec:audit}); Block-Jacobi unaffected\\
+806f326, 63dc391 & unit test: the SA equation (row 6) was only reported, not checked; 0/0 in the pointwise check (IIPG, $p=0$) & the bug above went undetected\\
+e767dd7 & multilevel $p$-multigrid: matrix-free products with a round-off-dominated finite-difference step & coarse correction wrong; preconditioner failed (only the new multilevel option)\\
+e767dd7 & IP scalar-penalty Jacobian read the face viscosities of the previous residual evaluation & scalar penalty only (the studies use the tensor penalty)\\
+e767dd7 & analytical Jacobian storage allocated twice when two Jacobians share a mesh; CI build guards (NS, iNS, MU) & crash; CI compile failures\\
 \bottomrule
 \end{longtable}
 \normalsize
