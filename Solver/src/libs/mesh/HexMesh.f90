@@ -3309,7 +3309,7 @@ slavecoord:             DO l = 1, 4
 !        Local variables
 !        ---------------
 !
-         integer                          :: fid, eID, padding
+         integer                          :: fid, eID, padding, nLES
          integer(kind=AddrInt)            :: pos
          real(kind=RP)                    :: refs(NO_OF_SAVED_REFS)
          real(kind=RP), allocatable       :: Q(:,:,:,:)
@@ -3384,7 +3384,14 @@ slavecoord:             DO l = 1, 4
             padding = NCONS
          end if
 
-         if (saveLES) padding = padding + 2
+!
+!        LES block (mu, mu_sgs, L_s), only written by the Navier-Stokes solver
+!        ---------------------------------------------------------------------
+         nLES = 0
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         if (saveLES) nLES = NO_OF_LES_VARS
+#endif
+         padding = padding + nLES
 !
 !        Write arrays
 !        ------------
@@ -3443,16 +3450,18 @@ slavecoord:             DO l = 1, 4
                write(fid) e % storage % sensor
             end if
 
-          if (saveLES) then
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+            if (nLES > 0) then
                allocate(Q(1,0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                Q(1,:,:,:) = e % storage % mu_NS(1,:,:,:) ! total viscosity = mu + mu_sgs
                write(fid) Q
                Q(1,:,:,:) = e % storage % mu_turb_NS(:,:,:) !mu_sgs
                write(fid) Q
+               Q(1,:,:,:) = e % storage % LS_NS(:,:,:)   ! SGS length scale L_s
+               write(fid) Q
                deallocate(Q)
+            end if
 #endif
-          end if 
 
             end associate
          end do
@@ -4182,7 +4191,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          INTEGER                        :: fID, eID, fileType, no_of_elements, flag, nodetype
-         integer                        :: padding
+         integer                        :: padding, nLES
          integer(kind=AddrInt)          :: pos, fsize_bytes
          integer                        :: Nxp1, Nyp1, Nzp1, no_of_eqs, array_rank, expectedNoEqs
          real(kind=RP), allocatable     :: Q(:,:,:,:)
@@ -4248,6 +4257,16 @@ slavecoord:             DO l = 1, 4
                  padding = padding + 1
              end if
          end if
+!
+!        LES block ("save les with solution"), not recorded in the file type: found from the layout
+!        ------------------------------------------------------------------------------------------
+         nLES = getSolutionFileNoOfLESVars(trim(fileName), padding, merge(1, 0, has_sensor))
+         if ( nLES .lt. 0 ) then
+            write(STD_OUT,'(A,A,A)') 'Error reading restart: could not determine the layout of "', trim(fileName), '".'
+            errorMessage(STD_OUT)
+            error stop
+         end if
+         padding = padding + nLES
 !
 !        Get the node type
 !        -----------------
