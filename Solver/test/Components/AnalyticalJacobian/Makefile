@@ -4,7 +4,7 @@
 ##	It includes the solver Makefile, so it uses the same compiler, flags and
 ##	external libraries that were used to build HORSES3D. It needs the NS solver
 ##	(make ns): it links the NS libraries, the default problem file library and
-##	the NS SpatialDiscretization object (for ComputeTimeDerivative).
+##	the NS solver objects except main.o (for ComputeTimeDerivative).
 ##
 ##	Usage (from this folder, after building the solver with make ns):
 ##	   make unittest     COMPILER=gfortran COMM=SEQUENTIAL   (build)
@@ -16,7 +16,7 @@ include $(HOME_DIR)/Makefile
 PROG_UNITTEST := TestAnalyticalJacobian
 CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
-OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
+OBJS_SOLVER   := $(filter-out %/main.o,$(wildcard $(NS_SOLVER_DIR)/build/*.o))
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
 RPATH_UNITTEST := -Wl,-rpath,$(abspath $(HOME_DIR)/lib)
 ifdef HDF5_DIR
