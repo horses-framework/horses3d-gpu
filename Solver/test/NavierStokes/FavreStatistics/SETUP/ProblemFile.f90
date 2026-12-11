@@ -118,9 +118,12 @@ module FavreStatisticsSamples
             end associate
          end do
 !
-!        Copy Q to the device (GPU builds). The problem file is not compiled
-!        with OpenACC, so this goes through the solver's HexMesh procedure.
-         call mesh % UpdateDeviceSolution()
+!        Ask the solver to copy Q to the device (GPU builds). The problem file
+!        is compiled without OpenACC and must not call HexMesh procedures (that
+!        segfaults with NVFORTRAN): the time integrator does the copy after
+!        UserDefinedPeriodicOperation. For the initial condition the copy is
+!        done by HexMesh % CreateDeviceData.
+         mesh % hostSolutionModified = .true.
       end subroutine setSample
 
 end module FavreStatisticsSamples
@@ -694,8 +697,9 @@ end module ProblemFileFunctions
             errFavMean = 0.0_RP ; errFavFluc = 0.0_RP ; errFavStress = 0.0_RP
 
 !
-!           Statistics are accumulated on the device in GPU builds
-            call mesh % UpdateHostStatistics()
+!           Statistics are accumulated on the device in GPU builds: they are
+!           already on the host, copied by HexMesh % SaveStatistics when the
+!           monitors write the final statistics file at the end of the run
 
             do eID = 1, mesh % no_of_elements
                associate(data => mesh % elements(eID) % storage % stats % data)

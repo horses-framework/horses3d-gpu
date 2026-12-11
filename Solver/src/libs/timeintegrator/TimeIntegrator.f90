@@ -709,6 +709,15 @@
 !        User defined periodic operation
 !        -------------------------------
          CALL UserDefinedPeriodicOperation(sem % mesh, t, dt, monitors, FLUID_DATA_VARS)
+!
+!        The problem file is compiled without OpenACC and must not call solver
+!        procedures (on NVFORTRAN GPU builds that segfaults): if it changed Q on
+!        the host it only raises this flag, and Q is copied to the device here
+!        ------------------------------------------------------------------------
+         if ( sem % mesh % hostSolutionModified ) then
+            call sem % mesh % UpdateDeviceSolution()
+            sem % mesh % hostSolutionModified = .false.
+         end if
 #if defined(NAVIERSTOKES)
          if (useTrip) call randomTrip % gTrip % updateInTime(t)
          call updateChannel(sem % mesh, dt, monitors)
