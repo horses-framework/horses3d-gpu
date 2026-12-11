@@ -400,7 +400,7 @@ contains
             u(1) = 1.0_RP + 0.30_RP * sin(a(2)*x(2) + 0.3_RP) * cos(a(3)*x(3))
             u(2) = 0.6_RP + 0.30_RP * cos(a(1)*x(1)) * sin(a(3)*x(3) + 0.7_RP)
             u(3) = 0.5_RP + 0.25_RP * sin(a(1)*x(1) + a(2)*x(2))
-            T    = 1.0_RP + 0.30_RP * cos(a(1)*x(1) - 0.5_RP) * sin(a(2)*x(2) + a(3)*x(3))
+            T    = 1.0_RP + 0.30_RP * cos(a(1)*x(1) - 0.5_RP) * sin(a(2)*x(2) + 0.8_RP*a(3)*x(3) + 0.4_RP)
             p    = rho * T / dimensionless % gammaM2       ! p = rho*T/(gamma M^2) (dimensionless)
             e % storage % Q(IRHO,i,j,k)        = rho
             e % storage % Q(IRHOU:IRHOW,i,j,k) = rho * u
