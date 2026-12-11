@@ -1,225 +1,8 @@
 #include "Includes.h"
-module ProblemFileFunctions
-   implicit none
+#define USER_DEFINED_INITIAL_CONDITION
+#define USER_DEFINED_FINALIZE
+#include "ProblemFileDefaults.h"
 
-   abstract interface
-      subroutine UserDefinedStartup_f
-      end subroutine UserDefinedStartup_f
-
-      SUBROUTINE UserDefinedFinalSetup_f(mesh &
-#ifdef FLOW
-                                     , thermodynamics_ &
-                                     , dimensionless_  &
-                                     , refValues_ &
-#endif
-#ifdef CAHNHILLIARD
-                                     , multiphase_ &
-#endif
-                                     )
-         USE HexMeshClass
-         use FluidData
-         IMPLICIT NONE
-         CLASS(HexMesh)                      :: mesh
-#ifdef FLOW
-         type(Thermodynamics_t), intent(in)  :: thermodynamics_
-         type(Dimensionless_t),  intent(in)  :: dimensionless_
-         type(RefValues_t),      intent(in)  :: refValues_
-#endif
-#ifdef CAHNHILLIARD
-         type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-      END SUBROUTINE UserDefinedFinalSetup_f
-
-      subroutine UserDefinedInitialCondition_f(mesh &
-#ifdef FLOW
-                                     , thermodynamics_ &
-                                     , dimensionless_  &
-                                     , refValues_ &
-#endif
-#ifdef CAHNHILLIARD
-                                     , multiphase_ &
-#endif
-                                     )
-         use smconstants
-         use physicsstorage
-         use hexmeshclass
-         use fluiddata
-         implicit none
-         class(hexmesh)                      :: mesh
-#ifdef FLOW
-         type(Thermodynamics_t), intent(in)  :: thermodynamics_
-         type(Dimensionless_t),  intent(in)  :: dimensionless_
-         type(RefValues_t),      intent(in)  :: refValues_
-#endif
-#ifdef CAHNHILLIARD
-         type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-      end subroutine UserDefinedInitialCondition_f
-#ifdef FLOW
-      subroutine UserDefinedState_f(x, t, nHat, Q, thermodynamics_, dimensionless_, refValues_)
-         use SMConstants
-         use PhysicsStorage
-         use FluidData
-         implicit none
-         real(kind=RP)  :: x(NDIM)
-         real(kind=RP)  :: t
-         real(kind=RP)  :: nHat(NDIM)
-         real(kind=RP)  :: Q(NCONS)
-         type(Thermodynamics_t), intent(in)  :: thermodynamics_
-         type(Dimensionless_t),  intent(in)  :: dimensionless_
-         type(RefValues_t),      intent(in)  :: refValues_
-      end subroutine UserDefinedState_f
-
-      subroutine UserDefinedGradVars_f(x, t, nHat, Q, U, thermodynamics_, dimensionless_, refValues_)
-         use SMConstants
-         use PhysicsStorage
-         use FluidData
-         implicit none
-         real(kind=RP), intent(in)          :: x(NDIM)
-         real(kind=RP), intent(in)          :: t
-         real(kind=RP), intent(in)          :: nHat(NDIM)
-         real(kind=RP), intent(in)          :: Q(NCONS)
-         real(kind=RP), intent(inout)       :: U(NGRAD)
-         type(Thermodynamics_t), intent(in) :: thermodynamics_
-         type(Dimensionless_t),  intent(in) :: dimensionless_
-         type(RefValues_t),      intent(in) :: refValues_
-      end subroutine UserDefinedGradVars_f
-
-
-      subroutine UserDefinedNeumann_f(x, t, nHat, Q, U_x, U_y, U_z, flux, thermodynamics_, dimensionless_, refValues_)
-         use SMConstants
-         use PhysicsStorage
-         use FluidData
-         implicit none
-         real(kind=RP), intent(in)    :: x(NDIM)
-         real(kind=RP), intent(in)    :: t
-         real(kind=RP), intent(in)    :: nHat(NDIM)
-         real(kind=RP), intent(in)    :: Q(NCONS)
-         real(kind=RP), intent(in)    :: U_x(NGRAD)
-         real(kind=RP), intent(in)    :: U_y(NGRAD)
-         real(kind=RP), intent(in)    :: U_z(NGRAD)
-         real(kind=RP), intent(inout) :: flux(NCONS)
-         type(Thermodynamics_t), intent(in) :: thermodynamics_
-         type(Dimensionless_t),  intent(in) :: dimensionless_
-         type(RefValues_t),      intent(in) :: refValues_
-      end subroutine UserDefinedNeumann_f
-
-#endif
-!
-!////////////////////////////////////////////////////////////////////////
-!
-      SUBROUTINE UserDefinedPeriodicOperation_f(mesh, time, dt, Monitors)
-         use SMConstants
-         USE HexMeshClass
-         use MonitorsClass
-         IMPLICIT NONE
-         CLASS(HexMesh)               :: mesh
-         REAL(KIND=RP)                :: time
-         REAL(KIND=RP)                :: dt
-         type(Monitor_t), intent(in) :: monitors
-      END SUBROUTINE UserDefinedPeriodicOperation_f
-!
-!////////////////////////////////////////////////////////////////////////
-!
-#ifdef FLOW
-      subroutine UserDefinedSourceTermNS_f(x, Q, time, S, thermodynamics_, dimensionless_, refValues_ &
-#ifdef CAHNHILLIARD
-,multiphase_ &
-#endif
-)
-         use SMConstants
-         USE HexMeshClass
-         use FluidData
-         use PhysicsStorage
-         IMPLICIT NONE
-         real(kind=RP),             intent(in)  :: x(NDIM)
-         real(kind=RP),             intent(in)  :: Q(NCONS)
-         real(kind=RP),             intent(in)  :: time
-         real(kind=RP),             intent(inout) :: S(NCONS)
-         type(Thermodynamics_t), intent(in)  :: thermodynamics_
-         type(Dimensionless_t),  intent(in)  :: dimensionless_
-         type(RefValues_t),      intent(in)  :: refValues_
-#ifdef CAHNHILLIARD
-         type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-      end subroutine UserDefinedSourceTermNS_f
-#endif
-!
-!////////////////////////////////////////////////////////////////////////
-!
-      SUBROUTINE UserDefinedFinalize_f(mesh, time, iter, maxResidual &
-#ifdef FLOW
-                                                 , thermodynamics_ &
-                                                 , dimensionless_  &
-                                                 , refValues_ &
-#endif
-#ifdef CAHNHILLIARD
-                                                 , multiphase_ &
-#endif
-                                                 , monitors, &
-                                                   elapsedTime, &
-                                                   CPUTime   )
-         use SMConstants
-         USE HexMeshClass
-         use FluidData
-         use MonitorsClass
-         IMPLICIT NONE
-         CLASS(HexMesh)                        :: mesh
-         REAL(KIND=RP)                         :: time
-         integer                               :: iter
-         real(kind=RP)                         :: maxResidual
-#ifdef FLOW
-         type(Thermodynamics_t), intent(in)    :: thermodynamics_
-         type(Dimensionless_t),  intent(in)    :: dimensionless_
-         type(RefValues_t),      intent(in)    :: refValues_
-#endif
-#ifdef CAHNHILLIARD
-         type(Multiphase_t),     intent(in)    :: multiphase_
-#endif
-         type(Monitor_t),        intent(in)    :: monitors
-         real(kind=RP),             intent(in) :: elapsedTime
-         real(kind=RP),             intent(in) :: CPUTime
-      END SUBROUTINE UserDefinedFinalize_f
-
-      SUBROUTINE UserDefinedTermination_f
-         implicit none
-      END SUBROUTINE UserDefinedTermination_f
-   end interface
-
-end module ProblemFileFunctions
-
-         SUBROUTINE UserDefinedStartup
-            IMPLICIT NONE
-         END SUBROUTINE UserDefinedStartup
-!
-!////////////////////////////////////////////////////////////////////////
-!
-         SUBROUTINE UserDefinedFinalSetup(mesh &
-#ifdef FLOW
-                                        , thermodynamics_ &
-                                        , dimensionless_  &
-                                        , refValues_ &
-#endif
-#ifdef CAHNHILLIARD
-                                        , multiphase_ &
-#endif
-                                        )
-            USE HexMeshClass
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            CLASS(HexMesh)                      :: mesh
-#ifdef FLOW
-            type(Thermodynamics_t), intent(in)  :: thermodynamics_
-            type(Dimensionless_t),  intent(in)  :: dimensionless_
-            type(RefValues_t),      intent(in)  :: refValues_
-#endif
-#ifdef CAHNHILLIARD
-            type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-         END SUBROUTINE UserDefinedFinalSetup
-!
-!////////////////////////////////////////////////////////////////////////
 !
          subroutine UserDefinedInitialCondition(mesh &
 #ifdef FLOW
@@ -259,7 +42,7 @@ end module ProblemFileFunctions
             associate ( gammaM2 => dimensionless_ % gammaM2, &
                         gamma   => thermodynamics_ % gamma )
 
-            omega  = 0.1_RP   ! rotation rate 
+            omega  = 0.1_RP   ! rotation rate
             rho    = 1.0_RP
             sector = 120.0_RP * PI / 180.0_RP     ! Sector angle of the mesh
             theta0 = 0.0_RP                       ! Swirl centred on the periodic faces (sidea: 0 deg, sideb: 120 deg)
@@ -274,7 +57,7 @@ end module ProblemFileFunctions
                   x     = mesh % elements(eID) % geom % x(:,i,j,k)
                   r2    = x(2)**2 + x(3)**2
                   theta = atan2(x(3), x(2))
-                  
+
                   ! Gaussian decay factor, periodic in the sector angle (continuous across the periodic faces)
                   dtheta = theta - theta0
                   dtheta = dtheta - sector * anint(dtheta / sector)
@@ -284,13 +67,12 @@ end module ProblemFileFunctions
                   uy = -omega * x(3) * decay
                   uz =  omega * x(2) * decay
 
-                  
                   p = (1.0_RP / gammaM2) + 0.5_RP * rho * (uy**2 + uz**2)
 
                   q(1) = rho
-                  q(2) = 0.0_RP           
-                  q(3) = rho * uy          
-                  q(4) = rho * uz          
+                  q(2) = 0.0_RP
+                  q(3) = rho * uy
+                  q(4) = rho * uz
                   q(5) = p/(gamma - 1.0_RP) + 0.5_RP * rho * (uy**2 + uz**2)
 
                   mesh % elements(eID) % storage % q(:,i,j,k) = q
@@ -302,102 +84,13 @@ end module ProblemFileFunctions
 #endif
 
          end subroutine UserDefinedInitialCondition
-#ifdef FLOW
-      subroutine UserDefinedState1(x, t, nHat, Q, thermodynamics_, dimensionless_, refValues_)
-         use SMConstants
-         use PhysicsStorage
-         use FluidData
-         implicit none
-         real(kind=RP), intent(in)     :: x(NDIM)
-         real(kind=RP), intent(in)     :: t
-         real(kind=RP), intent(in)     :: nHat(NDIM)
-         real(kind=RP), intent(inout)  :: Q(NCONS)
-         type(Thermodynamics_t), intent(in) :: thermodynamics_
-         type(Dimensionless_t),  intent(in) :: dimensionless_
-         type(RefValues_t),      intent(in) :: refValues_
-      end subroutine UserDefinedState1
-
-   subroutine UserDefinedGradVars1(x, t, nHat, Q, U, thermodynamics_, dimensionless_, refValues_)
-      use SMConstants
-      use PhysicsStorage
-      use FluidData
-      implicit none
-      real(kind=RP), intent(in)          :: x(NDIM)
-      real(kind=RP), intent(in)          :: t
-      real(kind=RP), intent(in)          :: nHat(NDIM)
-      real(kind=RP), intent(in)          :: Q(NCONS)
-      real(kind=RP), intent(inout)       :: U(NGRAD)
-      type(Thermodynamics_t), intent(in) :: thermodynamics_
-      type(Dimensionless_t),  intent(in) :: dimensionless_
-      type(RefValues_t),      intent(in) :: refValues_
-   end subroutine UserDefinedGradVars1
-
-         subroutine UserDefinedNeumann1(x, t, nHat, Q, U_x, U_y, U_z, flux, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)    :: x(NDIM)
-            real(kind=RP), intent(in)    :: t
-            real(kind=RP), intent(in)    :: nHat(NDIM)
-            real(kind=RP), intent(in)    :: Q(NCONS)
-            real(kind=RP), intent(in)    :: U_x(NGRAD)
-            real(kind=RP), intent(in)    :: U_y(NGRAD)
-            real(kind=RP), intent(in)    :: U_z(NGRAD)
-            real(kind=RP), intent(inout) :: flux(NCONS)
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedNeumann1
-#endif
-!
-!////////////////////////////////////////////////////////////////////////
-!
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-            use SMConstants
-            USE HexMeshClass
-            use MonitorsClass
-            IMPLICIT NONE
-            CLASS(HexMesh)               :: mesh
-            REAL(KIND=RP)                :: time
-            REAL(KIND=RP)                :: dt
-            type(Monitor_t), intent(in) :: monitors
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
-!////////////////////////////////////////////////////////////////////////
-!
-#ifdef FLOW
-         subroutine UserDefinedSourceTermNS(x, Q, time, S, thermodynamics_, dimensionless_, refValues_ &
-#ifdef CAHNHILLIARD
-, multiphase_ &
-#endif
-)
-            use SMConstants
-            USE HexMeshClass
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            real(kind=RP),             intent(in)  :: x(NDIM)
-            real(kind=RP),             intent(in)  :: Q(NCONS)
-            real(kind=RP),             intent(in)  :: time
-            real(kind=RP),             intent(inout) :: S(NCONS)
-            type(Thermodynamics_t), intent(in)  :: thermodynamics_
-            type(Dimensionless_t),  intent(in)  :: dimensionless_
-            type(RefValues_t),      intent(in)  :: refValues_
-#ifdef CAHNHILLIARD
-            type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-         end subroutine UserDefinedSourceTermNS
-#endif
-!
-!////////////////////////////////////////////////////////////////////////
 !
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #ifdef FLOW
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #ifdef CAHNHILLIARD
                                                     , multiphase_ &
 #endif
@@ -445,19 +138,17 @@ end module ProblemFileFunctions
             TYPE(FTAssertionsManager), POINTER :: sharedManager
             LOGICAL                            :: success
 
-
 #if defined(NAVIERSTOKES)
-  
-            real(kind=RP), parameter :: residuals(5) = [ 0.1934189608643275_RP, & 
-                                                         0.0076499510448069_RP, & 
-                                                         0.4585413909936289_RP, & 
-                                                         0.5333674813397922_RP, & 
-                                                         5.9417051338569395_RP]   
+
+            real(kind=RP), parameter :: residuals(5) = [ 0.1934189608643275_RP, &
+                                                         0.0076499510448069_RP, &
+                                                         0.4585413909936289_RP, &
+                                                         0.5333674813397922_RP, &
+                                                         5.9417051338569395_RP]
 
             real(kind=RP), parameter           :: cd     = 1.2356856376232E-03_RP
             real(kind=RP), parameter           :: cl     = -2017.5164116887577_RP
 
-            
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
@@ -488,7 +179,7 @@ end module ProblemFileFunctions
 
             CALL FTAssertEqual(expectedValue = cd + 1.0_RP, &
                                actualValue   = monitors % surfaceMonitors(1) % values(1) + 1.0_RP, &
-                               tol           = 1.d-11, &  
+                               tol           = 1.d-11, &
                                msg           = "Drag coefficient")
 
             CALL FTAssertEqual(expectedValue = cl + 1.0_RP, &
@@ -496,9 +187,8 @@ end module ProblemFileFunctions
                                tol           = 1.d-9, &
                                msg           = "Lift coefficient")
 
-
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -507,18 +197,12 @@ end module ProblemFileFunctions
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 #endif
 
-
          END SUBROUTINE UserDefinedFinalize
 !
-!////////////////////////////////////////////////////////////////////////
-!
-      SUBROUTINE UserDefinedTermination
-         IMPLICIT NONE
-      END SUBROUTINE UserDefinedTermination

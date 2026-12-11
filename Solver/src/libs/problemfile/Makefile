@@ -128,6 +128,7 @@ lib$(LIB)_caa$(LIBSUFFIX): header mkdirs ./build_caa/ProblemFile.o
 	$(FC) $(DYNLIB_FLAG_CAA) $(FFLAGS) $(MACROS) $(INCLUDE)_caa ./build_caa/ProblemFile.o $(LIBS)
 
 install: all
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_ns$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p lib$(LIB)_nssa$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p lib$(LIB)_ins$(LIBSUFFIX) $(INSTALL_DIR)/lib/
@@ -144,26 +145,31 @@ install: all
 	@echo
 
 install-mu: lib$(LIB)_mu$(LIBSUFFIX)
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_mu$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p ./include_mu/*.mod $(INSTALL_DIR)/include_mu/
 	@echo
 
 install-ns: lib$(LIB)_ns$(LIBSUFFIX)
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_ns$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p ./include_ns/*.mod $(INSTALL_DIR)/include_ns/
 	@echo
 
 install-ins: lib$(LIB)_ins$(LIBSUFFIX)
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_ins$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p ./include_ins/*.mod $(INSTALL_DIR)/include_ins/
 	@echo
 
 install-nssa: lib$(LIB)_nssa$(LIBSUFFIX)
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_nssa$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p ./include_nssa/*.mod $(INSTALL_DIR)/include_nssa/
 	@echo
 
 install-caa: lib$(LIB)_caa$(LIBSUFFIX)
+	cp -p ./ProblemFileDefaults.h $(INSTALL_DIR)/include/
 	cp -p lib$(LIB)_caa$(LIBSUFFIX) $(INSTALL_DIR)/lib/
 	cp -p ./include_caa/*.mod $(INSTALL_DIR)/include_caa/
 	@echo

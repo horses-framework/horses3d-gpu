@@ -2017,7 +2017,7 @@ Advanced users can have additional control over a simulation without having to m
 
 \item UserDefinedInitialCondition: called to set the initial condition for the flow. By default it sets an uniform initial condition, but the user can change it.
 
-\item UserDefinedState1, UserDefinedNeumann: Used to define an user-defined boundary condition.
+\item UserDefinedState1, UserDefinedGradVars1, UserDefinedNeumann1: Used to define an user-defined boundary condition.
 
 \item UserDefinedPeriodicOperation: Called before every time-step to allow periodic operations to be performed.
 
@@ -2027,6 +2027,20 @@ Advanced users can have additional control over a simulation without having to m
 
 \item UserDefinedTermination: Called at the end of the main driver after everything else is done.
 \end{itemize}
+
+The default implementation of all the routines is in \textit{ProblemFileDefaults.h} (\textit{Solver/src/libs/problemfile}, installed in \textit{Solver/include}). A problem file only defines the routines it changes: for each of them, it defines the corresponding macro before including \textit{ProblemFileDefaults.h}, which then skips its default version. The macros are USER\_DEFINED\_STARTUP, USER\_DEFINED\_FINAL\_SETUP, USER\_DEFINED\_INITIAL\_CONDITION, USER\_DEFINED\_STATE1, USER\_DEFINED\_GRADVARS1, USER\_DEFINED\_NEUMANN1, USER\_DEFINED\_PERIODIC\_OPERATION, USER\_DEFINED\_SOURCE\_TERM\_NS, USER\_DEFINED\_FINALIZE and USER\_DEFINED\_TERMINATION. For example, a problem file with its own initial condition:
+
+\begin{lstlisting}
+#include "Includes.h"
+#define USER_DEFINED_INITIAL_CONDITION
+#include "ProblemFileDefaults.h"
+
+   subroutine UserDefinedInitialCondition(mesh, thermodynamics_, dimensionless_, refValues_)
+      ...
+   end subroutine UserDefinedInitialCondition
+\end{lstlisting}
+
+The default versions in \textit{ProblemFileDefaults.h} are a good starting point for a new routine. The test cases (\textit{Solver/test}) contain many examples.
 
 \section{Compiling the Problem File}
 
