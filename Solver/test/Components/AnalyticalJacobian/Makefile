@@ -1,0 +1,44 @@
+#################################################################################
+##	Makefile for the AnalyticalJacobian unit test.
+##
+##	It includes the solver Makefile, so it uses the same compiler, flags and
+##	external libraries that were used to build HORSES3D. It needs the NS solver
+##	(make ns): it links the NS libraries, the default problem file library and
+##	the NS solver objects except main.o (for ComputeTimeDerivative).
+##
+##	Usage (from this folder, after building the solver with make ns):
+##	   make unittest     COMPILER=gfortran COMM=SEQUENTIAL   (build)
+##	   make run-unittest COMPILER=gfortran COMM=SEQUENTIAL   (build and run)
+#################################################################################
+HOME_DIR ?= ../../..
+include $(HOME_DIR)/Makefile
+
+PROG_UNITTEST := TestAnalyticalJacobian
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
+# With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
+CONTROL_MPI   := $(CONTROL_FILES)
+MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
+NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
+OBJS_SOLVER   := $(filter-out %/main.o,$(wildcard $(NS_SOLVER_DIR)/build/*.o))
+# Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
+RPATH_UNITTEST := -Wl,-rpath,$(abspath $(HOME_DIR)/lib)
+ifdef HDF5_DIR
+   RPATH_UNITTEST += -Wl,-rpath,$(HDF5_DIR)/lib
+endif
+
+.DEFAULT_GOAL := unittest
+unittest: ./bin/$(PROG_UNITTEST)
+
+./bin/$(PROG_UNITTEST): ./src/$(PROG_UNITTEST).f90 FORCE
+	@mkdir -p ./bin ./build
+	$(FC) $(FFLAGS) -DNAVIERSTOKES $(MACROS) $(INCLUDE) $(INCLUDE)_ns -I$(NS_SOLVER_DIR)/include $(EXTLIB_INC) $(MOD_FLAG) ./build \
+	   -o $@ $< $(OBJS_SOLVER) $(HORSES_LIBS_NS) $(PROBLEM_LIB_NS) $(LIBS) $(RPATH_UNITTEST)
+
+run-unittest: unittest
+	@mkdir -p ./RESULTS ./MESH
+	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
+ifeq ($(COMM),PARALLEL)
+	@set -e; for f in $(CONTROL_MPI); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $$f; done
+endif
+
+.PHONY: unittest run-unittest

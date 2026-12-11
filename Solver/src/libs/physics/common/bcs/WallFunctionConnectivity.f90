@@ -34,6 +34,7 @@ Module WallFunctionConnectivity  !
     public Initialize_WallConnection, WallUpdateMeanV, WallStartMeanV, WallGetFaceConnectedQ, meanVelocity
 !
     logical                                                          :: useWallFunc
+    logical                                                          :: wallConnectionInitialized = .false.
     character(len=BC_STRING_LENGTH), dimension(:), allocatable       :: wallFunBCs
     integer, dimension(:), allocatable                               :: wallFaceOppositeID, wallSideID, wallFaceID
     real(kind=RP), dimension(:,:,:,:), allocatable                   :: meanVelocity
@@ -80,8 +81,16 @@ Module WallFunctionConnectivity  !
         integer                                :: allFaces, ierr, element_index
         integer                                :: ghostCountLocal, ghostCountGlobal
 
+!
+!       Initialize only once: it is called before the full multigrid (FMG) initialization
+!       and at the start of every time integration (e.g. after each static p-adaptation)
+!       ---------------------------------------------------------------------------------
+        if (wallConnectionInitialized) return
+        wallConnectionInitialized = .true.
+
         call Initialize_Wall_Function(controlVariables, useWallFunc)
         if (.not. useWallFunc) then
+            call CheckWallModelZones(mesh)
             return
         end if
 
@@ -107,6 +116,7 @@ Module WallFunctionConnectivity  !
                 end if
             end do
         end do
+        call CheckWallModelZones(mesh)
 
         if (MPI_Process % doMPIAction) then
 #ifdef _HAS_MPI_
@@ -241,6 +251,43 @@ Module WallFunctionConnectivity  !
 
 
     End Subroutine Initialize_WallConnection
+
+    Subroutine CheckWallModelZones(mesh)
+!     *******************************************************************
+!        The wall model and the WallModel boundary condition go together:
+!
+!        * A WallModel boundary is a slip wall whose shear stress comes
+!          from the wall model: without it, it would be a frictionless
+!          wall. Stop if a WallModel boundary is not in "wall function
+!          boundaries" (or the wall function is not active).
+!        * A boundary with a wall model must be a WallModel boundary. On a
+!          NoSlipWall, the no-slip ghost state and gradients act on the
+!          unresolved near-wall layer on top of the modelled shear stress,
+!          and the wall shear stress is underpredicted.
+!     *******************************************************************
+        implicit none
+        class(HexMesh), intent(in) :: mesh
+        integer                    :: nz
+
+        do nz = 1, size(mesh % zones)
+            if ( trim(mesh % zones(nz) % zoneBCName) .eq. "wallmodel" .and. &
+                 .not. mesh % zones(nz) % useWallFunction ) then
+                write(STD_OUT,'(A,A,A)') 'Boundary "', trim(mesh % zones(nz) % Name), &
+                    '" is a WallModel boundary: set "wall function" and list it in "wall function boundaries"'
+                errorMessage(STD_OUT)
+                error stop
+            end if
+
+            if ( mesh % zones(nz) % useWallFunction .and. &
+                 trim(mesh % zones(nz) % zoneBCName) .ne. "wallmodel" ) then
+                write(STD_OUT,'(A,A,A)') 'Boundary "', trim(mesh % zones(nz) % Name), &
+                    '" is in "wall function boundaries": its boundary condition must be "type = WallModel"'
+                errorMessage(STD_OUT)
+                error stop
+            end if
+        end do
+
+    End Subroutine CheckWallModelZones
 
     Subroutine WallGetFaceConnectedQ(mesh,f,Q,x,faceIndex,i,j)
         !$acc routine seq

@@ -368,6 +368,9 @@
 !
       SUBROUTINE Integrate( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
       USE FASMultigridClass
+#if defined(NAVIERSTOKES)
+      use WallFunctionConnectivity, only: Initialize_WallConnection
+#endif
       IMPLICIT NONE
 !
 !     ---------
@@ -413,6 +416,12 @@
 !     ------------------------------
 
       if (controlVariables % containsKey("fasfmg residual")) then
+#if defined(NAVIERSTOKES)
+!
+!        The wall model must be set up before the FMG cycle (also done in IntegrateInTime)
+!        ---------------------------------------------------------------------------------
+         if( .not. sem % mesh % IBM % active ) call Initialize_WallConnection(controlVariables, sem % mesh)
+#endif
 
          FMGres = controlVariables % doubleprecisionValueForKey("fasfmg residual")
          write(STD_OUT,*) 'Using FMG solver to get initial condition. Res =', FMGres

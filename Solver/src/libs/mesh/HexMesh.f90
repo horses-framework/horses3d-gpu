@@ -4904,7 +4904,8 @@ slavecoord:             DO l = 1, 4
          no_of_localWallDOFS = 0
          do zID = 1, size(self % zones)
            !if ( (trim(BCs(zID) % bc % bcType) .ne. "noslipwall") ) then
-            if ( (self % zones(zID) % zoneBCName) .ne. "noslipwall") then
+            if ( (self % zones(zID) % zoneBCName) .ne. "noslipwall" .and. &
+                 (self % zones(zID) % zoneBCName) .ne. "wallmodel" ) then
                cycle
             end if
 
@@ -4920,7 +4921,8 @@ slavecoord:             DO l = 1, 4
          no_of_localWallDOFS = 0
          do zID = 1, size(self % zones)
             !if ( (trim(BCs(zID) % bc % bcType) .ne. "noslipwall") ) then
-            if ( (self % zones(zID) % zoneBCName) .ne. "noslipwall") then
+            if ( (self % zones(zID) % zoneBCName) .ne. "noslipwall" .and. &
+                 (self % zones(zID) % zoneBCName) .ne. "wallmodel" ) then
                cycle
             end if
 

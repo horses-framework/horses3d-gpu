@@ -438,6 +438,7 @@
       S_div_TRef_Sutherland = S_Sutherland / TRef_Sutherland
       TemperatureReNormalization_Sutherland = refValues_ % T / TRef_Sutherland
       !$acc update device(S_Sutherland, TRef_Sutherland, S_div_TRef_Sutherland,TemperatureReNormalization_Sutherland)
+      !$acc update device(flowIsNavierStokes, computeGradients)
 !
 !     **********************************************************************
 !     Set the global (proteted) thermodynamics, dimensionless, and refValues

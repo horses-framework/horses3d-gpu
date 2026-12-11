@@ -1,6 +1,6 @@
-/* Control file for the implicit Navier-Stokes solver */
+/* Control file for the Spalart-Allmaras (RANS) Navier-Stokes solver using FAS multigrid*/
 Flow equations        = "NSSA"
-mesh file name        = "MESH/flatplate.msh"
+mesh file name        = "../../TestMeshes/FlatPlateSA.msh"
 polynomial order      = 2
 Number of time steps  = 100
 Output Interval       = 10 for explicit

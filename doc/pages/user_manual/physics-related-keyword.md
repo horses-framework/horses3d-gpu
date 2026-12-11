@@ -364,7 +364,7 @@ Particles are solved in a box domain inside the flow domain. The box is defined 
 
 ### Wall functions
 
-The wall function overwrites the viscous flux on the specified boundaries based on an specific law using a Newman condition. It must be used as a complement of no slip boundary condition. The table below shows the parameters that can be set in the control file. The frictional velocity is calculated using the instantaneous values of the first node (either Gauss or Gauss-Lobatto) of the element neighbour of the face element (at the opposite side of the boundary face). Currently is only supported for the compressible Navier-Stokes solver.
+The wall function overwrites the viscous flux on the specified boundaries based on an specific law using a Newman condition. The boundaries must be of type WallModel (see the boundary conditions in [running a simulation](running-a-simulation.md)). The table below shows the parameters that can be set in the control file. The frictional velocity is calculated using the instantaneous values of the first node (either Gauss or Gauss-Lobatto) of the element neighbour of the face element (at the opposite side of the boundary face). It is supported for the compressible Navier-Stokes (NS) and Spalart-Allmaras (NSSA) solvers.
 
 The standard wall function uses the Reichardt law, solving the algebraic non-linear equation using the newton method to obtain the frictional velocity. The ABL function uses the logarithmic atmospheric boundary layer law, using the aerodynamic roughness; the frictional velocity is without using any numerical method.
 

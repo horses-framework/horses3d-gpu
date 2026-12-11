@@ -207,6 +207,7 @@ jobs:
          # Compile the code
          make allclean MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}" EXTRA_LDFLAGS="$EXTRA_LINK_FLAGS"
          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+         make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
           
          cp -r $HDF5_ROOT/lib/* lib/ # Copy hdf5 libraty files to local lib
          ldd ./bin/horses3d.ns
@@ -224,6 +225,22 @@ jobs:
 
       - name: Run unit test WallShearStress
         working-directory: ./Solver/test/Components/WallShearStress
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+#
+# UNIT TESTS: ANALYTICAL JACOBIAN (vs. finite differences of the time derivative)
+# --------------------------------------------------------------------------------
+
+      - name: Build unit test AnalyticalJacobian
+        working-directory: ./Solver/test/Components/AnalyticalJacobian
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run unit test AnalyticalJacobian
+        working-directory: ./Solver/test/Components/AnalyticalJacobian
         run: |
          make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
@@ -340,18 +357,17 @@ jobs:
 # # 7) Jacobian-Free Newton-Krylov
 # # ------------------------------
 
-#       # Deactivated because a mismatch in the accuracy.
-#       # Double Precision equality failed:
-#       #  Final maximum residual
-#       #  Expected [1.6257217794191102E-011], Got [3.4106051316484809E-013]
+      - name: Build JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-#       # - name: Build JFNK Uniform Flow
-#       #   working-directory: ./Solver/test/Euler/JFNK/SETUP
-#       #   run: make MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-
-#       # - name: Run JFNK Uniform Flow
-#       #   working-directory: ./Solver/test/Euler/JFNK
-#       #   run: mpiexec --oversubscribe -n 8 ./horses3d.ns UniformFlowJFNK.control
+      - name: Run JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns UniformFlowJFNK.control
+        if: '!cancelled()'
 
 # #
 # # 8) BOX AROUND CIRCLE WITH ADAPTATION
@@ -859,14 +875,33 @@ jobs:
 # 13) CYLINDER IP+BDF2
 # -------------------
 
-      #Deactivated because a mismatch in the accuracy
-      #- name: Build NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
-      #  run: make MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #
-      #- name: Run NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
-      #  run: mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2.control
+      # Analytical Jacobian (Block-Jacobi preconditioner). Run on one process, as in horses3d:
+      # the Block-Jacobi preconditioner (and so the Newton/GMRES convergence) depends on the partitioning
+      - name: Build NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (unpreconditioned GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NoPrec.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (nested GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
+        if: '!cancelled()'
 
 #
 # 14) CYLINDER DIFFERENT ORDERS
@@ -963,6 +998,8 @@ jobs:
 #
 # 19) Manufactured Solution for Spalart-Almaras
 # ----------------------------
+# Deactivated: all its boundaries are user-defined, and user-defined boundary
+# conditions are not implemented yet for the zone-based boundary conditions.
 
 #      - name: Build ManufacturedSolutionsSA
 #        working-directory: ./Solver/test/NavierStokes/ManufacturedSolutionsSA/SETUP
@@ -980,17 +1017,49 @@ jobs:
 # 20) Flat-Plate test case for Spalart-Almaras
 # ----------------------------
 
-#      - name: Build FlatPlateSA
-#        working-directory: ./Solver/test/NavierStokes/FlatPlateSA/SETUP
-#        run: |
-#          # source /opt/intel/oneapi/setvars.sh || true
-#          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
+      - name: Build FlatPlateSA
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlate.control
+        if: '!cancelled()'
+
 #
-#      - name: Run FlatPlateSA
-#        working-directory: ./Solver/test/NavierStokes/FlatPlateSA
-#        run: |
-#          # source /opt/intel/oneapi/setvars.sh || true
-#          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlate.control
+# 20b) Flat-Plate test case for Spalart-Almaras with split-form DG (Pirozzoli)
+# ----------------------------
+
+      - name: Build FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA_SplitForm
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_SplitForm
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlateSplitForm.control
+        if: '!cancelled()'
+
+#
+# 20c) Flat-Plate test case for Spalart-Almaras with a wall model
+# ----------------------------
+
+      - name: Build FlatPlateSA_WallModel
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_WallModel/SETUP
+        run: |
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run FlatPlateSA_WallModel
+        working-directory: ./Solver/test/NavierStokes/FlatPlateSA_WallModel
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa FlatPlateWallModel.control
+        if: '!cancelled()'
 
 #
 # 21) Numerical Jacobian for BIRK5
