@@ -79,6 +79,14 @@ module AnalyticalJacobian
       real(kind=RP), allocatable :: Fv(:,:,:)              ! Boundary viscous flux
    end type BCJacobian_t
    type(BCJacobian_t), allocatable :: BCJacobians(:)      ! One per face (only allocated on boundary faces)
+!
+!  Contravariant vectors ∇ξ_a = Ja^a/J of the neighbor element at all its nodes (NDIM, axis a, 0:Nx,0:Ny,0:Nz):
+!  the viscous off-diagonal blocks need them. On MPI faces they are received from the neighbor process
+!  -----------------------------------------------------------------------------------------------------------
+   type NbGradXi_t
+      real(kind=RP), allocatable :: v(:,:,:,:,:)
+   end type NbGradXi_t
+   type(NbGradXi_t), allocatable :: nbGradXi(:)           ! One per face (only allocated on MPI faces)
 #endif
 contains
 !
@@ -218,6 +226,10 @@ contains
       
       
       call Matrix % Reset (ForceDiagonal = .TRUE.)
+!
+!     Metrics of the neighbor elements across MPI faces (viscous off-diagonal blocks)
+!     -------------------------------------------------------------------------------
+      if (flowIsNavierStokes .and. (.not. BlockDiagonal)) call ExchangeNeighbourGradXi(sem % mesh)
       
 !$omp parallel
 !     ------------------
@@ -385,6 +397,7 @@ contains
       integer :: eID, fID, elSide, side
       type(Element), pointer :: e_plus
       type(Face)   , pointer :: f
+      real(kind=RP), allocatable :: gradXiNb(:,:,:,:,:)   ! ∇ξ_a of the neighbor element (viscous fluxes)
       !--------------------------------------------
       
 !
@@ -416,7 +429,7 @@ contains
 !
 !     Compute the off-diagonal blocks for each element's equations
 !     ------------------------------------------------------------
-!$omp do schedule(runtime) private(e_plus,elSide,fID,side,f)
+!$omp do schedule(runtime) private(e_plus,elSide,fID,side,f,gradXiNb)
       do eID = 1, mesh % no_of_elements
          e_plus => mesh % elements(eID)
 !
@@ -430,14 +443,16 @@ contains
             
             f => mesh % faces(fID)
 !
-!           The viscous face terms need the volume metrics of the neighbor (not available across MPI faces)
-            if ( flowIsNavierStokes .and. f % faceType == HMESH_MPI ) then
-               write(STD_OUT,'(A)') "AnalyticalJacobian: viscous off-diagonal blocks across MPI faces are not implemented"
-               error stop
+!           Contravariant vectors of the neighbor (viscous face terms); received on MPI faces
+            if ( .not. flowIsNavierStokes ) then
+               if (.not. allocated(gradXiNb)) allocate(gradXiNb(NDIM,NDIM,0:0,0:0,0:0))
+            else if ( f % faceType == HMESH_MPI ) then
+               gradXiNb = nbGradXi(fID) % v
+            else
+               call ElementGradXi(mesh % elements(f % elementIDs(other(side))), gradXiNb)
             end if
             
-            call Local_GetOffDiagonalBlock(f,e_plus,e_plus % Connection(elSide),side,Matrix, &
-                                           mesh % elements(max(f % elementIDs(other(side)),1)))
+            call Local_GetOffDiagonalBlock(f,e_plus,e_plus % Connection(elSide),side,Matrix,gradXiNb)
          end do
       end do
 !$omp end do
@@ -1529,7 +1544,7 @@ contains
 !     -> Currently, this routine only works for p-conforming representations
 !           TODO: Add routine for p-nonconforming representations (block computation is more expensive and delta cycling is ruled out)
 !  -----------------------------------------------------------------------------------------------
-   subroutine Local_GetOffDiagonalBlock(f,e_plus,e_minus,side,Matrix,e_minus_el)
+   subroutine Local_GetOffDiagonalBlock(f,e_plus,e_minus,side,Matrix,gradXi_minus)
       implicit none
       !-arguments----------------------------------------------------------------------
       type(Face), target, intent(in)    :: f       !<  Face connecting elements
@@ -1537,7 +1552,7 @@ contains
       type(Connectivity), intent(in)    :: e_minus !<  Element that connects with e_plus through "f"
       integer           , intent(in)    :: side    !<  side of face where e_plus is
       class(Matrix_t)   , intent(inout) :: Matrix  !<> Jacobian matrix
-      type(Element)     , intent(in)    :: e_minus_el !<  Element e⁻ (its volume metrics; only needed for viscous fluxes)
+      real(kind=RP)     , intent(in)    :: gradXi_minus(:,:,0:,0:,0:) !<  ∇ξ_a of e⁻ at its nodes (NDIM, a, i,j,k) (only needed for viscous fluxes)
       !-local-variables----------------------------------------------------------------
       integer :: i, j                     ! Matrix indexes
       integer :: i1, j1, k1, eq1          ! variable counters
@@ -1828,7 +1843,7 @@ contains
                   elInd_minus_aux = elInd_minus
                   elInd_minus_aux(tanAx_minus(1)) = faceInd_plus2minus(1)
                   MatEntries = MatEntries &
-                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), GradXiAxis(e_minus_el, tanAx_minus(1), elInd_minus_aux) ) &
+                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,tanAx_minus(1),elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
                         * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
                         * spAtan1_minus % D   (faceInd_plus2minus(1),faceInd_minus(1))                                     &
                         * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus )
@@ -1837,7 +1852,7 @@ contains
                   elInd_minus_aux = elInd_minus
                   elInd_minus_aux(tanAx_minus(2)) = faceInd_plus2minus(2)
                   MatEntries = MatEntries &
-                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), GradXiAxis(e_minus_el, tanAx_minus(2), elInd_minus_aux) ) &
+                      +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,tanAx_minus(2),elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
                         * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                             &
                         * spAtan2_minus % D   (faceInd_plus2minus(2),faceInd_minus(2))                                     &
                         * spAnorm_minus % v   (elInd_minus( normAx_minus ), normAxSide_minus )
@@ -1848,7 +1863,7 @@ contains
                      elInd_minus_aux = elInd_minus
                      elInd_minus_aux(normAx_minus) = r
                      MatEntries = MatEntries &
-                         +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), GradXiAxis(e_minus_el, normAx_minus, elInd_minus_aux) ) &
+                         +   dot_product( df_dGradQ_f(:,:,:,faceInd_plus(1),faceInd_plus(2)), gradXi_minus(:,normAx_minus,elInd_minus_aux(1),elInd_minus_aux(2),elInd_minus_aux(3)) ) &
                            * spAnorm_plus  % b   (elInd_plus ( normAx_plus  ), normAxSide_plus  )                          &
                            * spAnorm_minus % v   (r, normAxSide_minus ) * spAnorm_minus % D(r, elInd_minus( normAx_minus ))
                   end do
@@ -1916,21 +1931,104 @@ contains
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !  -----------------------------------------------------------------------------------------------
-!  GradXiAxis: contravariant vector ∇ξ_ax = Ja^ax / J of element e at the node ind (ax = 1, 2, 3)
+!  ElementGradXi: contravariant vectors ∇ξ_a = Ja^a / J (a = 1, 2, 3) of element e at all its nodes
 !  -----------------------------------------------------------------------------------------------
-   pure function GradXiAxis(e, ax, ind) result(gradXi)
+   subroutine ElementGradXi(e, gradXi)
       implicit none
-      type(Element), intent(in) :: e
-      integer      , intent(in) :: ax, ind(3)
-      real(kind=RP)             :: gradXi(NDIM)
+      type(Element)             , intent(in)  :: e
+      real(kind=RP), allocatable, intent(out) :: gradXi(:,:,:,:,:)
+      integer :: i, j, k
 
-      select case (ax)
-      case (1) ; gradXi = e % geom % jGradXi  (:,ind(1),ind(2),ind(3))
-      case (2) ; gradXi = e % geom % jGradEta (:,ind(1),ind(2),ind(3))
-      case (3) ; gradXi = e % geom % jGradZeta(:,ind(1),ind(2),ind(3))
-      end select
-      gradXi = gradXi * e % geom % invJacobian(ind(1),ind(2),ind(3))
-   end function GradXiAxis
+      allocate(gradXi(NDIM,NDIM,0:e % Nxyz(1),0:e % Nxyz(2),0:e % Nxyz(3)))
+      do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+         gradXi(:,1,i,j,k) = e % geom % jGradXi  (:,i,j,k) * e % geom % invJacobian(i,j,k)
+         gradXi(:,2,i,j,k) = e % geom % jGradEta (:,i,j,k) * e % geom % invJacobian(i,j,k)
+         gradXi(:,3,i,j,k) = e % geom % jGradZeta(:,i,j,k) * e % geom % invJacobian(i,j,k)
+      end do                ; end do                ; end do
+   end subroutine ElementGradXi
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ExchangeNeighbourGradXi: on every MPI face, each process sends ElementGradXi of its element and
+!  stores the one of the neighbor element in nbGradXi(fID). The MPI faces of a domain are ordered
+!  in the same way in both processes. Only geometry and polynomial orders are involved.
+!  -----------------------------------------------------------------------------------------------
+   subroutine ExchangeNeighbourGradXi(mesh)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+#ifdef _HAS_MPI_
+      integer, parameter :: GRADXI_TAG = 1032
+      integer :: domain, mpifID, fID, thisSide, eID, nb(3), nSend, nRecv, nReq, ierr
+      integer :: req(2*MPI_Process % nProcs)
+      real(kind=RP), allocatable :: gradXi(:,:,:,:,:)
+      type(NbGradXi_t), allocatable :: sendBuf(:), recvBuf(:)   ! v(:,1,1,1,1) used as a buffer
+
+      if (allocated(nbGradXi)) deallocate(nbGradXi)
+      allocate(nbGradXi(size(mesh % faces)))
+      if (.not. MPI_Process % doMPIAction) return
+      if (.not. allocated(mesh % MPIfaces % faces)) return
+
+      allocate(sendBuf(MPI_Process % nProcs), recvBuf(MPI_Process % nProcs))
+!
+!     Pack the own metrics and post the messages
+!     ------------------------------------------
+      nReq = 0
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+
+         nSend = 0 ; nRecv = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(thisSide)
+            nb       = mesh % elements(eID) % Connection(mesh % faces(fID) % elementSide(thisSide)) % Nxyz
+            nSend = nSend + NDIM*NDIM*product(mesh % elements(eID) % Nxyz + 1)
+            nRecv = nRecv + NDIM*NDIM*product(nb + 1)
+         end do
+         allocate(sendBuf(domain) % v(nSend,1,1,1,1), recvBuf(domain) % v(nRecv,1,1,1,1))
+
+         nSend = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(mf % elementSide(mpifID))
+            call ElementGradXi(mesh % elements(eID), gradXi)
+            sendBuf(domain) % v(nSend+1:nSend+size(gradXi),1,1,1,1) = reshape(gradXi, [size(gradXi)])
+            nSend = nSend + size(gradXi)
+         end do
+
+         nReq = nReq + 1
+         call mpi_irecv(recvBuf(domain) % v, nRecv, MPI_DOUBLE_PRECISION, domain-1, GRADXI_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         nReq = nReq + 1
+         call mpi_isend(sendBuf(domain) % v, nSend, MPI_DOUBLE_PRECISION, domain-1, GRADXI_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         end associate
+      end do
+
+      call mpi_waitall(nReq, req(1:nReq), MPI_STATUSES_IGNORE, ierr)
+!
+!     Unpack the neighbor metrics
+!     ---------------------------
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+         nRecv = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            eID      = mesh % faces(fID) % elementIDs(thisSide)
+            nb       = mesh % elements(eID) % Connection(mesh % faces(fID) % elementSide(thisSide)) % Nxyz
+            allocate(nbGradXi(fID) % v(NDIM,NDIM,0:nb(1),0:nb(2),0:nb(3)))
+            nbGradXi(fID) % v = reshape(recvBuf(domain) % v(nRecv+1:nRecv+NDIM*NDIM*product(nb+1),1,1,1,1), &
+                                        [NDIM,NDIM,nb(1)+1,nb(2)+1,nb(3)+1])
+            nRecv = nRecv + NDIM*NDIM*product(nb + 1)
+         end do
+         end associate
+      end do
+
+      deallocate(sendBuf, recvBuf)
+#endif
+   end subroutine ExchangeNeighbourGradXi
    
    !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
