@@ -48,6 +48,7 @@
          INTEGER                                :: initial_iter, numTimeSteps, outputInterval, iter
          REAL(KIND=RP)                          :: dt, tolerance, cfl, dcfl
          LOGICAL                                :: Compute_dt                    ! Is st computed from an inputted CFL number?
+         logical                                :: nanDetected = .false.
          type(Autosave_t)                       :: autosave
          class(pAdaptation_t), allocatable      :: pAdaptator
          type(AutosaveLambVector_t)             :: lambSave
@@ -394,6 +395,7 @@
 !     ---------------
 
       sem  % numberOfTimeSteps = self % initial_iter
+      self % nanDetected = .false.
       if (.not. self % Compute_dt) monitors % dt_restriction = DT_FIXED
 
 !     Measure solver time
@@ -435,6 +437,7 @@
 !              -> See Kompenhans et al. "Adaptation strategies for high order discontinuous Galerkin methods based on Tau-estimation." Journal of Computational Physics 306 (2016): 216-236.
 !              ------------------------------------------------------
                call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, self % pAdaptator % reqTE*0.1_RP)
+               if (self % nanDetected) exit
             end if
 
             call self % pAdaptator % pAdapt(sem,sem  % numberOfTimeSteps, self % time, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, controlVariables)
@@ -445,7 +448,9 @@
 
 !     Finish time integration
 !     -----------------------
-      call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated )
+      if (.not. self % nanDetected) then
+         call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated )
+      end if
 
 !     Measure solver time
 !     -------------------
@@ -797,6 +802,7 @@
 !        (maxResidual is already on the host and identical in all MPI ranks, so no extra cost/communication)
 !        -------------------------------------------------------------------------------------------------
          if ( ContainsNaN(maxResidual) ) then
+            self % nanDetected = .true.
             call self % Display(sem % mesh, monitors, k+1)
             if (MPI_Process % isRoot) then
                write(STD_OUT,'(/,A,I0,A,ES10.3,A)') "   *** NaN detected in the residuals at iteration ",k+1," (t = ", t, ")"
