@@ -5168,6 +5168,7 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % elements(eID) % storage % S_NS)
          !$acc enter data copyin(self % elements(eID) % storage % mu_ns)
          !$acc enter data copyin(self % elements(eID) % storage % mu_turb_NS)
+         !$acc enter data copyin(self % elements(eID) % storage % LS_NS)
          !$acc enter data copyin(self % elements(eID) % geom)
          !$acc enter data copyin(self % elements(eID) % geom % x)
          !$acc enter data copyin(self % elements(eID) % geom % jGradXi)
@@ -5369,6 +5370,7 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % U_z)
          !$acc exit data delete(self % elements(eID) % storage % mu_ns)
          !$acc exit data delete(self % elements(eID) % storage % mu_turb_NS)
+         !$acc exit data delete(self % elements(eID) % storage % LS_NS)
          !$acc exit data delete(self % elements(eID) % storage % S_NS)
          if (allocated(self % elements(eID) % storage % stats % data)) then
             !$acc exit data delete(self % elements(eID) % storage % stats % data)
@@ -5554,6 +5556,7 @@ slavecoord:             DO l = 1, 4
          !$acc update self(self % elements(eID) % storage % U_z)
          !$acc update self(self % elements(eID) % storage % mu_ns)
          !$acc update self(self % elements(eID) % storage % mu_turb_NS)
+         !$acc update self(self % elements(eID) % storage % LS_NS)
 #ifdef CAHNHILLIARD
          !$acc update self(self % elements(eID) % storage % mu)
 #endif
