@@ -723,6 +723,7 @@ contains
       type(HexMesh), intent(inout) :: mesh
       !--------------------------------------------
       real(kind=RP), parameter :: eps = 1.e-8_RP
+      real(kind=RP), parameter :: epsGrad = 1.e-6_RP   ! dFv*/d∇Q⁺: Fv is linear in ∇Q⁺, and with eps the round-off of Fv is amplified by 1/eps
       integer :: zoneID, zonefID, fID, k, dir, Nf(2)
       !--------------------------------------------
 
@@ -848,12 +849,12 @@ contains
             end do
 
             do dir = 1, NDIM ; do k = 1, NCONS
-               call ZoneViscousFlux(mesh, zoneID, k, dir, eps)
+               call ZoneViscousFlux(mesh, zoneID, k, dir, epsGrad)
 
                do zonefID = 1, zone % no_of_faces
                   fID = zone % faces(zonefID)
                   Nf  = mesh % faces(fID) % Nf
-                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / eps
+                  BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / epsGrad
                end do
             end do           ; end do
          end if
