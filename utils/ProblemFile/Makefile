@@ -189,6 +189,7 @@ all: $(TARGET_NS) $(TARGET_NSSA) $(TARGET_iNS) $(TARGET_CH) $(TARGET_MU)
 
 mu: $(TARGET_MU)
 ns: $(TARGET_NS)
+nssa: $(TARGET_NSSA)
 ins: $(TARGET_iNS)
 
 $(TARGET_NS): FORCE ./ProblemFile_NS.o
