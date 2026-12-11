@@ -217,6 +217,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: STOP THE SIMULATION WHEN THE RESIDUALS ARE NaN (ContainsNaN)
+# ------------------------------------------------------------------------
+
+      - name: Build unit test NaNResiduals
+        working-directory: ./Solver/test/Components/NaNResiduals
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run unit test NaNResiduals
+        working-directory: ./Solver/test/Components/NaNResiduals
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestNaNResiduals_Parallel mpirun -np 1 --bind-to none ./bin/TestNaNResiduals
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check

@@ -24,7 +24,7 @@
       use TimeIntegratorDefinitions
       use MonitorsClass
       use ParticlesClass
-      use Utilities                       , only: ToLower, AlmostEqual
+      use Utilities                       , only: ToLower, AlmostEqual, ContainsNaN
       use FileReadingUtilities            , only: getFileName
       use ProblemFileFunctions            , only: UserDefinedPeriodicOperation_f
       use pAdaptationClass                , only: pAdaptation_t, ADAPT_DYNAMIC_TIME, ADAPT_STATIC, getAdaptationType
@@ -792,6 +792,19 @@
          call SC_UpdateHostArtificialDiss(sem % mesh)   ! SVV dissipation to the host, for the monitors
 #endif
          call Monitors % UpdateValues( sem % mesh, t, k+1, maxResidual, self% autosave% Autosave(k+1), dt )
+!
+!        Stop the simulation if any residual is NaN
+!        (maxResidual is already on the host and identical in all MPI ranks, so no extra cost/communication)
+!        -------------------------------------------------------------------------------------------------
+         if ( ContainsNaN(maxResidual) ) then
+            call self % Display(sem % mesh, monitors, k+1)
+            if (MPI_Process % isRoot) then
+               write(STD_OUT,'(/,A,I0,A,ES10.3,A)') "   *** NaN detected in the residuals at iteration ",k+1," (t = ", t, ")"
+               write(STD_OUT,'(A)') "   *** Stopping the simulation."
+            end if
+            sem % numberOfTimeSteps = k + 1
+            exit
+         end if
 !
 !        Exit if the target is reached
 !        -----------------------------
