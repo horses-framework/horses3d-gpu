@@ -465,8 +465,9 @@ pure subroutine BubblesortWithFriend(A, B)
     real(RP), intent(inout) :: A(:)
     integer,  intent(inout) :: B(size(A))
     !--------------------------------------
-    integer :: n, newn
-    integer :: i, temp
+    integer  :: n, newn
+    integer  :: i, temp
+    real(RP) :: rtemp
     !--------------------------------------
 
     n = size(A)
@@ -475,9 +476,9 @@ pure subroutine BubblesortWithFriend(A, B)
         do i = 1, n-1
             if (A(i) > A(i+1)) then
                 ! Swap A
-                temp = A(i)
+                rtemp = A(i)
                 A(i) = A(i+1)
-                A(i+1) = temp
+                A(i+1) = rtemp
                 ! Swap B
                 temp = B(i)
                 B(i) = B(i+1)
