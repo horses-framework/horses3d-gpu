@@ -27,6 +27,8 @@ The options comprise following flags:
 | --boundary-file=   | *CHARACTER*: Specifies the path to the boundary mesh file (*.bmesh) to export the surfaces as additional zones of the Tecplot file. | Not Present   |
 | --output-type=     | *CHARACTER*: Specifies the type of output file: *tecplot* or *vtkhdf*.                                          | *tecplot*     |
 | --gradient-variables= | *CHARACTER*: Gradient variables of the gradients saved in the solution file (see the solver keyword *gradient variables*): *state*, *entropy* or *energy*. Used to compute the velocity gradients. | *state*       |
+| --les-model=       | *CHARACTER*: LES model of the simulation, *smagorinsky*, *wale* or *vreman*. Only needed for `ksgs` with solution files that do not store \(L_s\) (see [LES data](#les-data)). Given with *--les-constant*. | Not Present   |
+| --les-constant=    | *REAL*: Constant of the LES model (`LES model intensity` of the simulation). Given with *--les-model*. | Not Present   |
 
 > **Warning:** `--gradient-variables` (or the `gradient variables` key of the *.h2t* control file) is a setting of *horses2plt* itself, independent of the solver. When it is left unspecified, the *.h2t* path uses *energy* for `flow equations = ins` or `mu` and *state* otherwise, while the command line, which does not know which solver wrote the file, uses *state* and prints a notice. An unknown value stops *horses2plt* with an error. It must be set to exactly the same value used for the *gradient variables* keyword when the simulation was run; otherwise every quantity derived from a velocity gradient in the postprocessed output (skin friction, vorticity, Q-criterion, wall shear stress, ...) will be computed from the wrong set of variables and will be wrong; horses2plt cannot detect the mismatch.
 
@@ -94,6 +96,28 @@ The options are:
   </ul>
 </div>
 
+### LES data
+
+If the simulation was run with an LES model and `save les with solution = .true.`, the solution files also store the viscosity \(\mu+\mu_{sgs}\), the eddy viscosity \(\mu_{sgs}\) and the SGS length scale \(L_s\) of the model. horses2plt detects them from the file, and the following variables are available:
+
+| Variable | Definition |
+|----------|------------|
+| `mu_ns`  | Viscosity, \(\mu+\mu_{sgs}\) |
+| `mu_sgs` | Eddy viscosity of the LES model, \(\mu_{sgs}\) |
+| `ksgs`   | Instantaneous modelled (subgrid-scale) kinetic energy, \(k_{sgs} = \left(\mu_{sgs}/(\rho L_s)\right)^2\), as in the [Statistics Monitor](monitors.html#statistics-monitor) |
+
+```
+output variables = V, mu_sgs, ksgs
+```
+
+Solution files written by older versions store \(\mu+\mu_{sgs}\) and \(\mu_{sgs}\) but not \(L_s\). For them, `ksgs` needs the LES model and its constant of the simulation, *-{}-les-model=* and *-{}-les-constant=* (or `les model` and `les constant` in the *.h2t* control file), and \(L_s\) is rebuilt as in the solver, \(L_s = C\Delta\) for Smagorinsky and WALE and \(L_s = \sqrt{C}\,\Delta\) for Vreman, with \(\Delta = (V/\prod(N_i+1))^{1/3}\) from the element volume \(V\). The wall model of Smagorinsky is not applied (the wall distance is not available), so with `wall model = linear` the rebuilt \(k_{sgs}\) is too small next to the walls, where the solver limits \(L_s\) to \(\kappa d_{wall}\).
+
+```
+horses2plt MESH/Cylinder.hmesh RESULTS/Cylinder.hsol --output-variables=ksgs --les-model=smagorinsky --les-constant=0.2
+```
+
+The LES data is not recorded in the file type, so horses2plt finds it from the size of the element data. The `les` token of `additional variables` is no longer needed, but it is still accepted.
+
 
 ## Surface Solution Files (*.surf.hsol)
 
@@ -141,7 +165,7 @@ Wall/turbulence-related quantities are not read by default: they must be request
 | `u_tau`                       | Scalar friction velocity                           | `surface save utau = .true.`                           |
 | `u_tau_vector`                 | Friction-velocity vector (Cartesian components)    | `surface save utau vector = .true.`                    |
 | `turb`                         | Wall viscosity + wall distance (needed for \(y^+\)) | `surface save turbulent = .true.`                      |
-| `les`                          | Sub-grid viscosity (`mu_sgs`)                       | (LES/SGS output, volume files)                          |
+| `les`                          | Viscosity and sub-grid viscosity (`mu_ns`, `mu_sgs`) | Not needed: volume files are detected automatically (see [LES data](#les-data)) |
 
 ```
 additional variables = "[u_tau,u_tau_vector,turb]"

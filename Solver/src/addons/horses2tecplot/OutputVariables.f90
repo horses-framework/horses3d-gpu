@@ -55,7 +55,7 @@ module OutputVariables
       enumerator :: U_TAU_V, WallY_V, Tauw_V, MU, YPLUS, Cf_V, MUTMINF
       enumerator :: UTAUX_V, UTAUY_V, UTAUZ_V
       enumerator :: TAUX_V, TAUY_V, TAUZ_V
-      enumerator :: MU_sgs_V, SENSOR_V
+      enumerator :: MU_sgs_V, KSGS_V, SENSOR_V
       enumerator :: LASTVARIABLE
    end enum
 
@@ -154,6 +154,7 @@ module OutputVariables
    character(len=STR_VAR_LEN), parameter  :: cfKey         = "Cf"
    character(len=STR_VAR_LEN), parameter  :: mutminfKey    = "mutminf"
    character(len=STR_VAR_LEN), parameter  :: muSGSKey      = "mu_sgs"
+   character(len=STR_VAR_LEN), parameter  :: kSGSKey       = "ksgs"
    character(len=STR_VAR_LEN), parameter  :: sensorKey     = "sensor"
 
    character(len=STR_VAR_LEN), dimension(NO_OF_VARIABLES), parameter  :: variableNames = (/ QKey,QDOTKey, RHOKey, UKey, VKey, WKey, &
@@ -176,7 +177,7 @@ module OutputVariables
                                                                             cfKey, mutminfKey, &
                                                                             UTauXKey, UTauYKey, UTauZKey, &
                                                                             TauXKey, TauYKey, TauZKey, &
-                                                                            muSGSKey, sensorKey /)
+                                                                            muSGSKey, kSGSKey, sensorKey /)
                                                                         
                                                                         
                                                                
@@ -314,7 +315,8 @@ module OutputVariables
          real(kind=RP) :: Sym, Asym
          logical       :: hasAdditionalVariables
 
-         hasAdditionalVariables = hasUt_NS .or. hasUTauVec_NS .or. hasWallY .or. hasMu_NS .or. hasStats .or. hasGradients .or. hasSensor .or. hasMu_sgs
+         hasAdditionalVariables = hasUt_NS .or. hasUTauVec_NS .or. hasWallY .or. hasMu_NS .or. hasStats .or. hasGradients .or. hasSensor .or. hasMu_sgs &
+                                  .or. hasKsgs
 
          do var = 1, noOutput
             if ( hasAdditionalVariables .or. (outputVarNames(var) .le. NO_OF_INVISCID_VARIABLES ) ) then
@@ -716,6 +718,10 @@ module OutputVariables
 !              ******************
 !
                case(MU)
+                  if ( .not. associated(e % mu_NSout) ) then
+                     write(STD_OUT,'(A)') "mu_ns is not stored in the solution file."
+                     error stop
+                  end if
                   do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
                      output(var,i,j,k) = mu_NS(1,i,j,k) !* refs(RE_REF)
                   end do         ; end do         ; end do
@@ -782,10 +788,26 @@ module OutputVariables
                   if ( outScale ) output(var,:,:,:) = refs(RHO_REF) * POW2(refs(V_REF)) * output(var,:,:,:)
 
                case(MU_sgs_V)
+                  if ( .not. associated(e % mu_sgsout) ) then
+                     write(STD_OUT,'(A)') "mu_sgs needs the LES data in the solution file ('save les with solution')."
+                     error stop
+                  end if
                   do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
                      output(var,i,j,k) = mu_sgs(1,i,j,k) !* refs(RE_REF)
                   end do         ; end do         ; end do
                   if ( outScale ) output(var,:,:,:) = output(var,:,:,:) ! there is not reference state for the mu, it could be calculated if we have the Re reference
+
+               case(KSGS_V)
+!                 LES SGS kinetic energy, k_sgs = (mu_sgs/(rho L_s))^2, clipped at 0 (interpolated outputs)
+                  if ( .not. associated(e % ksgsout) ) then
+                     write(STD_OUT,'(A)') "ksgs needs the LES data in the solution file ('save les with solution') and, " // &
+                                          "for files without L_s, the LES model ('les model' and 'les constant')."
+                     error stop
+                  end if
+                  do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
+                     output(var,i,j,k) = max(e % ksgsout(1,i,j,k), 0.0_RP)
+                  end do         ; end do         ; end do
+                  if ( outScale ) output(var,:,:,:) = POW2(refs(V_REF)) * output(var,:,:,:)
 
                case(Cf_V)
                   do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
