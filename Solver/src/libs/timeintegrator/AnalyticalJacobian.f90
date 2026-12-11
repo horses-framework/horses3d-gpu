@@ -205,13 +205,16 @@ contains
 !
 !     BR1: only the diagonal blocks, with Gauss-Lobatto nodes (MPI faces: one-time exchange)
 !     ------------------------------------------------------------------------------
+!     (Spalart-Allmaras: the viscous terms are not in the analytical Jacobian)
       isBR1 = .false.
+#ifndef SPALARTALMARAS
       if (flowIsNavierStokes) then
          select type (vd => ViscousDiscretization)
             type is (BassiRebay1_t)
                isBR1 = .true.
          end select
       end if
+#endif
 
       if (isBR1) then
          if (CurrentNodes /= GAUSSLOBATTO) then
@@ -417,7 +420,9 @@ contains
 !
 !        BR1: the face fluxes depend on q also through the lifting of the face gradients
 !        -------------------------------------------------------------------------------
+#ifndef SPALARTALMARAS
          if (isBR1) call Local_AddBR1LiftingTerms(e, mesh, Matrix)
+#endif
       end do
 !$omp end do
       nullify (e)
@@ -2222,6 +2227,7 @@ contains
       end do                ; end do
 
    end subroutine AnJac_GetFaceJacBR1Boundary
+#ifndef SPALARTALMARAS
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -2392,6 +2398,7 @@ contains
       end subroutine AddFace
 
    end subroutine Local_AddBR1LiftingTerms
+#endif
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
