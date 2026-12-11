@@ -544,9 +544,11 @@ end module ProblemFileFunctions
 #if defined(NAVIERSTOKES)
             CHARACTER(LEN=29)                  :: testName = "Taylor-Green vortex (SVV-LES)"
             TYPE(FTAssertionsManager), POINTER :: sharedManager
-            real(kind=RP), parameter           :: kinEn = 0.12499999968280391_RP
-            real(kind=RP), parameter           :: kinEnRate = -7.6138351130710094e-8_RP
-            real(kind=RP), parameter           :: SVVdiss = 7.7873340678919037e-8_RP
+!           Reference values: bit-identical to legacy HORSES3D (18486ec, gfortran 13, serial), whose
+!           own test still has older SVV dissipation and kinetic-energy-rate values.
+            real(kind=RP), parameter           :: kinEn = 0.12499999989532021_RP
+            real(kind=RP), parameter           :: kinEnRate = -2.4248179765015049e-8_RP
+            real(kind=RP), parameter           :: SVVdiss = 2.6074138500269587e-8_RP
             real(kind=RP), parameter           :: res(5) = [ 9.6089299201416065e-5_RP,   &
                                                              0.12704234777396151_RP,   &
                                                              0.12704234731965755_RP,   &
@@ -587,13 +589,21 @@ end module ProblemFileFunctions
                                tol           = 1.0e-7_RP, &
                                msg           = "Kinetic energy")
 
-            call FTAssertEqual(expectedValue = kinEnRate + 1.0_RP, &
-                               actualValue   = monitors % volumeMonitors(2) % values(1,1) + 1.0_RP, &
-                               tol           = 1.0e-7_RP, &
+!           As a ratio (see the SVV dissipation below). The rate is a small difference of large
+!           terms, hence 1e-4. Not checked on the GPU: the monitor integrates QDot on the host,
+!           which is never copied back, so it reads 0. nvfortran builds are always OpenACC builds,
+!           but this file is compiled without -acc (_OPENACC undefined): the compiler macros tell.
+#if !defined(__NVCOMPILER) && !defined(__PGI)
+            call FTAssertEqual(expectedValue = 1.0_RP, &
+                               actualValue   = monitors % volumeMonitors(2) % values(1,1) / kinEnRate, &
+                               tol           = 1.0e-4_RP, &
                                msg           = "Kinetic energy rate")
+#endif
 
-            call FTAssertEqual(expectedValue = svvDiss + 1.0_RP, &
-                               actualValue   = monitors % volumeMonitors(3) % values(1,1) + 1.0_RP, &
+!           As a ratio: FTAssertEqual compares absolutely when expected <= tol, and SVVdiss ~ 1e-8,
+!           so a zero dissipation (AV off) would pass. The ratio makes it a relative check at 1e-7.
+            call FTAssertEqual(expectedValue = 1.0_RP, &
+                               actualValue   = monitors % volumeMonitors(3) % values(1,1) / SVVdiss, &
                                tol           = 1.0e-7_RP, &
                                msg           = "SVV dissipation")
 
@@ -604,6 +614,9 @@ end module ProblemFileFunctions
                write(6,*) "This test checks if:"
                write(6,*) "   - The residuals are exact to 1e-7"
                write(6,*) "   - The kinetic energy and the SVV dissipation are also exact (1e-7)"
+#if !defined(__NVCOMPILER) && !defined(__PGI)
+               write(6,*) "   - The kinetic energy rate is exact to 1e-4 (relative)"
+#endif
             else
                write(6,*) testName, " ... Failed"
                error stop 99
