@@ -390,6 +390,7 @@
       real(kind=RP)        :: FMGres    ! Target residual for FMG solver
       REAL(KIND=RP)        :: maxResidual(NCONS)
       type(FASMultigrid_t) :: FMGSolver ! FAS multigrid solver for Full-Multigrid (FMG) initialization
+      logical              :: nanStop
 
 !     Initializations
 !     ---------------
@@ -397,6 +398,7 @@
       sem  % numberOfTimeSteps = self % initial_iter
       self % nanDetected = .false.
       if (.not. self % Compute_dt) monitors % dt_restriction = DT_FIXED
+      nanStop = .false.
 
 !     Measure solver time
 !     -------------------
@@ -436,8 +438,9 @@
 !              Lower the residual to 0.1 * truncation error threshold
 !              -> See Kompenhans et al. "Adaptation strategies for high order discontinuous Galerkin methods based on Tau-estimation." Journal of Computational Physics 306 (2016): 216-236.
 !              ------------------------------------------------------
-               call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, self % pAdaptator % reqTE*0.1_RP)
-               if (self % nanDetected) exit
+               call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, &
+                                     self % pAdaptator % reqTE*0.1_RP, nanStop=nanStop )
+               if (nanStop) exit
             end if
 
             call self % pAdaptator % pAdapt(sem,sem  % numberOfTimeSteps, self % time, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, controlVariables)
@@ -448,9 +451,9 @@
 
 !     Finish time integration
 !     -----------------------
-      if (.not. self % nanDetected) then
-         call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated )
-      end if
+      if (.not. nanStop) call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, &
+                                               ComputeTimeDerivativeIsolated, nanStop=nanStop )
+      self % nanDetected = nanStop
 
 !     Measure solver time
 !     -------------------
@@ -465,7 +468,7 @@
 !  -> If "tolerance" is provided, the value in controlVariables is ignored.
 !     This is only relevant for STEADY_STATE computations.
 !  ------------------------------------------------------------------------
-   subroutine IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, tolerance, CTD_linear, CTD_nonlinear)
+   subroutine IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, tolerance, CTD_linear, CTD_nonlinear, nanStop)
 
       use BDFTimeIntegrator
       use FASMultigridClass
@@ -502,6 +505,7 @@
       real(kind=RP), optional, intent(in)          :: tolerance   !< ? tolerance to integrate down to
       procedure(ComputeTimeDerivative_f), optional :: CTD_linear
       procedure(ComputeTimeDerivative_f), optional :: CTD_nonlinear
+      logical, optional, intent(out)               :: nanStop
 !
 !     ---------------
 !     Local variables
@@ -537,6 +541,7 @@
 !     Initializations
 !     ---------------
 !
+      if (present(nanStop)) nanStop = .false.
       if (present(tolerance)) then
          Tol = tolerance
       else
@@ -802,7 +807,7 @@
 !        (maxResidual is already on the host and identical in all MPI ranks, so no extra cost/communication)
 !        -------------------------------------------------------------------------------------------------
          if ( ContainsNaN(maxResidual) ) then
-            self % nanDetected = .true.
+            if (present(nanStop)) nanStop = .true.
             call self % Display(sem % mesh, monitors, k+1)
             if (MPI_Process % isRoot) then
                write(STD_OUT,'(/,A,I0,A,ES10.3,A)') "   *** NaN detected in the residuals at iteration ",k+1," (t = ", t, ")"
