@@ -12,6 +12,7 @@ LIBOBJS_NS =  ./build_ns/GenericBoundaryConditionClass.o \
         ./build_ns/InflowBC.o \
 		./build_ns/OutflowBC.o \
 		./build_ns/NoSlipWallBC.o \
+		./build_ns/WallModelBC.o \
 		./build_ns/FreeSlipWallBC.o \
 		./build_ns/PeriodicBC.o \
 		./build_ns/UserDefinedBC.o \
@@ -24,6 +25,7 @@ LIBOBJS_NSSA = 	./build_nssa/GenericBoundaryConditionClass.o \
 		./build_nssa/InflowBC.o \
 		./build_nssa/OutflowBC.o \
 		./build_nssa/NoSlipWallBC.o \
+		./build_nssa/WallModelBC.o \
 		./build_nssa/FreeSlipWallBC.o \
 		./build_nssa/PeriodicBC.o \
 		./build_nssa/UserDefinedBC.o  \
@@ -36,6 +38,7 @@ LIBOBJS_iNS = 	./build_ins/GenericBoundaryConditionClass.o \
 		./build_ins/InflowBC.o \
 		./build_ins/OutflowBC.o \
 		./build_ins/NoSlipWallBC.o \
+		./build_ins/WallModelBC.o \
 		./build_ins/FreeSlipWallBC.o \
 		./build_ins/PeriodicBC.o \
 		./build_ins/UserDefinedBC.o  \
@@ -45,6 +48,7 @@ LIBOBJS_CH = 	./build_ch/GenericBoundaryConditionClass.o \
 		./build_ch/InflowBC.o \
 		./build_ch/OutflowBC.o \
 		./build_ch/NoSlipWallBC.o \
+		./build_ch/WallModelBC.o \
 		./build_ch/FreeSlipWallBC.o \
 		./build_ch/PeriodicBC.o \
 		./build_ch/UserDefinedBC.o \
@@ -54,6 +58,7 @@ LIBOBJS_MU = 	./build_mu/GenericBoundaryConditionClass.o \
 		./build_mu/InflowBC.o \
 		./build_mu/OutflowBC.o \
 		./build_mu/NoSlipWallBC.o \
+		./build_mu/WallModelBC.o \
 		./build_mu/FreeSlipWallBC.o \
 		./build_mu/PeriodicBC.o \
 		./build_mu/UserDefinedBC.o \

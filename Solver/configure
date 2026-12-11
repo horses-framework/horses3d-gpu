@@ -94,6 +94,8 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/ManufacturedSolutionsSA \
             ./NavierStokes/FlatPlateSA \
             ./NavierStokes/FlatPlateSA_SplitForm \
+            ./NavierStokes/FlatPlateSA_WallModel \
+            ./NavierStokes/FlatPlateSA_Validation \
             ./NavierStokes/BIRK5NumJac \
             ./NavierStokes/CylinderGMM \
             ./NavierStokes/CylinderSCWall \
