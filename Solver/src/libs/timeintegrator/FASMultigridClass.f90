@@ -29,6 +29,8 @@ module FASMultigridClass
    use MatrixClass
    use CSRMatrixClass         , only: csrMat_t
    use AnalyticalJacobian     , only: AnJacobian_t
+   use GenericLinSolverClass  , only: GenericLinSolver_t
+   use MatrixFreeGMRESClass   , only: MatFreeGMRES_t
    use NumericalJacobian      , only: NumJacobian_t
    use JacobianComputerClass  , only: JacobianComputer_t, GetJacobianFlag
    use DenseMatUtilities
@@ -73,6 +75,10 @@ module FASMultigridClass
       logical                                      :: computeA              !< Compute A in this level?
       integer                                      :: DimPrb                ! problem size
       integer                                      :: GlobalDimPrb                ! global problem size
+      ! JFNK smoother: own linear solver (matrix-free GMRES) on every level
+      class(GenericLinSolver_t), allocatable       :: linsolver
+      integer                                      :: jfJacCycle = -1      ! cycle of the last Jacobian evaluation
+      real(kind=RP)                                :: jfShiftDt  = -1.0_RP ! dt of the current operator shift
 #ifdef HAS_MKL
       type(matrix_descr)                           :: descrA
       type(sparse_matrix_t)                        :: csrA
@@ -152,6 +158,18 @@ module FASMultigridClass
    real(kind=RP)        :: ini_cfl(4)
    logical              :: mg_Initialization = .false.
    logical              :: mg_Initialization_Present = .false.
+!-----JFNK smoother-------------------------------------------------------------------
+!     "mg smoother = JFNK": every sweep is one BDF1 Newton step, (I/dt - dR/dQ) dQ = R(Q) + S,
+!     solved with the matrix-free GMRES of the level ("mg jfnk preconditioner", default Block-Jacobi;
+!     "mg jfnk coarse preconditioner" on the coarsest level, e.g. "PETSc"). The pseudo time step
+!     ("dt" initially) is adapted once per V-cycle as in SER ("ser ..." keywords), with rejection.
+   integer, parameter :: JFNK_SMOOTHER = -1
+   real(kind=RP) :: jf_dt = -1.0_RP, jf_res = -1.0_RP
+   real(kind=RP) :: jf_dtMin, jf_dtMax, jf_exponent, jf_maxGrowth, jf_minGrowth, jf_rejectFactor
+   real(kind=RP) :: jf_coarseFactor = 1.0_RP, jf_relTol = 1.0e-2_RP
+   logical       :: jf_dtScaling = .false.   ! "mg jfnk dt scaling": dt of a level times (N_fine+1)/(N_level+1)
+   integer       :: jf_maxIter = 300, jf_maxRejections = 5, jf_jacEvery = 1, jf_cycle = 0
+   real(kind=RP), allocatable :: jf_resRef(:)
 !========
  contains
 !========
@@ -332,6 +350,15 @@ module FASMultigridClass
          MGSweepsPost = getIntArrayFromString(tmpc)
       end if
 !
+!     The lists are reallocated on assignment: a list with fewer values than levels
+!     would leave the finer levels reading past the end of the arrays
+!     ------------------------------------------------------------------------------
+      if ( (size(MGSweepsPre) /= MGlevels) .or. (size(MGSweepsPost) /= MGlevels) ) then
+         if (MPI_Process % isRoot) write(STD_OUT,'(A,I0,A)') "FASMultigrid :: 'mg sweeps (pre/post) exact' must have one value per level (", &
+                                                            MGlevels, " levels, from the coarsest to the finest)."
+         error stop
+      end if
+!
 !     Select the smoother
 !     -------------------
       select case (controlVariables % StringValueForKey("mg smoother",LINE_LENGTH))
@@ -373,6 +400,22 @@ module FASMultigridClass
          case('BIRK5')
             Smoother = BIRK5_SMOOTHER
             MatrixType = JACOBIAN_MATRIX_DENSE
+         case('JFNK')
+            Smoother = JFNK_SMOOTHER
+            if (Compute_dt) error stop 'FASMultigrid :: "mg smoother = JFNK" needs "dt" (initial pseudo time step), not "cfl"'
+            jf_dt            = dt
+            jf_dtMin         = controlVariables % getValueOrDefault("ser dt min", 1.0e-3_RP * dt)
+            jf_dtMax         = controlVariables % getValueOrDefault("ser dt max", huge(1.0_RP))
+            jf_exponent      = controlVariables % getValueOrDefault("ser exponent", 1.0_RP)
+            jf_maxGrowth     = controlVariables % getValueOrDefault("ser max growth", 2.0_RP)
+            jf_minGrowth     = controlVariables % getValueOrDefault("ser min growth", 1.0_RP)
+            jf_rejectFactor  = controlVariables % getValueOrDefault("ser reject factor", 2.0_RP)
+            jf_maxRejections = controlVariables % getValueOrDefault("ser max rejections", 5)
+            jf_maxIter       = controlVariables % getValueOrDefault("linsolver max iter", 300)
+            jf_relTol        = controlVariables % getValueOrDefault("linsolver rel tol", 1.0e-2_RP)
+            jf_jacEvery      = controlVariables % getValueOrDefault("mg jfnk jacobian every", 1)
+            jf_coarseFactor  = controlVariables % getValueOrDefault("mg jfnk coarse dt factor", 1.0_RP)
+            if (controlVariables % containsKey("mg jfnk dt scaling")) jf_dtScaling = controlVariables % logicalValueForKey("mg jfnk dt scaling")
          case default
             if (MPI_Process % isRoot) write(STD_OUT,*) '"mg smoother" not recognized. Defaulting to RK3.'
             Smoother = RK3_SMOOTHER
@@ -484,6 +527,11 @@ module FASMultigridClass
 !     ------------------------------------------
 !
       NMIN = 1
+      if ( controlVariables % containsKey("mg minimum order") ) then
+         NMIN = max(0, controlVariables % integerValueForKey("mg minimum order"))
+      end if
+      NMIN_GAUSS        = NMIN
+      NMIN_GAUSSLOBATTO = NMIN
 !
 !     -----------------------
 !     Update module variables
@@ -719,6 +767,15 @@ module FASMultigridClass
          Solver % computeA = .TRUE.
       end if
 
+!     Coarsest level with its own viscous scheme ("coarse viscous discretization", e.g. IP at p = 0)
+      if ( (lvl == 1) .and. (MGlevels > 1) .and. controlVariables % containsKey("coarse viscous discretization") ) &
+         Solver % p_sem % mesh % viscousScheme = 1
+
+      if (Smoother == JFNK_SMOOTHER) then
+         Solver % computeA = .false.
+         call JFNK_ConstructLinSolver(Solver, lvl, controlVariables)
+      end if
+
       if (lvl > 1) then
          ALLOCATE  (Solver % Child)
          Child_p => Solver % Child
@@ -845,7 +902,9 @@ module FASMultigridClass
          fassolve_dcfl => dcfl
       end if
 
-      if (FMG) then
+      if (Smoother == JFNK_SMOOTHER) then
+         call JFNK_Cycle(this, t, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
+      else if (FMG) then
          call FASFMGCycle(this,t,tol,MGlevels, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
       else
          call FASVCycle(this,t,MGlevels,MGlevels, ComputetimeDerivative, ComputeTimeDerivativeIsolated)
@@ -990,6 +1049,7 @@ module FASMultigridClass
       real(kind=RP)                 :: invdt
       integer                       :: k, stat
       real(kind=RP), pointer :: fasvcycle_dt, fasvcycle_cfl, fasvcycle_dcfl
+      real(kind=RP)          :: jfPreRes
       !----------------------------------------------------------------------------
 #if defined(NAVIERSTOKES)
 !
@@ -1051,6 +1111,7 @@ module FASMultigridClass
       end do
 
       PrevRes = MAXVAL(ComputeMaxResiduals(this % p_sem % mesh))
+      if (Smoother == JFNK_SMOOTHER) jfPreRes = JFNK_LevelNorm(this)
 
 
       if (lvl > 1) then
@@ -1089,6 +1150,7 @@ module FASMultigridClass
          end DO
 !$omp end do
 !$omp end parallel
+         if (Smoother == JFNK_SMOOTHER) call JFNK_SafeguardCorrection(this, t, jfPreRes, ComputeTimeDerivative)
 
       end if
 
@@ -1458,6 +1520,18 @@ module FASMultigridClass
 
                   if(  this% p_sem% mesh% IBM% active ) call this% p_sem% mesh% IBM% SemiImplicitCorrection( this% p_sem% mesh% elements, smoother_dt )
                end do
+            ! Block-implicit RK5 with local time stepping: the element time steps are in the
+            ! shift of the Jacobian blocks (see FAS_ComputeAndFactorizeJacobian)
+            case (BIRK5_SMOOTHER)
+               if (DualTimeStepping) error stop "FASMultigrid :: BIRK5 with LTS is not available with dual time stepping."
+               call this % p_sem % mesh % storage % local2globalq (this % p_sem % mesh % storage % NDOF)
+               do sweep = 1, SmoothSweeps
+                  call TakeBIRK5Step ( this=this, t=t, deltaT=smoother_dt, ComputeTimeDerivative=ComputeTimeDerivative )
+               end do
+            case (JFNK_SMOOTHER)
+               do sweep = 1, SmoothSweeps
+                  call TakeJFNKStep(this, t, ComputeTimeDerivative)
+               end do
             case default
                error stop "FASMultigrid :: No smoother defined for the multigrid."
          end select ! Smoother
@@ -1553,6 +1627,10 @@ module FASMultigridClass
                      ComputeTimeDerivative=ComputeTimeDerivative, dts=DualTimeStepping, global_dt=dt )
                end do
 
+            case (JFNK_SMOOTHER)
+               do sweep = 1, SmoothSweeps
+                  call TakeJFNKStep(this, t, ComputeTimeDerivative)
+               end do
             case default
                error stop "FASMultigrid :: Smoother not specified."
          end select ! Smoother
@@ -1801,6 +1879,265 @@ module FASMultigridClass
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  JFNK smoother: linear solver of a level. The "preconditioner" keyword is temporarily replaced by
+!  "mg jfnk preconditioner" (or "mg jfnk coarse preconditioner" on the coarsest level).
+!
+   subroutine JFNK_ConstructLinSolver(Solver, lvl, controlVariables)
+      use FTValueDictionaryClass
+      implicit none
+      type(FASMultigrid_t), target  :: Solver
+      integer                       :: lvl
+      type(FTValueDictionary)       :: controlVariables
+      character(len=LINE_LENGTH)    :: pcSave, pc
+      logical                       :: hadPC
+
+      hadPC = controlVariables % containsKey("preconditioner")
+      if (hadPC) pcSave = controlVariables % stringValueForKey("preconditioner", LINE_LENGTH)
+      pc = "Block-Jacobi"
+      if (controlVariables % containsKey("mg jfnk preconditioner")) &
+         pc = controlVariables % stringValueForKey("mg jfnk preconditioner", LINE_LENGTH)
+      if ( (lvl == 1) .and. controlVariables % containsKey("mg jfnk coarse preconditioner") ) &
+         pc = controlVariables % stringValueForKey("mg jfnk coarse preconditioner", LINE_LENGTH)
+      if (hadPC) call controlVariables % removeObjectForKey("preconditioner")
+      call controlVariables % addValueForKey(trim(pc), "preconditioner")
+
+!     Global solution vectors (associated by the mesh constructor only for BDF integrators)
+      associate (st => Solver % p_sem % mesh % storage)
+      if (st % prevSol_num < 0) then          ! Q, Qdot pointers not associated by the storage constructor
+         if (.not. allocated(st % QNS))    allocate(st % QNS   (NCONS * Solver % p_sem % NDOF))
+         if (.not. allocated(st % QdotNS)) allocate(st % QdotNS(NCONS * Solver % p_sem % NDOF))
+         st % Q    => st % QNS
+         st % Qdot => st % QdotNS
+      end if
+      end associate
+
+      if (MPI_Process % isRoot) write(STD_OUT,'(A,I0,3A,I0,A)') ' FAS-JFNK: level ', lvl, ', preconditioner "', trim(pc), &
+                                                               '", ', Solver % globalDimPrb, ' unknowns'
+      allocate(MatFreeGMRES_t :: Solver % linsolver)
+      call Solver % linsolver % construct(Solver % DimPrb, Solver % globalDimPrb, NCONS, controlVariables, Solver % p_sem, JFNK_MatrixShift)
+
+      call controlVariables % removeObjectForKey("preconditioner")
+      if (hadPC) call controlVariables % addValueForKey(trim(pcSave), "preconditioner")
+
+   end subroutine JFNK_ConstructLinSolver
+
+   function JFNK_MatrixShift(dt) result(Ashift)
+      implicit none
+      real(kind=RP), intent(in) :: dt
+      real(kind=RP)             :: Ashift
+      Ashift = -1.0_RP / dt
+   end function JFNK_MatrixShift
+!
+!  One BDF1 Newton step of the level: (I/dt - dR/dQ) dQ = R(Q) + S (the FAS forcing S enters the time derivative)
+!
+   subroutine TakeJFNKStep(this, t, ComputeTimeDerivative)
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
+      implicit none
+      class(FASMultigrid_t), intent(inout), target :: this
+      real(kind=RP)        , intent(in)            :: t
+      procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
+      !-------------------------------------------------------------
+      real(kind=RP)              :: dtl, xnorm
+      logical                    :: computeA
+      real(kind=RP), allocatable :: RHS(:)
+      !-------------------------------------------------------------
+
+      dtl = jf_dt
+      if (jf_dtScaling) dtl = jf_dt * real(MaxN + 1, RP) / real(maxval(this % p_sem % mesh % elements(1) % Nxyz(1:2)) + 1, RP)
+      if (this % MGlevel == 1) dtl = dtl * jf_coarseFactor
+
+      computeA = (this % jfJacCycle < 0) .or. (jf_cycle - this % jfJacCycle >= jf_jacEvery)
+      if (computeA) then
+         this % jfJacCycle = jf_cycle
+      else if (dtl /= this % jfShiftDt) then
+         call this % linsolver % ReSetOperatorDt(dtl)
+      end if
+      this % jfShiftDt = dtl
+
+      associate (sem => this % p_sem)
+      call ComputeTimeDerivative(sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
+      call sem % mesh % storage % local2GlobalQ   (sem % NDOF)
+      call sem % mesh % storage % local2GlobalQdot(sem % NDOF)
+      allocate(RHS(size(sem % mesh % storage % Qdot)))
+      RHS = -sem % mesh % storage % Qdot
+      call this % linsolver % SetRHS(RHS)
+      call this % linsolver % AssemblyRHS
+      call this % linsolver % solve(nEqn=NCONS, nGradEqn=NGRAD, tol=jf_relTol, maxiter=jf_maxIter, time=t, dt=dtl, &
+                                    ComputeTimeDerivative=ComputeTimeDerivative, computeA=computeA)
+      xnorm = this % linsolver % Getxnorm('infinity')
+      if ( (.not. ieee_is_nan(xnorm)) .and. ieee_is_finite(xnorm) ) then
+         sem % mesh % storage % Q = sem % mesh % storage % Q + this % linsolver % GetX()
+      else if (MPI_Process % isRoot) then
+         write(STD_OUT,'(A,I0)') ' FAS-JFNK WARNING: non-finite update not applied on level ', this % MGlevel
+      end if
+      call sem % mesh % storage % global2LocalQ
+!     Residual at the updated solution: the restriction to the coarser level uses Qdot
+      call ComputeTimeDerivative(sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
+      if (MPI_Process % isRoot) write(STD_OUT,'(A,I0,A,I5,A,ES10.3)') ' FAS-JFNK:   level ', this % MGlevel, ' its ', &
+                                                                     this % linsolver % niter, ' |dQ| ', xnorm
+      end associate
+
+   end subroutine TakeJFNKStep
+!
+!  Residual norm used for the time-step control (as in SER: L2 norms scaled with the first ones)
+!
+   function JFNK_ResidualNorm(this, t, ComputeTimeDerivative) result(res)
+#ifdef _HAS_MPI_
+      use mpi
+#endif
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)        , intent(in)    :: t
+      procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+      real(kind=RP)                        :: res
+      integer       :: i, ierr
+      real(kind=RP) :: locSq(NCONS), globSq(NCONS)
+
+      call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, t, CTD_IGNORE_MODE)
+      call this % p_sem % mesh % storage % local2GlobalQdot(this % p_sem % NDOF)
+      locSq = 0.0_RP
+      do i = 1, NCONS * this % p_sem % NDOF
+         locSq(mod(i-1, NCONS) + 1) = locSq(mod(i-1, NCONS) + 1) + this % p_sem % mesh % storage % Qdot(i) ** 2
+      end do
+      globSq = locSq
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) call mpi_allreduce(locSq, globSq, NCONS, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+      globSq = sqrt(globSq)
+      if (.not. allocated(jf_resRef)) then
+         allocate(jf_resRef(NCONS))
+         jf_resRef = max(globSq, 1.0e-6_RP * maxval(globSq), tiny(1.0_RP))
+      end if
+      res = sqrt( sum( (globSq / jf_resRef) ** 2 ) / NCONS )
+   end function JFNK_ResidualNorm
+!
+!  Scaled L2 norm of the current Qdot (R + S) of a level
+!
+   function JFNK_LevelNorm(this) result(res)
+#ifdef _HAS_MPI_
+      use mpi
+#endif
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)                        :: res
+      integer       :: i, ierr
+      real(kind=RP) :: locSq(NCONS), globSq(NCONS), ref(NCONS)
+      call this % p_sem % mesh % storage % local2GlobalQdot(this % p_sem % NDOF)
+      locSq = 0.0_RP
+      do i = 1, NCONS * this % p_sem % NDOF
+         locSq(mod(i-1, NCONS) + 1) = locSq(mod(i-1, NCONS) + 1) + this % p_sem % mesh % storage % Qdot(i) ** 2
+      end do
+      globSq = locSq
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) call mpi_allreduce(locSq, globSq, NCONS, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+      ref = 1.0_RP
+      if (allocated(jf_resRef)) ref = jf_resRef
+      res = sqrt( sum( (sqrt(globSq) / ref) ** 2 ) / NCONS )
+   end function JFNK_LevelNorm
+!
+!  Coarse-grid correction safeguard: if Q + E raises the residual of the level, use Q + E/2, Q + E/4, or discard E
+!
+   subroutine JFNK_SafeguardCorrection(this, t, res0, ComputeTimeDerivative)
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)        , intent(in)    :: t, res0
+      procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+      integer       :: k, iEl
+      real(kind=RP) :: res, w
+      call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, t, CTD_IGNORE_MODE)
+      res = JFNK_LevelNorm(this)
+      w = 1.0_RP
+      do k = 1, 3
+         if ( (.not. ieee_is_nan(res)) .and. (res <= res0) ) exit
+         ! remove half of the remaining correction (k = 3: remove it all)
+         do iEl = 1, nelem
+            if (k < 3) then
+               this % p_sem % mesh % elements(iEl) % storage % Q = this % p_sem % mesh % elements(iEl) % storage % Q &
+                                                                - 0.5_RP * w * this % MGStorage(iEl) % E
+            else
+               this % p_sem % mesh % elements(iEl) % storage % Q = this % p_sem % mesh % elements(iEl) % storage % Q &
+                                                                - w * this % MGStorage(iEl) % E
+            end if
+         end do
+         if (k < 3) then
+            w = 0.5_RP * w
+         else
+            w = 0.0_RP
+         end if
+         call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, t, CTD_IGNORE_MODE)
+         res = JFNK_LevelNorm(this)
+      end do
+      if ( (w < 1.0_RP) .and. MPI_Process % isRoot ) write(STD_OUT,'(A,I0,A,F5.2,A,ES10.3,A,ES10.3)') &
+         ' FAS-JFNK:   level ', this % MGlevel, ' coarse correction weight ', w, ', residual ', res0, ' -> ', res
+   end subroutine JFNK_SafeguardCorrection
+!
+!  One V-cycle with JFNK smoothing, accepted or rejected (halved dt) as an SER step
+!
+   subroutine JFNK_Cycle(this, t, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
+      implicit none
+      class(FASMultigrid_t), intent(inout) :: this
+      real(kind=RP)        , intent(in)    :: t
+      procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
+      procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivativeIsolated
+      !-------------------------------------------------------------
+      integer                    :: attempt
+      real(kind=RP)              :: res_new, factor
+      logical                    :: accepted
+      real(kind=RP), allocatable :: Qbak(:)
+      character(len=LINE_LENGTH) :: reason
+      !-------------------------------------------------------------
+
+      if (jf_res < 0.0_RP) jf_res = JFNK_ResidualNorm(this, t, ComputeTimeDerivative)
+      call this % p_sem % mesh % storage % local2GlobalQ(this % p_sem % NDOF)
+      allocate(Qbak(size(this % p_sem % mesh % storage % Q)))
+      Qbak = this % p_sem % mesh % storage % Q
+
+      do attempt = 1, jf_maxRejections + 1
+         call FASVCycle(this, t, MGlevels, MGlevels, ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
+         res_new = JFNK_ResidualNorm(this, t, ComputeTimeDerivative)
+
+         accepted = .true.
+         if ( ieee_is_nan(res_new) .or. (.not. ieee_is_finite(res_new)) ) then
+            accepted = .false. ; reason = 'non-finite residual'
+         else if ( res_new > jf_rejectFactor * jf_res ) then
+            accepted = .false. ; reason = 'residual increased'
+         end if
+         if (accepted) exit
+
+         if ( (attempt > jf_maxRejections) .or. (jf_dt <= jf_dtMin) ) then
+            if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,3A)') ' FAS-JFNK WARNING: cycle accepted at dt = ', jf_dt, &
+                                                                     ' although ', trim(reason), ' (dt min or max rejections reached)'
+            exit
+         end if
+         this % p_sem % mesh % storage % Q = Qbak
+         call this % p_sem % mesh % storage % global2LocalQ
+         if (MPI_Process % isRoot) write(STD_OUT,'(3A,ES10.3,A,ES10.3)') ' FAS-JFNK: cycle rejected (', trim(reason), &
+                                                                        '), residual ratio ', res_new / jf_res, &
+                                                                        '. New dt = ', max(0.5_RP * jf_dt, jf_dtMin)
+         jf_dt = max(0.5_RP * jf_dt, jf_dtMin)
+      end do
+
+      if (accepted) then
+         factor = min( jf_maxGrowth, (jf_res / res_new) ** jf_exponent )
+         if (res_new <= jf_res) factor = max(factor, jf_minGrowth)
+      else
+         factor = 1.0_RP
+      end if
+      factor = max(factor, 0.1_RP)
+      if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,A,ES10.3,A,ES10.3)') ' FAS-JFNK: cycle dt = ', jf_dt, &
+                                                                             ', residual = ', res_new, ', next dt = ', &
+                                                                             min( max(jf_dt * factor, jf_dtMin), jf_dtMax)
+      jf_dt    = min( max(jf_dt * factor, jf_dtMin), jf_dtMax)
+      jf_res   = res_new
+      jf_cycle = jf_cycle + 1
+
+   end subroutine JFNK_Cycle
    recursive subroutine FAS_SetPreviousSolution(this,lvl)
       implicit none
       !-------------------------------------------------------------
@@ -1892,7 +2229,8 @@ module FASMultigridClass
       procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
       procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivativeIsolated
       !-------------------------------------------------------------
-      integer :: k
+      integer :: k, i
+      real(kind=RP) :: lts_dtmin
       !-------------------------------------------------------------
 
       if (this % computeA) then
@@ -1925,7 +2263,22 @@ module FASMultigridClass
          type is (DenseBlockDiagMatrix_t)
             call this % Jacobian % Compute (sem=this % p_sem, nEqn=NCONS, time=t, matrix=this % A, TimeDerivative=ComputeTimeDerivative, &
             TimeDerivativeIsolated=ComputeTimeDerivativeIsolated, BlockDiagonalized=.true.)
-            call Amat % shift(invdt)
+            if ( (Preconditioner == PRECONDIIONER_LTS) .and. (.not. DualTimeStepping) ) then
+!
+!              Local time stepping: each block is shifted with its own element's time step,
+!              A_e = dR/dQ_e - I/dt_e (the step is computed with the current cfl and dcfl)
+!              -----------------------------------------------------------------------------
+               call MaxTimeStep( self=this % p_sem, cfl=cfl, dcfl=dcfl, MaxDt=lts_dtmin, MaxDtVec=this % lts_dt)
+!$omp parallel do private(i) schedule(runtime)
+               do k = 1, nelem
+                  do i = 1, size(Amat % Blocks(k) % Matrix,1)
+                     Amat % Blocks(k) % Matrix(i,i) = Amat % Blocks(k) % Matrix(i,i) - 1.0_RP / this % lts_dt(k)
+                  end do
+               end do
+!$omp end parallel do
+            else
+               call Amat % shift(invdt)
+            end if
 
 !           Local LU factorization
 !           ----------------------

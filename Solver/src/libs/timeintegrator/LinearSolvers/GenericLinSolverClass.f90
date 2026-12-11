@@ -23,6 +23,19 @@ module GenericLinSolverClass
    public NUMERICAL_JACOBIAN, ANALYTICAL_JACOBIAN
    
    public FTValueDictionary
+   public LTS_invw, LTS_invwElem, LMP_a, LMP_b, LMP_c
+!
+!  Local time stepping of the implicit pseudo-transient solver ("implicit lts"): the pseudo time step
+!  of element e is dt * w_e, w_e = (max. stable explicit dt of e at CFL 1), so that dt is a CFL
+!  number. LTS_invwElem(e) = 1/w_e and LTS_invw(i) = 1/w_e of the element of global dof i. The
+!  shift -1/dt of the implicit operator becomes -1/(dt w_e). Not allocated: one global dt.
+   real(kind=RP), allocatable :: LTS_invw(:), LTS_invwElem(:)
+!
+!  Low-Mach preconditioning of the pseudo time derivative ("pseudo-time preconditioning"): the
+!  mass matrix of node n is M_n = I + c_n a_n b_n^T (Turkel/Weiss-Smith, pressure equation scaled with
+!  1/eps), a = dQ/dp at constant (u, s, theta) = [1,u,v,w,H,theta]/c^2, b = dp/dQ, c = 1/eps - 1.
+!  LMP_a, LMP_b: per global dof, LMP_c: per node. Not allocated: M = I.
+   real(kind=RP), allocatable :: LMP_a(:), LMP_b(:), LMP_c(:)
    
    
    type :: GenericLinSolver_t

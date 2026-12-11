@@ -111,6 +111,13 @@ module RiemannSolvers_NSSA
    integer, protected :: whichAverage = -1
    real(RP)           :: lambdaStab = 1.0_RP
 !
+!  "riemann smoothing" = delta (default 0): C1 versions of the switches of the Lax-Friedrichs flux
+!     |vn|        -> sqrt(vn² + (delta a)²)
+!     max(lL,lR)  -> (lL + lR + sqrt((lL - lR)² + (delta a_avg)²))/2
+!     |massFlux|  -> sqrt(massFlux² + (delta rho_avg a_avg)²)   (upwinding of the SA variable)
+!  Each smoothed value is >= the original one (slightly more dissipation, O(delta a)).
+   real(RP)           :: riemannSmoothing = 0.0_RP
+!
 !  ========
    contains
 !  ========
@@ -212,6 +219,14 @@ module RiemannSolvers_NSSA
 !        If central fluxes are used, set lambdaStab to zero
 !        --------------------------------------------------
          if (whichRiemannSolver .eq. RIEMANN_CENTRAL) lambdaStab = 0.0_RP
+
+         riemannSmoothing = 0.0_RP
+         if (controlVariables % containsKey("riemann smoothing")) then
+            riemannSmoothing = controlVariables % doublePrecisionValueForKey("riemann smoothing")
+            if ( (riemannSmoothing > 0.0_RP) .and. (whichRiemannSolver .ne. RIEMANN_LXF) ) then
+               error stop 'SetRiemannSolver: "riemann smoothing" is only implemented for Lax-Friedrichs'
+            end if
+         end if
 !
 !        ----------------------------
 !        Set up an averaging function
@@ -1148,7 +1163,8 @@ module RiemannSolvers_NSSA
          real(kind=RP) :: ur, vr, wr, pR, velR, aR, srhoR, rhoV2R, thetaR
          real(kind=RP) :: dvn_dq(NCONS), da_dq(NCONS), dlambda_dq(NCONS), dtheta_dq(NCONS)
          real(kind=RP) :: lambdaTerm(NCONS,NCONS)
-         real(kind=RP) :: massFlux, thetaUp, sgn
+         real(kind=RP) :: massFlux, sgn, delta, absVelL, absVelR, aAvg, Dlam, Emf, absM
+         real(kind=RP) :: dm_dq(NCONS), dE_dq(NCONS), dabsM(NCONS)
          integer       :: i
          !--------------------------------------------
 
@@ -1175,64 +1191,69 @@ module RiemannSolvers_NSSA
          aL   = sqrt( gamma*pL * srhoL )
          aR   = sqrt( gamma*pR * srhoR )
 
-         lambdaL = abs(velL) + aL
-         lambdaR = abs(velR) + aR
-         lambda  = max(lambdaL,lambdaR)
-!
-!        Mass flux of the scheme and upwind SA variable
-!        ----------------------------------------------
-         massFlux = 0.5_RP * (ql(IRHO)*velL + qr(IRHO)*velR) - 0.5_RP * lambdaStab * lambda * (qr(IRHO) - ql(IRHO))
-         if (massFlux > 0.0_RP) then
-            thetaUp = thetaL
+         delta = riemannSmoothing
+         if ( delta > 0.0_RP ) then
+            absVelL = sqrt(velL**2 + (delta*aL)**2)
+            absVelR = sqrt(velR**2 + (delta*aR)**2)
+            lambdaL = absVelL + aL
+            lambdaR = absVelR + aR
+            aAvg    = 0.5_RP * (aL + aR)
+            Dlam    = sqrt((lambdaL - lambdaR)**2 + (delta*aAvg)**2)
+            lambda  = 0.5_RP * (lambdaL + lambdaR + Dlam)
          else
-            thetaUp = thetaR
+            lambdaL = abs(velL) + aL
+            lambdaR = abs(velR) + aR
+            lambda  = max(lambdaL,lambdaR)
          end if
+!
+!        Mass flux of the scheme
+!        -----------------------
+         massFlux = 0.5_RP * (ql(IRHO)*velL + qr(IRHO)*velR) - 0.5_RP * lambdaStab * lambda * (qr(IRHO) - ql(IRHO))
 
          lambdaTerm = 0._RP
          dtheta_dq  = 0._RP
+         dlambda_dq = 0._RP
 
          select case(side)
             case(LEFT)
                call InviscidJacobian(ql,dfdq,dgdq,dhdq)
-
-               if (lambdaL .ge. lambdaR) then
-                  dvn_dq = [ -velL * srhoL, nHat(1) * srhoL, nHat(2) * srhoL, nHat(3) * srhoL, 0._RP, 0._RP ]
-                  da_dq  = [ ( rhoV2L - ql(IRHOE) )*srhoL**2 , -ul * srhoL , -vl * srhoL , -wl * srhoL , srhoL, 0._RP ] &
-                         * gamma * gm1 / (2._RP * aL)
+               dvn_dq = [ -velL * srhoL, nHat(1) * srhoL, nHat(2) * srhoL, nHat(3) * srhoL, 0._RP, 0._RP ]
+               da_dq  = [ ( rhoV2L - ql(IRHOE) )*srhoL**2 , -ul * srhoL , -vl * srhoL , -wl * srhoL , srhoL, 0._RP ] &
+                      * gamma * gm1 / (2._RP * aL)
+               if ( delta > 0.0_RP ) then
+                  dlambda_dq = (velL * dvn_dq + delta**2 * aL * da_dq) / absVelL + da_dq      ! d lambdaL
+                  dlambda_dq = 0.5_RP * ( dlambda_dq + ((lambdaL - lambdaR) * dlambda_dq &
+                                                       + delta**2 * aAvg * 0.5_RP * da_dq) / Dlam )
+               else if (lambdaL .ge. lambdaR) then
                   dlambda_dq = sign(1._RP,velL) * dvn_dq + da_dq
-                  do i = 1, IRHOE
-                     lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
-                  end do
                end if
-
                do i = 1, IRHOE
+                  lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
                   lambdaTerm(i,i) = lambdaTerm(i,i) + lambda
                end do
 
                dtheta_dq(IRHO)      = -thetaL * srhoL
                dtheta_dq(IRHOTHETA) = srhoL
-               sgn = 1.0_RP
 
             case(RIGHT)
                call InviscidJacobian(qr,dfdq,dgdq,dhdq)
-
-               if (lambdaR .gt. lambdaL) then
-                  dvn_dq = [ -velR * srhoR, nHat(1) * srhoR, nHat(2) * srhoR, nHat(3) * srhoR, 0._RP, 0._RP ]
-                  da_dq  = [ ( rhoV2R - qr(IRHOE) )*srhoR**2 , -ur * srhoR , -vr * srhoR , -wr * srhoR , srhoR, 0._RP ] &
-                         * gamma * gm1 / (2._RP * aR)
+               dvn_dq = [ -velR * srhoR, nHat(1) * srhoR, nHat(2) * srhoR, nHat(3) * srhoR, 0._RP, 0._RP ]
+               da_dq  = [ ( rhoV2R - qr(IRHOE) )*srhoR**2 , -ur * srhoR , -vr * srhoR , -wr * srhoR , srhoR, 0._RP ] &
+                      * gamma * gm1 / (2._RP * aR)
+               if ( delta > 0.0_RP ) then
+                  dlambda_dq = (velR * dvn_dq + delta**2 * aR * da_dq) / absVelR + da_dq      ! d lambdaR
+                  dlambda_dq = 0.5_RP * ( dlambda_dq + ((lambdaR - lambdaL) * dlambda_dq &
+                                                       + delta**2 * aAvg * 0.5_RP * da_dq) / Dlam )
+               else if (lambdaR .gt. lambdaL) then
                   dlambda_dq = sign(1._RP,velR) * dvn_dq + da_dq
-                  do i = 1, IRHOE
-                     lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
-                  end do
                end if
-
                do i = 1, IRHOE
+                  lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
                   lambdaTerm(i,i) = lambdaTerm(i,i) - lambda
                end do
 
                dtheta_dq(IRHO)      = -thetaR * srhoR
                dtheta_dq(IRHOTHETA) = srhoR
-               sgn = -1.0_RP
 
             case default
                error stop 'LxFRiemannSolver_dFdQ: side must be LEFT or RIGHT'
@@ -1241,8 +1262,28 @@ module RiemannSolvers_NSSA
          dfdq_num = 0.5_RP * (dfdq * nHat(1) + dgdq * nHat(2) + dhdq * nHat(3) + lambdaStab * lambdaTerm)
 !
 !        SA equation (replaces the central row of the inviscid Jacobian)
+!           F*(6) = m (thetaL + thetaR)/2 - |m| (thetaR - thetaL)/2,   m = F*(1)
+!        with |m| -> sqrt(m² + E²), E = delta rho_avg a_avg, if delta > 0
 !        ----------------------------------------------------------------
-         dfdq_num(IRHOTHETA,:) = thetaUp * dfdq_num(IRHO,:) + 0.5_RP * (massFlux + sgn * abs(massFlux)) * dtheta_dq
+         dm_dq = dfdq_num(IRHO,:)
+         if ( delta > 0.0_RP ) then
+            Emf    = delta * 0.25_RP * (ql(IRHO) + qr(IRHO)) * (aL + aR)
+            absM   = sqrt(massFlux**2 + Emf**2)
+            dE_dq  = delta * 0.25_RP * (ql(IRHO) + qr(IRHO)) * da_dq
+            dE_dq(IRHO) = dE_dq(IRHO) + delta * 0.25_RP * (aL + aR)
+            dabsM  = (massFlux * dm_dq + Emf * dE_dq) / absM
+         else
+            absM   = abs(massFlux)
+            dabsM  = sign(1.0_RP, massFlux) * dm_dq
+         end if
+         if ( side == LEFT ) then
+            sgn = 1.0_RP
+         else
+            sgn = -1.0_RP
+         end if
+!        d/dq of thetaL+thetaR and thetaR-thetaL is dtheta_dq and -sgn*dtheta_dq
+         dfdq_num(IRHOTHETA,:) = 0.5_RP * dm_dq * (thetaL + thetaR) + 0.5_RP * massFlux * dtheta_dq &
+                               - 0.5_RP * dabsM * (thetaR - thetaL) + 0.5_RP * sgn * absM * dtheta_dq
 
          end associate
 
@@ -1273,7 +1314,7 @@ module RiemannSolvers_NSSA
          real(kind=RP)  :: rhoR, rhouR, rhovR, rhowR, rhoeR, pR, aR, rhoV2R, thetaR
          real(kind=RP)  :: QLRot(NCONS), QRRot(NCONS)
          real(kind=RP)  :: invRhoL, invRhoR
-         real(kind=RP)  :: lambda, stab(NCONS)
+         real(kind=RP)  :: lambda, stab(NCONS), lambdaL, lambdaR, absMassFlux
 
          associate(gamma => thermodynamics % gamma, gm1 => thermodynamics % gammaMinus1)
 !
@@ -1309,7 +1350,14 @@ module RiemannSolvers_NSSA
 !        -----------
 !         lambda = max(abs(rhouL*invRhoL),abs(rhouR*invRhoR)) + max(aL, aR)   ! This is a more dissipative version (not consistent with the Jacobian below)
 
-         lambda = max(abs(rhouL*invRhoL) + aL,abs(rhouR*invRhoR) + aR)
+         if ( riemannSmoothing > 0.0_RP ) then
+            lambdaL = sqrt(POW2(rhouL*invRhoL) + POW2(riemannSmoothing*aL)) + aL
+            lambdaR = sqrt(POW2(rhouR*invRhoR) + POW2(riemannSmoothing*aR)) + aR
+            lambda  = 0.5_RP * (lambdaL + lambdaR + sqrt(POW2(lambdaL - lambdaR) &
+                                                       + POW2(riemannSmoothing*0.5_RP*(aL+aR))))
+         else
+            lambda = max(abs(rhouL*invRhoL) + aL,abs(rhouR*invRhoR) + aR)
+         end if
 !
 !        ****************
 !        Compute the flux
@@ -1329,7 +1377,12 @@ module RiemannSolvers_NSSA
 !        Compute the flux: apply the lambda stabilization here.
 !        ----------------
          flux(1:5) = flux(1:5) - lambdaStab * stab(1:5)
-         flux(6) = flux(1)*(thetaL+thetaR)*0.5_RP - abs(flux(1))*(thetaR-thetaL)*0.5_RP
+         if ( riemannSmoothing > 0.0_RP ) then
+            absMassFlux = sqrt(POW2(flux(1)) + POW2(riemannSmoothing*0.25_RP*(rhoL+rhoR)*(aL+aR)))
+         else
+            absMassFlux = abs(flux(1))
+         end if
+         flux(6) = flux(1)*(thetaL+thetaR)*0.5_RP - absMassFlux*(thetaR-thetaL)*0.5_RP
 
 !
 !        ************************************************

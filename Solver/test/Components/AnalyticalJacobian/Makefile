@@ -14,7 +14,8 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
-CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control \
+                 AnalyticalJacobian_IP_NonUniform.control
 # With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
 CONTROL_MPI   := $(CONTROL_FILES)
 MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
@@ -38,7 +39,10 @@ unittest: ./bin/$(PROG_UNITTEST)
 #  Spalart-Allmaras version (needs make nssa)
 #  ------------------------------------------
 PROG_UNITTEST_NSSA := TestAnalyticalJacobian_nssa
-CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control
+CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control \
+                      AnalyticalJacobian_NSSA_WallModel.control AnalyticalJacobian_NSSA_WallModel_BR1.control \
+                      AnalyticalJacobian_NSSA_BR1_NonUniform.control \
+                      AnalyticalJacobian_NSSA_P0_IP.control AnalyticalJacobian_NSSA_P0_WallModel.control
 CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control
 NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
 OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o

@@ -32,12 +32,14 @@ module AnalyticalJacobian
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
    use RiemannSolvers_NS               , only: RiemannSolver_dFdQ !, RiemannSolver
    use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NS, only: dimensionless
 #elif defined(SPALARTALMARAS)
-   use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver
-   use HyperbolicDiscretizations       , only: HyperbolicDiscretization
-   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa
+   use RiemannSolvers_NSSA               , only: RiemannSolver_dFdQ, RiemannSolver, TwoPointFlux_Selector
+   use HyperbolicDiscretizations       , only: HyperbolicDiscretization, SplitDG_t
+   use EllipticIP                      , only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc, IP_TensorPenalty, &
+                                               InteriorPenalty_t
+   use VariableConversion              , only: NSGradientVariables_STATE, get_laminar_mu_kappa, Temperature, TemperatureDeriv
    use FluidData_NSSA, only: dimensionless
    use Physics_NSSA                    , only: SA_Viscosities
    use SpallartAlmarasTurbulence       , only: SAmodel, SA_SOURCE_JAC_FULL, SA_SOURCE_JAC_NEGATIVE, SA_SOURCE_JAC_NONE
@@ -46,6 +48,12 @@ module AnalyticalJacobian
    use mpi
 #endif
    implicit none
+
+   type RightMetricsT_t
+      real(kind=RP), allocatable :: T(:,:,:,:)   ! T(d,c,i,j) = [G_R G_L^-1](d,c) at face node (i,j)
+   end type RightMetricsT_t
+   integer, parameter :: NRMSLOTS = 6                                 ! face orders cached per face (multigrid levels)
+   type(RightMetricsT_t), allocatable, save :: RightMetricsT(:,:)   ! (face, slot): one slot per face order, e.g. fine and p-multigrid coarse meshes
    
    private
    public AnJacobian_t
@@ -77,6 +85,9 @@ module AnalyticalJacobian
 !     BR1 only: derivative of the lifted jump, unStar = (q̂ - Q⁺) J_f n, with respect to Q⁺
 !     (BCs(zone) % bc % FlowGradVars)
       real(kind=RP), allocatable :: dUnStar_dQ(:,:,:,:,:)  !  dunStar/dQ⁺      (NCONS,NCONS,NDIM,0:Nf(1),0:Nf(2))
+!     Wall model only: derivative of the numerical flux (FStar, scaled with the face Jacobian) with
+!     respect to the state off the wall, Qwm (see WallGetFaceConnectedQ and ComputeWallModelJacobians)
+      real(kind=RP), allocatable :: dFwm_dQ   (:,:,:,:)    !  dF*/dQwm         (NCONS,NCONS,0:Nf(1),0:Nf(2))
 !     Work arrays (base states, NCONS,0:Nf(1),0:Nf(2))
       real(kind=RP), allocatable :: Qin(:,:,:)             ! Interior state
       real(kind=RP), allocatable :: Qex(:,:,:)             ! External state
@@ -98,6 +109,11 @@ module AnalyticalJacobian
 !  BR1 (only diagonal blocks and Gauss-Lobatto nodes): the face gradients are the lifted ones
 !  -------------------------------------------------------------------------------------------
    logical :: isBR1 = .false.
+!  "br1 off-diagonal blocks" = .true.: with BR1, also compute the neighbour blocks with the compact
+!  (face) couplings only (inviscid flux, viscous flux average and BR1 jump), neglecting the
+!  neighbour-of-neighbour coupling through the lifting: an approximation, meant for preconditioners
+!  that use the off-diagonal blocks (e.g. Block-SGS)
+   logical :: br1OffDiagonal = .false.
 !
 !  BR1 on MPI faces: 1/J * 1/w_end of the neighbour (remote) element at each face node,
 !  exchanged once per Jacobian computation (geometry and polynomial order only)
@@ -105,6 +121,20 @@ module AnalyticalJacobian
       real(kind=RP), allocatable :: v(:,:)
    end type BR1NbFactor_t
    type(BR1NbFactor_t), allocatable :: BR1nbFactor(:)   ! One per face (only allocated on MPI faces)
+!
+!  Wall model ("wall model jacobian"): the modelled wall shear stress on a wall face depends on
+!  the state at the opposite face of the wall element, on the side of the next element off the
+!  wall (WallGetFaceConnectedQ):
+!     * exact (default): the term is added to the off-diagonal block (wall element, next element),
+!                        so it is not in the block-diagonal Jacobian (Block-Jacobi).
+!     * lumped:          the term is added to the diagonal block, with the trace of the wall
+!                        element itself on the opposite face (equal to the one of the next element
+!                        for a continuous solution). Not the exact Jacobian, but it keeps the wall
+!                        shear stress in a block-diagonal preconditioner.
+!     * none:            not added.
+!  ------------------------------------------------------------------------------------------------
+   integer, parameter :: WM_JAC_EXACT = 1, WM_JAC_LUMPED = 2, WM_JAC_NONE = 3
+   integer :: WallModelJacMode = WM_JAC_EXACT
 #endif
 #if defined(SPALARTALMARAS)
 !
@@ -131,15 +161,36 @@ contains
       type(FTValueDictionary)  , intent(in)    :: controlVariables
       !-local-variables-----------------------------------
       integer :: fID, eID
-#if defined(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
       character(len=LINE_LENGTH) :: keyword
 #endif
       !---------------------------------------------------
       
+#if defined(NAVIERSTOKES)
+!
+!     Wall model Jacobian
+!     -------------------
+      if ( controlVariables % containsKey("wall model jacobian") ) then
+         keyword = controlVariables % stringValueForKey("wall model jacobian", LINE_LENGTH)
+         select case ( trim(adjustl(keyword)) )
+         case ("exact")
+            WallModelJacMode = WM_JAC_EXACT
+         case ("lumped")
+            WallModelJacMode = WM_JAC_LUMPED
+         case ("none")
+            WallModelJacMode = WM_JAC_NONE
+         case default
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') 'ERROR: "wall model jacobian" must be "exact", "lumped" or "none"'
+            error stop
+         end select
+      end if
+#endif
 #if defined(SPALARTALMARAS)
 !
 !     Spalart-Allmaras source term Jacobian
 !     -------------------------------------
+      br1OffDiagonal = controlVariables % logicalValueForKey("br1 off-diagonal blocks")
+
       if ( controlVariables % containsKey("sa source jacobian") ) then
          keyword = controlVariables % stringValueForKey("sa source jacobian", LINE_LENGTH)
          select case ( trim(adjustl(keyword)) )
@@ -175,6 +226,9 @@ contains
 !
 !     Construct specific storage
 !     --------------------------
+      ! (the storage belongs to the mesh: a second Jacobian object on the same mesh, e.g. the finest level of a
+      !  multigrid preconditioner of a GMRES that has its own Jacobian, reuses it)
+      if ( .not. mesh % storage % anJacobian ) then
       ! Global storage
       mesh % storage % anJacobian = .TRUE.
       ! Elements:
@@ -190,6 +244,7 @@ contains
          call mesh % faces(fID) % storage % ConstructAnJac (NDIM)
       end do
 !$omp end parallel do
+      end if
       
       !TODO: Add conformity check
       
@@ -234,26 +289,29 @@ contains
       
       nelem = size(sem % mesh % elements)
 !
+!     Viscous scheme of this mesh (per-mesh viscous discretization)
+#if defined(NAVIERSTOKES) && !defined(MULTIPHASE)
+      if (flowIsNavierStokes) call SelectViscousDiscretization(sem % mesh % viscousScheme)
+#endif
+!
 !     BR1: only the diagonal blocks, with Gauss-Lobatto nodes (MPI faces: one-time exchange)
 !     ------------------------------------------------------------------------------
-!     (Spalart-Allmaras: the viscous terms are not in the analytical Jacobian)
       isBR1 = .false.
-#ifndef SPALARTALMARAS
       if (flowIsNavierStokes) then
          select type (vd => ViscousDiscretization)
             type is (BassiRebay1_t)
                isBR1 = .true.
          end select
       end if
-#endif
 
       if (isBR1) then
          if (CurrentNodes /= GAUSSLOBATTO) then
             if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 is only implemented for Gauss-Lobatto nodes"
             error stop
          end if
-         if (.not. BlockDiagonal) then
+         if ( (.not. BlockDiagonal) .and. (.not. br1OffDiagonal) ) then
             if (MPI_Process % isRoot) write(STD_OUT,'(A)') "ERROR: the analytical Jacobian with BR1 only computes the diagonal blocks (block-Jacobi)"
+            if (MPI_Process % isRoot) write(STD_OUT,'(A)') '       (set "br1 off-diagonal blocks = .true." for the approximate neighbour blocks)'
             error stop
          end if
          call ExchangeBR1NeighbourFactors(sem % mesh)
@@ -451,12 +509,18 @@ contains
 !
 !        BR1: the face fluxes depend on q also through the lifting of the face gradients
 !        -------------------------------------------------------------------------------
-#ifndef SPALARTALMARAS
          if (isBR1) call Local_AddBR1LiftingTerms(e, mesh, Matrix)
-#endif
       end do
 !$omp end do
       nullify (e)
+!
+!     Wall model, lumped into the diagonal blocks
+!     -------------------------------------------
+      if ( flowIsNavierStokes .and. (WallModelJacMode == WM_JAC_LUMPED) ) then
+!$omp single
+         call AddWallModelBlocks(mesh, Matrix, lumped = .true.)
+!$omp end single
+      end if
    end subroutine AnalyticalJacobian_DiagonalBlocks   
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -535,6 +599,14 @@ contains
       end do
 !$omp end do
       nullify (f, e_plus)
+!
+!     Wall model: exact term, in the block (wall element, next element off the wall)
+!     ------------------------------------------------------------------------------
+      if ( flowIsNavierStokes .and. (WallModelJacMode == WM_JAC_EXACT) ) then
+!$omp single
+         call AddWallModelBlocks(mesh, Matrix, lumped = .false.)
+!$omp end single
+      end if
    end subroutine AnalyticalJacobian_OffDiagonalBlocks
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -604,6 +676,15 @@ contains
 !$omp end single
       end if
 #endif
+!
+!     Wall model: derivative of the modelled wall shear stress with respect to the state off
+!     the wall (it may be on an MPI face, so after the MPI faces have been received)
+!     ---------------------------------------------------------------------------------------
+      if ( flowIsNavierStokes ) then
+!$omp single
+         call ComputeWallModelJacobians(mesh)
+!$omp end single
+      end if
    end subroutine ComputeNumericalFluxJacobian
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -891,6 +972,20 @@ contains
                   BCJacobians(fID) % dFv_dGradQ(:,k,dir,:,:) = ( mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2)) - BCJacobians(fID) % Fv ) / epsGrad
                end do
             end do           ; end do
+!
+!           Wall model ("wall function boundaries"): in the time derivative, the momentum
+!           components of the boundary viscous flux are replaced by the modelled wall shear
+!           stress (computeBoundaryFlux), which does not depend on Q⁺ or ∇Q⁺ of the wall face
+!           (it depends on the state off the wall, see WallGetFaceConnectedQ). The rest of
+!           the flux (in particular the SA diffusive flux) is kept.
+!           --------------------------------------------------------------------------------
+            if ( zone % useWallFunction ) then
+               do zonefID = 1, zone % no_of_faces
+                  fID = zone % faces(zonefID)
+                  BCJacobians(fID) % dFv_dQ    (IRHOU:IRHOW,:,:,:)   = 0.0_RP
+                  BCJacobians(fID) % dFv_dGradQ(IRHOU:IRHOW,:,:,:,:) = 0.0_RP
+               end do
+            end if
          end if
 !
 !        Restore the states
@@ -921,7 +1016,7 @@ contains
       if ( allocated(self % dQext_dQ) ) then
          if ( (ubound(self % dQext_dQ, dim=3) == Nf(1)) .and. (ubound(self % dQext_dQ, dim=4) == Nf(2)) ) return
          deallocate(self % dQext_dQ, self % dFv_dQ, self % dFv_dGradQ, self % dUnStar_dQ, self % Qin, self % Qex, &
-                    self % FStar2, self % Fv, self % unStar1, self % unStarBase)
+                    self % FStar2, self % Fv, self % unStar1, self % unStarBase, self % dFwm_dQ)
       end if
 
       allocate( self % dQext_dQ  (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
@@ -934,10 +1029,12 @@ contains
       allocate( self % Fv        (NCONS,           0:Nf(1),0:Nf(2)) )
       allocate( self % unStar1   (NCONS,NDIM,      0:Nf(1),0:Nf(2)) )
       allocate( self % unStarBase(NCONS,NDIM,      0:Nf(1),0:Nf(2)) )
+      allocate( self % dFwm_dQ   (NCONS,NCONS,     0:Nf(1),0:Nf(2)) )
       self % dQext_dQ   = 0.0_RP
       self % dFv_dQ     = 0.0_RP
       self % dFv_dGradQ = 0.0_RP
       self % dUnStar_dQ = 0.0_RP
+      self % dFwm_dQ    = 0.0_RP
 
    end subroutine AllocateBCJacobian
 !
@@ -1013,12 +1110,16 @@ contains
       integer      , intent(in)    :: kGrad, dirGrad
       real(kind=RP), intent(in)    :: eps
       !--------------------------------------------
-      integer       :: zonefID, fID, i, j
+      integer       :: zonefID, fID, i, j, k
       real(kind=RP) :: mu, beta, kappa
       real(kind=RP) :: gradQ(NCONS,NDIM), fv_3d(NCONS,NDIM)
       !--------------------------------------------
 
       beta  = 0._RP
+#if defined(SPALARTALMARAS)
+!     IP boundary penalty: the external state must follow the (perturbed) interior state
+      if ( IP_BoundaryPenalty .and. ViscousIsIP() ) call BCs(zoneID) % bc % FlowState(mesh, mesh % zones(zoneID))
+#endif
 
       do zonefID = 1, mesh % zones(zoneID) % no_of_faces
          fID = mesh % zones(zoneID) % faces(zonefID)
@@ -1038,6 +1139,20 @@ contains
             f % storage(2) % FStar(:,i,j) = fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                           + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                           + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+#if defined(SPALARTALMARAS)
+            if ( IP_BoundaryPenalty .and. IP_TensorPenalty .and. ViscousIsIP() ) then
+               gradQ(:,IX) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IX,i,j)
+               gradQ(:,IY) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IY,i,j)
+               gradQ(:,IZ) = (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IZ,i,j)
+               call ViscousFlux_STATE(NCONS, NCONS, f % storage(1) % Q(:,i,j), gradQ(:,IX), gradQ(:,IY), gradQ(:,IZ), mu, beta, kappa, fv_3d)
+               f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                           * (fv_3d(:,IX) * f % geom % normal(IX,i,j) + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
+                            + fv_3d(:,IZ) * f % geom % normal(IZ,i,j))
+            else if ( IP_BoundaryPenalty .and. ViscousIsIP() ) then
+               f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                           * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
+            end if
+#endif
          end do              ; end do
          end associate
          !$acc update device(mesh % faces(fID) % storage(1) % Q)
@@ -1053,6 +1168,209 @@ contains
       end do
 
    end subroutine ZoneViscousFlux
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ComputeWallModelJacobians:
+!     On the faces with a wall model, the momentum components of the boundary viscous flux are the
+!     modelled wall shear stress (computeBoundaryFlux, WallViscousFlux), which depends on the state
+!     Qwm off the wall (WallGetFaceConnectedQ), through the velocity, the density and the laminar
+!     viscosity. The numerical flux is F* = (F^a - F^v) J_f, so
+!        dF*/dQwm = - J_f dFwm/dQwm,
+!        dFwm/dQwm = dFwm/dV dV/dQwm + dFwm/drho e_rho + dFwm/dmu dmu/dQwm,
+!     with the derivatives of WallViscousFlux_Jacobian. Stored in BCJacobians(fID) % dFwm_dQ.
+!  -----------------------------------------------------------------------------------------------
+   subroutine ComputeWallModelJacobians(mesh)
+      use WallFunctionConnectivity, only: wallFaceID, WallGetFaceConnectedQ, meanVelocity
+      use WallFunctionDefinitions , only: useAverageV
+      use WallFunctionBC          , only: WallViscousFlux_Jacobian
+      implicit none
+      type(HexMesh), intent(inout) :: mesh
+      !--------------------------------------------
+      integer       :: k, fID, i, j, m
+      real(kind=RP) :: Qwm(NCONS), xwm(NDIM), V(NDIM), Vavg(NDIM)
+      real(kind=RP) :: rho, muLam, kappaLam, dWall
+      real(kind=RP) :: dF_dU(NDIM,NDIM), dF_drho(NDIM), dF_dmu(NDIM)
+      real(kind=RP) :: dV_dQ(NDIM,NCONS), dmu_dQ(NCONS), dFwm(NCONS,NCONS)
+      !--------------------------------------------
+
+      if ( WallModelJacMode == WM_JAC_NONE ) return
+      if ( .not. allocated(wallFaceID) ) return        ! No wall model
+
+      do k = 1, size(wallFaceID)
+         fID = wallFaceID(k)
+         if ( .not. allocated(BCJacobians(fID) % dFwm_dQ) ) cycle
+         associate( f => mesh % faces(fID) )
+
+         do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+            call WallGetFaceConnectedQ(mesh, f, Qwm, xwm, k, i, j)
+            rho = Qwm(IRHO)
+            V   = Qwm(IRHOU:IRHOW) / rho
+            call get_laminar_mu_kappa(Qwm, muLam, kappaLam)
+            dWall = norm2(xwm - f % geom % x(:,i,j))
+            if ( useAverageV ) then
+               Vavg = meanVelocity(:,k,i,j)
+            else
+               Vavg = 0.0_RP
+            end if
+
+            call WallViscousFlux_Jacobian(V, dWall, f % geom % normal(:,i,j), rho, muLam, Vavg, &
+                                          f % storage(1) % u_tau_NS(i,j), dF_dU, dF_drho, dF_dmu)
+
+            dV_dQ = 0.0_RP
+            dV_dQ(:,IRHO) = -V / rho
+            do m = 1, NDIM
+               dV_dQ(m,IRHOU+m-1) = 1.0_RP / rho
+            end do
+            dmu_dQ = LaminarViscosityDeriv(Qwm)
+
+            dFwm = 0.0_RP
+            dFwm(IRHOU:IRHOW,:) = matmul(dF_dU, dV_dQ)
+            dFwm(IRHOU:IRHOW,IRHO) = dFwm(IRHOU:IRHOW,IRHO) + dF_drho
+            do m = 1, NCONS
+               dFwm(IRHOU:IRHOW,m) = dFwm(IRHOU:IRHOW,m) + dF_dmu * dmu_dQ(m)
+            end do
+
+            BCJacobians(fID) % dFwm_dQ(:,:,i,j) = - dFwm * f % geom % jacobian(i,j)
+         end do              ; end do
+
+         end associate
+      end do
+
+   end subroutine ComputeWallModelJacobians
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  Derivative of the laminar viscosity (get_laminar_mu_kappa: mu = mu_ref * SutherlandsLaw(T)) with
+!  respect to the conserved variables
+!     mu(T) = mu_ref g(c T), c = TemperatureReNormalization_Sutherland -> dmu/dq = mu_ref c g'(c T) dT/dq
+!
+   pure function LaminarViscosityDeriv(Q) result(dMu_dQ)
+      implicit none
+      real(kind=RP), intent(in) :: Q(NCONS)
+      real(kind=RP)             :: dMu_dQ(NCONS)
+      real(kind=RP)             :: tildeT
+
+      tildeT = Temperature(Q) * TemperatureReNormalization_Sutherland
+      dMu_dQ = dimensionless % mu * TemperatureReNormalization_Sutherland                          &
+             * (1._RP + S_div_TRef_Sutherland) / (tildeT + S_div_TRef_Sutherland) * sqrt(tildeT) &
+             * (1.5_RP - tildeT / (tildeT + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
+
+   end function LaminarViscosityDeriv
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  AddWallModelBlocks:
+!     Adds the wall-model term, dF*/dQwm (BCJacobians % dFwm_dQ), to the Jacobian. As for any face
+!     flux, the flux at the wall face node (i,j) enters the equations of the nodes of the wall
+!     element on the line normal to the wall through it (weights b of the wall side), and Qwm at
+!     node (i,j) of the opposite face is the trace of an element there (weights v), which is
+!        * the next element off the wall (lumped = .false.): exact term, off-diagonal block;
+!        * the wall element itself (lumped = .true.): approximate term, diagonal block.
+!     The face node (i,j) of the opposite face is the same as in the time derivative (face frame);
+!     it is passed to the frame of the element with leftIndexes2Right if the element is on its
+!     right side. Only conforming opposite faces (no projection) are supported.
+!  -----------------------------------------------------------------------------------------------
+   subroutine AddWallModelBlocks(mesh, Matrix, lumped)
+      use WallFunctionConnectivity, only: wallFaceID, wallFaceOppositeID, wallSideID
+      implicit none
+      type(HexMesh)  , intent(in)    :: mesh
+      class(Matrix_t), intent(inout) :: Matrix
+      logical        , intent(in)    :: lumped
+      !--------------------------------------------
+      integer       :: k, fIDw, fIDo, sideN, sideC, elSideW, elSideC, elSideWo
+      integer       :: normAxW, normAxC, normSideW, normSideC, tanAxW(2), tanAxC(2)
+      integer       :: NW(NDIM), NC(NDIM), colGlobID
+      integer       :: i, j, ii, jj, r1, r2, eq1, eq2
+      integer       :: elIndR(NDIM), elIndC(NDIM), baseRow, baseCol
+      real(kind=RP) :: MatEntries(NCONS,NCONS)
+      logical, save :: warned = .false.
+      !--------------------------------------------
+
+      if ( .not. allocated(wallFaceID) ) return        ! No wall model
+
+      do k = 1, size(wallFaceID)
+         fIDw = wallFaceID(k)
+         fIDo = wallFaceOppositeID(k)
+         sideN = wallSideID(k)          ! Side of the opposite face where Qwm is taken (next element)
+         if ( .not. allocated(BCJacobians(fIDw) % dFwm_dQ) ) cycle
+
+         associate( fW => mesh % faces(fIDw), fO => mesh % faces(fIDo), &
+                    eW => mesh % elements( mesh % faces(fIDw) % elementIDs(1) ) )
+!
+!        Rows: wall element, normal line through the wall face node
+!        ----------------------------------------------------------
+         elSideW = fW % elementSide(1)
+         normAxW = normalAxis(elSideW)
+         normSideW = merge(LEFT, RIGHT, normAxW < 0)
+         normAxW = abs(normAxW)
+         tanAxW  = axisMap(:,elSideW)
+         NW      = eW % Nxyz
+!
+!        Columns: element on side sideC of the opposite face
+!        ---------------------------------------------------
+         elSideWo = fO % elementSide(other(sideN))     ! Side of the wall element on the opposite face
+         if ( lumped ) then
+            sideC     = other(sideN)
+            colGlobID = eW % GlobID
+            NC        = eW % Nxyz
+         else
+            sideC     = sideN
+            colGlobID = eW % Connection(elSideWo) % globID
+            NC        = eW % Connection(elSideWo) % Nxyz
+         end if
+
+         if ( fO % projectionType(sideC) /= 0 ) then
+            if ( .not. warned ) write(STD_OUT,'(A)') "WARNING: the wall-model Jacobian is only computed for "// &
+                                                     "conforming faces (it is skipped on the others)"
+            warned = .true.
+            cycle
+         end if
+
+         elSideC = fO % elementSide(sideC)
+         normAxC = normalAxis(elSideC)
+         normSideC = merge(LEFT, RIGHT, normAxC < 0)
+         normAxC = abs(normAxC)
+         tanAxC  = axisMap(:,elSideC)
+
+         do j = 0, fW % Nf(2) ; do i = 0, fW % Nf(1)
+            if ( sideC == 1 ) then
+               ii = i ; jj = j
+            else
+               call leftIndexes2Right(i, j, fO % NfRight(1), fO % NfRight(2), fO % rotation, ii, jj)
+            end if
+
+            do r1 = 0, NW(normAxW)
+               elIndR(tanAxW(1)) = i
+               elIndR(tanAxW(2)) = j
+               elIndR(normAxW)   = r1
+               baseRow = elIndR(1)*NCONS + elIndR(2)*NCONS*(NW(1)+1) + elIndR(3)*NCONS*(NW(1)+1)*(NW(2)+1)
+
+               do r2 = 0, NC(normAxC)
+                  elIndC(tanAxC(1)) = ii
+                  elIndC(tanAxC(2)) = jj
+                  elIndC(normAxC)   = r2
+                  baseCol = elIndC(1)*NCONS + elIndC(2)*NCONS*(NC(1)+1) + elIndC(3)*NCONS*(NC(1)+1)*(NC(2)+1)
+
+                  MatEntries = - BCJacobians(fIDw) % dFwm_dQ(:,:,i,j)                   &
+                               * NodalStorage(NW(normAxW)) % b(r1, normSideW)            &
+                               * NodalStorage(NC(normAxC)) % v(r2, normSideC)            &
+                               * eW % geom % invJacobian(elIndR(1), elIndR(2), elIndR(3))
+
+                  do eq2 = 1, NCONS ; do eq1 = IRHOU, IRHOW
+                     if ( MatEntries(eq1,eq2) == 0.0_RP ) cycle
+                     call Matrix % AddToBlockEntry(eW % GlobID, colGlobID, eq1 + baseRow, eq2 + baseCol, MatEntries(eq1,eq2))
+                  end do            ; end do
+               end do
+            end do
+         end do              ; end do
+
+         end associate
+      end do
+
+   end subroutine AddWallModelBlocks
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -1153,6 +1471,9 @@ contains
       real(kind=RP) :: nT( NDIM, 0:e % Nxyz(1), 0:e % Nxyz(2) )   ! Normal vecs for TOP    face
       real(kind=RP) :: nL( NDIM, 0:e % Nxyz(2), 0:e % Nxyz(3) )   ! Normal vecs for LEFT   face
       real(kind=RP) :: xiAux  (NCONS,NCONS,4)
+      logical                    :: isSplit
+      real(kind=RP), allocatable :: dFdQinv(:,:,:,:,:,:)                  ! inviscid part of dFdQ (split form)
+      real(kind=RP), allocatable :: SJx(:,:,:,:,:,:), SJy(:,:,:,:,:,:), SJz(:,:,:,:,:,:) ! split-form volume Jacobians
       real(kind=RP) :: etaAux (NCONS,NCONS,4)
       real(kind=RP) :: zetaAux(NCONS,NCONS,4)
       real(kind=RP), pointer :: Gvec_xi(:,:,:), Gvec_eta (:,:,:), Gvec_zeta(:,:,:)
@@ -1218,12 +1539,27 @@ contains
 !     *********************
 !
       call HyperbolicDiscretization % ComputeInnerFluxJacobian( e, dFdQ) 
+!
+!     Split form: the inviscid volume term is -sum_l sharpD(i,l) F#(Q_i,Q_l) instead of
+!     hatD F(Q). Keep the inviscid dFdQ to remove it below and compute the split-form Jacobians.
+      isSplit = .FALSE.
+#if defined(SPALARTALMARAS)
+      select type (HyperbolicDiscretization)
+      type is (SplitDG_t)
+         isSplit = .TRUE.
+      end select
+#endif
+      if (isSplit) then
+         allocate(dFdQinv, source = dFdQ)
+         call SplitVolumeJacobian(e, SJx, SJy, SJz)
+      end if
       if (flowIsNavierStokes) then
          call ViscousDiscretization % ComputeInnerFluxJacobian( e, dF_dgradQ, dFdQ)
          ! TODO: Read this from Viscous discretization
 !        The local gradient is lifted with the jump (qHat - q), as in the solver: d(qHat - q)/dq
-         dqHat_dqp = 0.5_RP - 1.0_RP
-         dqHat_dqm = 0.5_RP
+!        (qHat of the viscous scheme: BR1 and SIPG 1/2 and 1/2, IIPG 1 and 0, NIPG 3/2 and -1/2)
+         call QHatDerivatives(dqHat_dqp, dqHat_dqm)
+         dqHat_dqp = dqHat_dqp - 1.0_RP
          
          call AnJac_GetFaceJac(fF, sideF, JacF, dqHat_dqp, dqHat_dqm)
          call AnJac_GetFaceJac(fB, sideB, JacB, dqHat_dqp, dqHat_dqm)
@@ -1264,6 +1600,7 @@ contains
                            (       dFdQ(:,:,1,i2,j12,k12) * spAXi   % hatD(i1,i2) &                           ! Volumetric contribution
                             -   dfdq_ri(:,:,j12,k12) * spAXi  % b(i1,RIGHT ) * spAXi  % v(i2,RIGHT )    & ! Face 4 Right
                             -   dfdq_le(:,:,j12,k12) * spAXi  % b(i1,LEFT  ) * spAXi  % v(i2,LEFT  )  )   ! Face 6 Left
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,1,i2,j12,k12) * spAXi % hatD(i1,i2) + SJx(:,:,i1,i2,j12,k12)
                             
          MatEntries = MatEntries * e % geom % invJacobian(i1,j12,k12) ! Scale with Jacobian from mass matrix
             
@@ -1289,6 +1626,7 @@ contains
                            (       dFdQ(:,:,2,i12,j2,k12) * spAEta  % hatD(j1,j2)                           & ! Volumetric contribution
                             -   dfdq_fr(:,:,i12,k12) * spAeta % b(j1,FRONT ) * spAeta % v(j2,FRONT )    & ! Face 1 Front
                             -   dfdq_ba(:,:,i12,k12) * spAeta % b(j1,BACK  ) * spAeta % v(j2,BACK  )  )   ! Face 2 Back
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,2,i12,j2,k12) * spAEta % hatD(j1,j2) + SJy(:,:,j1,j2,i12,k12)
                             
          MatEntries = MatEntries * e % geom % invJacobian(i12,j1,k12) ! Scale with Jacobian from mass matrix
             
@@ -1314,6 +1652,7 @@ contains
                            (       dFdQ(:,:,3,i12,j12,k2) * spAZeta % hatD(k1,k2)                           & ! Volumetric contribution
                             -   dfdq_bo(:,:,i12,j12) * spAZeta% b(k1,BOTTOM) * spAZeta% v(k2,BOTTOM)    & ! Face 3 Bottom
                             -   dfdq_to(:,:,i12,j12) * spAZeta% b(k1,TOP   ) * spAZeta% v(k2,TOP   )  )   ! Face 5 Top
+         if (isSplit) MatEntries = MatEntries - dFdQinv(:,:,3,i12,j12,k2) * spAZeta % hatD(k1,k2) + SJz(:,:,k1,k2,i12,j12)
          
          MatEntries = MatEntries * e % geom % invJacobian(i12,j12,k1) ! Scale with Jacobian from mass matrix
             
@@ -1707,8 +2046,8 @@ contains
 !           ------
             do i2 = 0, e % Nxyz(1)
                MatEntries = spAXi % D(i12,i2) * GradContraction(dSdGradQ, e % geom % jGradXi(:,i12,j12,k12)) &
-                          + spAXi % b(i12,LEFT ) * spAXi % v(i2,LEFT ) * matmul(GradContraction(dSdGradQ, nL(:,j12,k12)), JacL(:,:,j12,k12) - Identity) &
-                          + spAXi % b(i12,RIGHT) * spAXi % v(i2,RIGHT) * matmul(GradContraction(dSdGradQ, nR(:,j12,k12)), JacR(:,:,j12,k12) - Identity)
+                          + spAXi % b(i12,LEFT ) * spAXi % v(i2,LEFT ) * matmul(GradContraction(dSdGradQ, nL(:,j12,k12)), JacL(:,:,j12,k12)) &
+                          + spAXi % b(i12,RIGHT) * spAXi % v(i2,RIGHT) * matmul(GradContraction(dSdGradQ, nR(:,j12,k12)), JacR(:,:,j12,k12))
                call AddSourceGradEntries(i2*NCONS + j12*EtaSpa + k12*ZetaSpa)
             end do
 !
@@ -1716,8 +2055,8 @@ contains
 !           ------
             do j2 = 0, e % Nxyz(2)
                MatEntries = spAEta % D(j12,j2) * GradContraction(dSdGradQ, e % geom % jGradEta(:,i12,j12,k12)) &
-                          + spAEta % b(j12,FRONT) * spAEta % v(j2,FRONT) * matmul(GradContraction(dSdGradQ, nF(:,i12,k12)), JacF(:,:,i12,k12) - Identity) &
-                          + spAEta % b(j12,BACK ) * spAEta % v(j2,BACK ) * matmul(GradContraction(dSdGradQ, nB(:,i12,k12)), JacB(:,:,i12,k12) - Identity)
+                          + spAEta % b(j12,FRONT) * spAEta % v(j2,FRONT) * matmul(GradContraction(dSdGradQ, nF(:,i12,k12)), JacF(:,:,i12,k12)) &
+                          + spAEta % b(j12,BACK ) * spAEta % v(j2,BACK ) * matmul(GradContraction(dSdGradQ, nB(:,i12,k12)), JacB(:,:,i12,k12))
                call AddSourceGradEntries(i12*NCONS + j2*EtaSpa + k12*ZetaSpa)
             end do
 !
@@ -1725,8 +2064,8 @@ contains
 !           ------
             do k2 = 0, e % Nxyz(3)
                MatEntries = spAZeta % D(k12,k2) * GradContraction(dSdGradQ, e % geom % jGradZeta(:,i12,j12,k12)) &
-                          + spAZeta % b(k12,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul(GradContraction(dSdGradQ, nO(:,i12,j12)), JacO(:,:,i12,j12) - Identity) &
-                          + spAZeta % b(k12,TOP   ) * spAZeta % v(k2,TOP   ) * matmul(GradContraction(dSdGradQ, nT(:,i12,j12)), JacT(:,:,i12,j12) - Identity)
+                          + spAZeta % b(k12,BOTTOM) * spAZeta % v(k2,BOTTOM) * matmul(GradContraction(dSdGradQ, nO(:,i12,j12)), JacO(:,:,i12,j12)) &
+                          + spAZeta % b(k12,TOP   ) * spAZeta % v(k2,TOP   ) * matmul(GradContraction(dSdGradQ, nT(:,i12,j12)), JacT(:,:,i12,j12))
                call AddSourceGradEntries(i12*NCONS + j12*EtaSpa + k2*ZetaSpa)
             end do
          end do                  ; end do                  ; end do
@@ -1782,6 +2121,72 @@ contains
       end subroutine AddSourceGradEntries
 #endif
    end subroutine Local_SetDiagonalBlock
+!
+!///////////////////////////////////////////////////////////////////////////////////////
+!
+!  Jacobian of the split-form (two-point flux) volume term of an element,
+!     R_i = - sum_l sharpD(i,l) F#(Q_i, Q_l)          (along each reference direction)
+!     dR_i/dQ_m = - sharpD(i,m) dF#/dQR(Q_i,Q_m) - delta_im sum_l sharpD(i,l) dF#/dQL(Q_i,Q_l)
+!  The derivatives of the two-point flux (TwoPointFlux_Selector, any "averaging") with respect
+!  to its left and right states are computed with central differences.
+!  SJx(:,:,i1,i2,j,k) = dR(i1,j,k)/dQ(i2,j,k), SJy(:,:,j1,j2,i,k), SJz(:,:,k1,k2,i,j).
+!
+   subroutine SplitVolumeJacobian(e, SJx, SJy, SJz)
+      implicit none
+      type(Element), intent(in) :: e
+      real(kind=RP), allocatable, intent(out) :: SJx(:,:,:,:,:,:), SJy(:,:,:,:,:,:), SJz(:,:,:,:,:,:)
+      integer       :: i, j, k, l, Nx, Ny, Nz
+      real(kind=RP) :: dL(NCONS,NCONS), dR(NCONS,NCONS)
+      Nx = e % Nxyz(1) ; Ny = e % Nxyz(2) ; Nz = e % Nxyz(3)
+      allocate(SJx(NCONS,NCONS,0:Nx,0:Nx,0:Ny,0:Nz), SJy(NCONS,NCONS,0:Ny,0:Ny,0:Nx,0:Nz), &
+               SJz(NCONS,NCONS,0:Nz,0:Nz,0:Nx,0:Ny))
+      SJx = 0.0_RP ; SJy = 0.0_RP ; SJz = 0.0_RP
+      do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
+         do l = 0, Nx
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,l,j,k), &
+                                    e % geom % jGradXi(:,i,j,k), e % geom % jGradXi(:,l,j,k), dL, dR)
+            SJx(:,:,i,l,j,k) = SJx(:,:,i,l,j,k) - NodalStorage(Nx) % sharpD(i,l) * dR
+            SJx(:,:,i,i,j,k) = SJx(:,:,i,i,j,k) - NodalStorage(Nx) % sharpD(i,l) * dL
+         end do
+         do l = 0, Ny
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,i,l,k), &
+                                    e % geom % jGradEta(:,i,j,k), e % geom % jGradEta(:,i,l,k), dL, dR)
+            SJy(:,:,j,l,i,k) = SJy(:,:,j,l,i,k) - NodalStorage(Ny) % sharpD(j,l) * dR
+            SJy(:,:,j,j,i,k) = SJy(:,:,j,j,i,k) - NodalStorage(Ny) % sharpD(j,l) * dL
+         end do
+         do l = 0, Nz
+            call TwoPointFluxDerivs(e % storage % Q(:,i,j,k), e % storage % Q(:,i,j,l), &
+                                    e % geom % jGradZeta(:,i,j,k), e % geom % jGradZeta(:,i,j,l), dL, dR)
+            SJz(:,:,k,l,i,j) = SJz(:,:,k,l,i,j) - NodalStorage(Nz) % sharpD(k,l) * dR
+            SJz(:,:,k,k,i,j) = SJz(:,:,k,k,i,j) - NodalStorage(Nz) % sharpD(k,l) * dL
+         end do
+      end do ; end do ; end do
+   end subroutine SplitVolumeJacobian
+!
+   subroutine TwoPointFluxDerivs(QL, QR, JaL, JaR, dL, dR)
+!     dF#/dQL and dF#/dQR (columns: derivative w.r.t. each conservative variable), central differences
+      implicit none
+      real(kind=RP), intent(in)  :: QL(NCONS), QR(NCONS), JaL(NDIM), JaR(NDIM)
+      real(kind=RP), intent(out) :: dL(NCONS,NCONS), dR(NCONS,NCONS)
+      real(kind=RP) :: Qp(NCONS), Qm(NCONS), Fp(NCONS), Fm(NCONS), h
+      integer       :: c
+#if defined(SPALARTALMARAS)
+      do c = 1, NCONS
+         h = 1.0e-5_RP * max(abs(QL(c)), abs(QR(c)), 1.0e-2_RP * abs(QL(IRHO)))
+         Qp = QL ; Qp(c) = Qp(c) + h ; Qm = QL ; Qm(c) = Qm(c) - h
+         call TwoPointFlux_Selector(Qp, QR, JaL, JaR, Fp)
+         call TwoPointFlux_Selector(Qm, QR, JaL, JaR, Fm)
+         dL(:,c) = (Fp - Fm) / (2.0_RP * h)
+         Qp = QR ; Qp(c) = Qp(c) + h ; Qm = QR ; Qm(c) = Qm(c) - h
+         call TwoPointFlux_Selector(QL, Qp, JaL, JaR, Fp)
+         call TwoPointFlux_Selector(QL, Qm, JaL, JaR, Fm)
+         dR(:,c) = (Fp - Fm) / (2.0_RP * h)
+      end do
+#else
+      dL = 0.0_RP ; dR = 0.0_RP
+      error stop 'Split-form analytical Jacobian is only implemented for NSSA'
+#endif
+   end subroutine TwoPointFluxDerivs
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -1847,19 +2252,24 @@ contains
       real(kind=RP)       , pointer :: df_dGradQ_e(:,:,:,:,:,:,:) ! Pointer to the Jacobian with respect to gradQ on face
       real(kind=RP) :: dtan1, dtan2             ! Kronecker deltas in the tangent directions
       real(kind=RP) :: dtan1_minus, dtan2_minus ! Kronecker deltas in the tangent directions in the reference frame of e⁻ (only needed for viscous fluxes)
-      real(kind=RP) :: a_minus
+      real(kind=RP) :: a_minus, a_plus_unused
       real(kind=RP) :: normAux(NCONS,NCONS)
       real(kind=RP), pointer :: Gvec_norm(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the direction normal to the face
       real(kind=RP), pointer :: Gvec_tan1(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the first tangent direction to the face
       real(kind=RP), pointer :: Gvec_tan2(:,:,:)       ! Auxiliary vector containing values of dFv_dgradQ in the second tangent direction to the face
       real(kind=RP), allocatable :: nHat(:,:,:)
+#if defined(SPALARTALMARAS)
+      real(kind=RP), allocatable :: nPlus(:,:,:)                 ! Normal vectors of f in the indexing of e⁺ (outward of e⁺)
+      real(kind=RP) :: dSdQaux(NCONS,NCONS), dSdGradQ(NCONS,NCONS,NDIM), Grow(NCONS), coef
+      integer       :: fi, fj, rm, ip(3), im(3), faceInd_p2m(2)
+#endif
       !--------------------------------------------------------------------------------
 !
 !     ***********
 !     Definitions
 !     ***********
 !
-      a_minus = 0.5_RP  ! Temp... TODO: read from ViscousDiscretization
+      call QHatDerivatives(a_plus_unused, a_minus)
       
       ! Entry spacing for element e⁺
       nXi1     = e_plus % Nxyz(1) + 1
@@ -2135,6 +2545,46 @@ contains
          nullify(df_dGradQ_f)
          nullify(df_dGradQ_e)
       end if
+#if defined(SPALARTALMARAS)
+!
+!     ******************************************************************************************
+!     Spalart-Allmaras source term: dS/d∇Q · d∇Q/dQ⁻. The (lifted) gradient at the nodes of e⁺ on
+!     the lines normal to f depends on Q⁻ through qHat (d qHat/dQ⁻ = a⁻ I), as in the viscous
+!     volume term above; the diagonal-block counterpart is in Local_SetDiagonalBlock:
+!        dS(p)/dQ⁻(m) = invJ(p) b(p,f) v(m,f) a⁻ Σ_d dS/d(∂Q/∂x_d)(p) n_d(f)
+!     with n the outward normal of e⁺ scaled with the surface Jacobian.
+!     ******************************************************************************************
+!
+      if ( flowIsNavierStokes .and. (SASourceJacMode == SA_SOURCE_JAC_FULL) ) then
+         allocate ( nPlus(3,0:NxyFace_plus(1),0:NxyFace_plus(2)) )
+         call AnJac_GetNormalVec(f, side, nPlus)
+         do fj = 0, NxyFace_plus(2) ; do fi = 0, NxyFace_plus(1)
+            call indexesOnOtherFace(fi, fj, NxyFace_plus(1), NxyFace_plus(2), f % rotation, side, faceInd_p2m(1), faceInd_p2m(2))
+            do r = 0, e_plus % Nxyz(normAx_plus)
+               ip(tanAx_plus(1)) = fi ; ip(tanAx_plus(2)) = fj ; ip(normAx_plus) = r
+               coef = a_minus * spAnorm_plus % b(r, normAxSide_plus) * e_plus % geom % invJacobian(ip(1),ip(2),ip(3))
+               if ( coef == 0.0_RP ) cycle
+               call SAmodel % ComputeSourceJacobian(e_plus % storage % Q  (:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_x(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_y(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % storage % U_z(:,ip(1),ip(2),ip(3)), &
+                                                    e_plus % geom % dWall(ip(1),ip(2),ip(3)), SASourceJacMode, dSdQaux, dSdGradQ)
+               Grow = dSdGradQ(IRHOTHETA,:,1) * nPlus(1,fi,fj) + dSdGradQ(IRHOTHETA,:,2) * nPlus(2,fi,fj) &
+                    + dSdGradQ(IRHOTHETA,:,3) * nPlus(3,fi,fj)
+               baseRow = ip(1)*NCONS + ip(2)*EtaSpa1 + ip(3)*ZetaSpa1
+               do rm = 0, e_minus % Nxyz(normAx_minus)
+                  im(tanAx_minus(1)) = faceInd_p2m(1) ; im(tanAx_minus(2)) = faceInd_p2m(2) ; im(normAx_minus) = rm
+                  baseCol = im(1)*NCONS + im(2)*EtaSpa2 + im(3)*ZetaSpa2
+                  do eq2 = 1, NCONS
+                     if ( Grow(eq2) == 0.0_RP ) cycle
+                     call Matrix % AddToBlockEntry (e_plus % globID, e_minus % globID, IRHOTHETA + baseRow, eq2 + baseCol, &
+                                                    coef * spAnorm_minus % v(rm, normAxSide_minus) * Grow(eq2))
+                  end do
+               end do
+            end do
+         end do ; end do
+      end if
+#endif
 !
 !     *********
 !     Finish up
@@ -2287,6 +2737,24 @@ contains
 !  Get face Jacobian... This routine is used for the surface integrals of the grad (inner) equation
 !  Perform the matrix operation only on boundaries....
 !  ----------------------------------------------------------------------
+   subroutine QHatDerivatives(dqp, dqm)
+!     Derivatives of the gradient numerical flux qHat with respect to q+ (own side) and q- (other side).
+!     BR1: qHat = (q+ + q-)/2. IP: qHat = q+ + f/2 (q+ - q-), f = -1 (SIPG), 0 (IIPG), 1 (NIPG)
+!     (the lifting of IP_GradientInterfaceSolution is 0.5 f (q+ - q-)).
+      implicit none
+      real(kind=RP), intent(out) :: dqp, dqm
+      real(kind=RP) :: f
+      dqp = 0.5_RP ; dqm = 0.5_RP
+#if defined(NAVIERSTOKES)
+      select type (VD => ViscousDiscretization)
+      type is (InteriorPenalty_t)
+         f   = real(VD % IPmethod, kind=RP)
+         dqp = 1.0_RP + 0.5_RP * f
+         dqm = -0.5_RP * f
+      end select
+#endif
+   end subroutine QHatDerivatives
+!
    subroutine AnJac_GetFaceJac(f, faceSide, faceJac, dqHat_dqp, dqHat_dqm)
       implicit none
       !-arguments-----------------------------------------------------
@@ -2342,7 +2810,6 @@ contains
       end do                ; end do
 
    end subroutine AnJac_GetFaceJacBR1Boundary
-#ifndef SPALARTALMARAS
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -2379,7 +2846,7 @@ contains
       !-local-variables-----------------------------------------------
       integer       :: Nmax, ef, fID, side, oside, fi, fj, ii, jj, nii, njj, i, j, k, b, m
       integer       :: eq1, eq2, baseRow, EtaSpa, ZetaSpa
-      integer       :: efList(3), nFaces, iList
+      integer       :: efList(6), nFaces, iList     ! up to 6 faces per node (order 0)
       real(kind=RP) :: Jf, nHat(NDIM), nbFactor
       real(kind=RP) :: df(NCONS,NCONS,NDIM,NDIM), dfq(NCONS,NCONS,NDIM), Cb(NCONS,NCONS,NDIM)
       real(kind=RP) :: bEnd(6), dG(NCONS,NCONS,NDIM), MatEntries(NCONS,NCONS)
@@ -2513,7 +2980,6 @@ contains
       end subroutine AddFace
 
    end subroutine Local_AddBR1LiftingTerms
-#endif
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
