@@ -786,6 +786,9 @@ contains
          end associate
       end do
 
+!     (the maxima can vanish, e.g. the viscous flux at p = 0 with IIPG, where the gradient is zero)
+      maxS = max(maxS, tiny(1.0_RP)) ; maxQ = max(maxQ, tiny(1.0_RP))
+      maxG = max(maxG, tiny(1.0_RP)) ; maxR = max(maxR, tiny(1.0_RP))
       write(STD_OUT,'(A)') "   Pointwise SA Jacobians vs. central finite differences (relative to max|J|):"
       write(STD_OUT,'(A,ES12.4)') "      source term dS/dQ (constant gradients) : ", errS / maxS
       write(STD_OUT,'(A,ES12.4)') "      viscous flux dF/dQ                     : ", errQ / maxQ
