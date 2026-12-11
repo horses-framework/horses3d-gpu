@@ -2200,8 +2200,9 @@ contains
 !
 !  ----------------------------------------------------------------------
 !  AnJac_GetFaceJacBR1Boundary:
-!  dq̂/dQ⁺ on a boundary face for BR1, from unStar = (q̂ - Q⁺) J_f n:
-!     dq̂/dQ⁺ = I + (dunStar/dQ⁺)_c / (J_f n_c),   c: largest component of n
+!  d(q̂ - Q⁺)/dQ⁺ on a boundary face for BR1 (the lifted jump, as in AnJac_GetFaceJac), from
+!  unStar = (q̂ - Q⁺) J_f n:
+!     d(q̂ - Q⁺)/dQ⁺ = (dunStar/dQ⁺)_c / (J_f n_c),   c: largest component of n
 !  Boundary faces are always on side 1, so the face and element indexing coincide.
 !  ----------------------------------------------------------------------
    subroutine AnJac_GetFaceJacBR1Boundary(f, faceJac)
@@ -2215,8 +2216,8 @@ contains
 
       do j = 0, f % Nf(2)   ; do i = 0, f % Nf(1)
          c = maxloc(abs(f % geom % normal(:,i,j)), dim=1)
-         faceJac(:,:,i,j) = Identity + BCJacobians(f % ID) % dUnStar_dQ(:,:,c,i,j) &
-                                       / (f % geom % jacobian(i,j) * f % geom % normal(c,i,j))
+         faceJac(:,:,i,j) = BCJacobians(f % ID) % dUnStar_dQ(:,:,c,i,j) &
+                            / (f % geom % jacobian(i,j) * f % geom % normal(c,i,j))
       end do                ; end do
 
    end subroutine AnJac_GetFaceJacBR1Boundary
