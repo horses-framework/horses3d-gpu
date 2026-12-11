@@ -245,6 +245,13 @@ Module DGSEMClass
       call InitializeRotationFromControl(controlVariables)
 
 #if !defined(NAVIERSTOKES) || defined(SPALARTALMARAS)
+      if (rotationParams % srfEnabled) then
+         if (MPI_Process % isRoot) then
+            write(STD_OUT,'(A)') "ERROR: SRF is only supported in Navier-Stokes solver"
+         end if
+         error stop
+      end if
+!
       if (rotationParams % periodicEnabled) then
          if (MPI_Process % isRoot) then
             write(STD_OUT,'(A)') "ERROR: periodic revolution BCs are only supported in Navier-Stokes solver"

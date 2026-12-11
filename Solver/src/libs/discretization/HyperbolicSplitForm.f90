@@ -42,6 +42,9 @@ module HyperbolicSplitForm
 !        Setup the Riemann solver and two-point flux
 !        -------------------------------------------
          call SetRiemannSolver(controlVariables)
+#if defined(NAVIERSTOKES) && !defined(SPALARTALMARAS)
+         call CheckRotrefSupport(controlVariables, checkAverage = .true.)
+#endif
 !
 !        Describe
 !        --------
