@@ -46,6 +46,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/Convergence \
             ./NavierStokes/Convergence_energy \
             ./NavierStokes/Convergence_entropy \
+            ./NavierStokes/MMS_NS \
             ./NavierStokes/Cylinder \
             ./NavierStokes/CylinderGradVarsState \
             ./NavierStokes/CylinderGradVarsEntropy \
@@ -124,6 +125,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./CahnHilliard/TJokisaari \
             ./Multiphase/Convergence \
             ./Multiphase/Convergence_cs \
+            ./Multiphase/MMS_MU \
             ./Multiphase/EntropyConservingTest \
             ./Multiphase/RisingBubble \
             ./Multiphase/RisingBubbleVreman \
