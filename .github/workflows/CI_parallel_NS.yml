@@ -256,6 +256,21 @@ jobs:
         run: |
          make run-unittest-nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
+#
+# UNIT TESTS: GMM FIT OF THE GMM SHOCK SENSOR (cluster sort and overlap test)
+# --------------------------------------------------------------------------
+
+      - name: Build unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
 # GRC 30/10/2025 - DEACTIVATE EULER TEST CASES - NOT WORKING IN GPU         
 # ########################################################################
@@ -1076,20 +1091,19 @@ jobs:
 # 22) Forward facing step with SVV
 # --------------------------------
 
-  # GPU
-      # - name: Build ForwardFacingStepSVV
-      #   working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build ForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run ForwardFacingStepSVV
-      #   working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns FFS_SVV.control
-      #   if: '!cancelled()'
+      - name: Run ForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns FFS_SVV.control
+        if: '!cancelled()'
 
 #
 # 23) Forward facing step with SSPRK33 and limiter
@@ -1132,20 +1146,19 @@ jobs:
 # 25) Taylor-Green vortex with SVV-LES
 # ------------------------------------
 
-# GPU  
-      # - name: Build TaylorGreenSVVLES
-      #   working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build TaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run TaylorGreenSVVLES
-      #   working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns TaylorGreenSVVLES.control
-      #   if: '!cancelled()'
+      - name: Run TaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns TaylorGreenSVVLES.control
+        if: '!cancelled()'
 
 #
 # 26) IBM CYLINDER 
@@ -1168,20 +1181,43 @@ jobs:
 #
 # 27) Mach 2 cylinder with GMM shock capturing
 # --------------------------------------------
-# GPU
-      # - name: Build CylinderGMM
-      #   working-directory: ./Solver/test/NavierStokes/CylinderGMM/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build CylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run CylinderGMM
-      #   working-directory: ./Solver/test/NavierStokes/CylinderGMM
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderGMM.control
-      #   if: '!cancelled()'
+      - name: Run CylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderGMM.control
+        if: '!cancelled()'
+
+#
+# 27b) Cylinder with shock-capturing AV on wall boundaries (standard DG)
+# ---------------------------------------------------------------------
+      - name: Build CylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run CylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderSCWall.control
+        if: '!cancelled()'
+
+      - name: Run CylinderSCWallFunction
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
 
 #
 # 28) Cylinder with Reinforcement Learning p-adaptation
@@ -1624,13 +1660,18 @@ jobs:
 #
 # 51) Translating Isentropic Vortex
 # ---------------------------------
-      - name: Build IsentropicVortex
+      - name: Generate IsentropicVortex mesh
         working-directory: ./Solver/test/Euler/IsentropicVortex
         run: |
-          # source /opt/intel/oneapi/setvars.sh || true
           mkdir -p MESH
           "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/isentropic-vortex/isentropic_vortex_2d.py" -o MESH/isentropicvortex2D.msh
-          (cd SETUP && make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}")
+        if: '!cancelled()'
+
+      - name: Build IsentropicVortex
+        working-directory: ./Solver/test/Euler/IsentropicVortex/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
       - name: Run IsentropicVortex
@@ -1641,14 +1682,41 @@ jobs:
         if: '!cancelled()'
 
 #
-# 52) Rotary periodic
+# 52) Single rotating reference blade
+# --------------------------------------------
+      - name: Generate SRFBlade mesh
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/srf-blade/srf_blade.py" -o MESH/SRFBlade.msh
+        if: '!cancelled()'
+
+      - name: Build SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns SRFBlade.control
+        if: '!cancelled()'
+
+#
+# 53) Rotary periodic
 # ----------------
-      - name: Setup RotaryPeriodic
+      - name: Generate RotaryPeriodic mesh
         working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
         run: |
           mkdir -p MESH
           "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/RotaryPeriodic.msh
-          (cd SETUP && make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}")
+        if: '!cancelled()'
+
+      - name: Build RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
       - name: Run RotaryPeriodic
@@ -1657,6 +1725,50 @@ jobs:
           mpiexec --oversubscribe -n 8 ./horses3d.ns RotaryPeriodic.control
         if: '!cancelled()'
 
+#
+# 54) SRF Periodic
+# ----------------
+      - name: Generate SRFPeriodic mesh
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/SRFPeriodic.msh
+        if: '!cancelled()'
+
+      - name: Build SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns SRFPeriodic.control
+        if: '!cancelled()'
+
+#
+# 55) SRF Isentropic vortex (entropy conservation)
+# ------------------------------------------------
+      - name: Generate IsentropicVortexSRF mesh
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/isentropic-vortex/isentropic_vortex_2d.py" -o MESH/IsentropicVortexSRF.msh
+        if: '!cancelled()'
+
+      - name: Build IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns IsentropicVortexSRF.control
+        if: '!cancelled()'
+        
 #
 # CHECK CODE COVERAGE
 # -------------------------

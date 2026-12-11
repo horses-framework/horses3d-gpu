@@ -4,7 +4,7 @@
 ##	It includes the solver Makefile, so it uses the same compiler, flags and
 ##	external libraries that were used to build HORSES3D. It needs the NS solver
 ##	(make ns): it links the NS libraries, the default problem file library and
-##	the NS SpatialDiscretization object (for ComputeTimeDerivative).
+##	the NS solver objects except main.o (for ComputeTimeDerivative).
 ##
 ##	Usage (from this folder, after building the solver with make ns):
 ##	   make unittest     COMPILER=gfortran COMM=SEQUENTIAL   (build)
@@ -15,11 +15,11 @@ include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
 CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control
-# With COMM=PARALLEL, the BR1 (block-diagonal) case also runs on 2 processes (MPI faces)
-CONTROL_MPI   := AnalyticalJacobian_BR1.control
+# With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
+CONTROL_MPI   := $(CONTROL_FILES)
 MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
 NS_SOLVER_DIR := $(HOME_DIR)/src/NavierStokesSolver
-OBJS_SOLVER   := $(NS_SOLVER_DIR)/build/SpatialDiscretization.o
+OBJS_SOLVER   := $(filter-out %/main.o,$(wildcard $(NS_SOLVER_DIR)/build/*.o))
 # Runtime search path for shared libraries (problem file, and HDF5 when WITH_HDF5=YES)
 RPATH_UNITTEST := -Wl,-rpath,$(abspath $(HOME_DIR)/lib)
 ifdef HDF5_DIR
@@ -61,7 +61,7 @@ run-unittest: unittest
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES); do echo "Running $$f"; ./bin/$(PROG_UNITTEST) $$f; done
 ifeq ($(COMM),PARALLEL)
-	@echo "Running $(CONTROL_MPI) on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $(CONTROL_MPI)
+	@set -e; for f in $(CONTROL_MPI); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST) $$f; done
 endif
 
 .PHONY: unittest run-unittest unittest-nssa run-unittest-nssa

@@ -532,8 +532,8 @@ flux )
 !        F* = 1/2 ( Fv(q⁺,∇q⁺) + Fv(q⁻,∇q⁻) ) · n J_f      (no penalty: BR1_RiemannSolver_acc),
 !     with respect to the face values of each side. As IP_RiemannSolver_Jacobians without
 !     the penalty term:
-!     -> f % storage(side) % dFv_dGradQF(:,:,:,i,j): 1/2 J_f dFv/d∇q contracted with the
-!                                                     metric terms and n
+!     -> f % storage(side) % dFv_dGradQF(:,:,:,i,j): 1/2 J_f dFv/d∇q contracted with n
+!                                                     (Cartesian ∇q components)
 !     -> f % storage(side) % dFStar_dqF(:,:,i,j)   : -1/2 J_f dFv/dq · n is added
 !     The face gradients (U_x, U_y, U_z) are BR1's lifted gradients. Their dependence on the
 !     lifting is added in the analytical Jacobian (Local_AddBR1LiftingTerms).
@@ -563,11 +563,10 @@ flux )
 
                call ViscousJacobian(Q, U_x, U_y, U_z, df_dgradq, dfdq_)
 
+!              Cartesian ∇q components: the elements contract them with their own volume metrics
                dF_dGradQ_out = 0._RP
                do m = 1, NDIM ; do n = 1, NDIM
-                  dF_dGradQ_out(:,:,1) = dF_dGradQ_out(:,:,1) + df_dgradq(:,:,n,m) * f % geom % GradXi  (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,2) = dF_dGradQ_out(:,:,2) + df_dgradq(:,:,n,m) * f % geom % GradEta (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,3) = dF_dGradQ_out(:,:,3) + df_dgradq(:,:,n,m) * f % geom % GradZeta(n,i,j) * nHat(m)
+                  dF_dGradQ_out(:,:,n) = dF_dGradQ_out(:,:,n) + df_dgradq(:,:,n,m) * nHat(m)
                end do          ; end do
 
                dF_dGradQ_out = dF_dGradQ_out * 0.5_RP * f % geom % jacobian(i,j)
