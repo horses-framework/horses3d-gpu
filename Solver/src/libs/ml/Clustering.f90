@@ -38,7 +38,7 @@
 !      + maxiters [optional] = 100
 !         maximum number of iterations
 !
-!   * fit(x, info, centroids, reset)
+!   * fit(x, info, centroids, reset, clustermap)
 !
 !      [IN]
 !      + x(ndims, npts)
@@ -52,6 +52,9 @@
 !      [OUT]
 !      + info [optional]
 !         status of the algorithm: number of iterations or -1 if no convergence
+!      + clustermap(nclusters) [optional]
+!         the clusters are sorted at the end of the fit: clustermap(i) is the new index of the
+!         cluster that started from centroids(:,i)
 !
 !   * predict(x, info)
 !
@@ -147,6 +150,7 @@ module Clustering
    public :: GMM_t
    public :: standardize
    public :: rescale
+   public :: clustering_set_seed
 
    type :: kMeans_t
       logical               :: initialized = .false.
@@ -198,9 +202,54 @@ module Clustering
 
    real(RP), parameter :: LOG2PI = log(2.0_RP*PI)
 !
+!  Seed of clustering_random
+!  -------------------------
+   integer, save :: clustering_seed = 20240917
+!
 !  ========
    contains
 !  ========
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
+!  Uniform numbers in (0,1) for the initial centroids: Park & Miller's minimal
+!  standard generator, seed <- 16807 * seed mod (2^31 - 1), with Schrage's
+!  factorization so that no intermediate overflows a 32-bit integer.
+!  Not random_number: its sequence differs between compilers, and so would the GMM
+!  clusters and the flagged elements, so a regression test could not have one reference.
+!
+   subroutine clustering_random(x)
+      implicit none
+      real(RP), intent(out) :: x(:,:)
+      integer, parameter    :: a = 16807, m = 2147483647, q = 127773, r = 2836
+      integer               :: i, j, hi, lo
+
+      do j = 1, size(x, dim=2) ; do i = 1, size(x, dim=1)
+         hi = clustering_seed / q
+         lo = mod(clustering_seed, q)
+         clustering_seed = a * lo - r * hi
+         if (clustering_seed <= 0) clustering_seed = clustering_seed + m
+         x(i,j) = real(clustering_seed, RP) / real(m, RP)
+      end do                   ; end do
+
+   end subroutine clustering_random
+!
+!  A seed <= 0 takes one from the clock; seed returns the value used, so that the run
+!  can be repeated. Valid seeds are 1 to 2^31 - 2.
+!
+   subroutine clustering_set_seed(seed)
+      use iso_fortran_env, only: int64
+      implicit none
+      integer, intent(inout) :: seed
+      integer(int64)         :: clock
+
+      if (seed <= 0) then
+         call system_clock(count=clock)
+         seed = 1 + int(mod(clock, 2147483646_int64))
+      end if
+      clustering_seed = seed
+
+   end subroutine clustering_set_seed
 !
    subroutine kMeans_init(self, ndims, nclusters, maxiters)
 !
@@ -263,7 +312,7 @@ module Clustering
       if (self % initialized) then
 
          if (MPI_Process % isRoot) then
-            call random_number(self % centroids)
+            call clustering_random(self % centroids)
          end if
 
 #if defined(_HAS_MPI_)
@@ -299,7 +348,7 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-   subroutine kMeans_fit(self, x, info, centroids, reset)
+   subroutine kMeans_fit(self, x, info, centroids, reset, clustermap)
 !
 !     ---------
 !     Interface
@@ -309,16 +358,19 @@ module Clustering
       integer,  optional, intent(out)   :: info
       real(RP), optional, intent(in)    :: centroids(self % ndims, self % nclusters)
       logical,  optional, intent(in)    :: reset
+      integer,  optional, intent(out)   :: clustermap(self % nclusters)
 !
 !     ---------------
 !     Local variables
 !     ---------------
       integer :: ndims, npts, nclusters
       integer :: i, ierr
+      integer :: clustermap_(self % nclusters)
       logical :: need_alloc
       logical :: reset_centroids
       logical :: breakFlag
 
+      if (present(clustermap)) clustermap = [(i, i = 1, self % nclusters)]
 !
 !     Checks
 !     ------
@@ -400,7 +452,8 @@ module Clustering
 !
 !     Sort clusters
 !     -------------
-      call kMeans_sort_clusters(nclusters, ndims, npts, self % centroids, self % clusters)
+      call kMeans_sort_clusters(nclusters, ndims, npts, self % centroids, self % clusters, clustermap_)
+      if (present(clustermap)) clustermap = clustermap_
 
    end subroutine kMeans_fit
 !
@@ -525,7 +578,7 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-   subroutine kMeans_sort_clusters(nclusters, ndims, npts, xavg, clusters)
+   subroutine kMeans_sort_clusters(nclusters, ndims, npts, xavg, clusters, clustermap)
 !
 !     ---------
 !     Interface
@@ -535,6 +588,7 @@ module Clustering
       integer,  intent(in)    :: npts
       real(RP), intent(inout) :: xavg(ndims, nclusters)
       integer,  intent(inout) :: clusters(npts)
+      integer,  intent(out)   :: clustermap(nclusters)
 !
 !     ---------------
 !     Local variables
@@ -542,7 +596,6 @@ module Clustering
       integer  :: i, j, ierr
       real(RP) :: normvec(nclusters)
       integer  :: indices(nclusters)
-      integer  :: clustermap(nclusters)
 
 !
 !     Sort the clusters
@@ -704,6 +757,7 @@ module Clustering
       integer :: i1, i2
       integer :: i, j
       integer :: ierr
+      integer :: clustermap(self % max_nclusters)
 
 !
 !     Keep the last state if all the clusters are used
@@ -734,7 +788,7 @@ module Clustering
 
          else
             if (MPI_Process % isRoot) then
-               call random_number(self % centroids(:,i1:i2))
+               call clustering_random(self % centroids(:,i1:i2))
             end if
 
 #if defined(_HAS_MPI_)
@@ -748,8 +802,9 @@ module Clustering
       if (present(use_kmeans)) then
          if (use_kmeans) then
             call self % kmeans % init(self % ndims, self % max_nclusters, 10)
-            call self % kmeans % fit(x, centroids=self % centroids)
+            call self % kmeans % fit(x, centroids=self % centroids, clustermap=clustermap)
             self % centroids = self % kmeans % centroids
+            call GMM_permute_clusters(self % ndims, self % max_nclusters, self % g, clustermap)
          end if
       end if
 
@@ -814,6 +869,7 @@ module Clustering
       real(RP)              :: mudiff
       real(RP), allocatable :: minimum(:), maximum(:)
       integer               :: ierr
+      integer               :: clustermap(self % max_nclusters)
 
 !
 !     Checks
@@ -904,8 +960,10 @@ module Clustering
       if (iter > self % maxiters) then
          associate(ndims => self % ndims, nclusters => self % nclusters)
             call self % kmeans % init(ndims, nclusters, self % maxiters)
-            call self % kmeans % fit(x, info=info_, centroids=self % centroids(:,1:nclusters))
+            call self % kmeans % fit(x, info=info_, centroids=self % centroids(:,1:nclusters), &
+                                     clustermap=clustermap(1:nclusters))
             self % centroids(:,1:nclusters) = self % kmeans % centroids
+            call GMM_permute_clusters(ndims, nclusters, self % g, clustermap(1:nclusters))
             self % with_kmeans = .true.
          end associate
 
@@ -919,7 +977,7 @@ module Clustering
 !
 !        Sort clusters
 !        -------------
-         call sort_clusters(self % ndims, self % nclusters, self % centroids(:,1:self % nclusters))
+         call GMM_sort_clusters(self % ndims, self % nclusters, self % g)
          info_ = iter
 
       end if
@@ -1196,6 +1254,70 @@ module Clustering
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
+   subroutine GMM_sort_clusters(ndims, nclusters, g)
+!
+!     Sort the clusters as sort_clusters does, and move the other parameters of
+!     each cluster with its centroid.
+!
+!     ---------
+!     Interface
+!     ---------
+      integer,              intent(in)    :: ndims
+      integer,              intent(in)    :: nclusters
+      type(GaussianList_t), intent(inout) :: g
+!
+!     ---------------
+!     Local variables
+!     ---------------
+      integer :: clustermap(nclusters)
+
+
+      call sort_clusters(ndims, nclusters, g % mu(:,1:nclusters), clustermap=clustermap)
+      call GMM_permute_clusters(ndims, nclusters, g, clustermap)
+
+   end subroutine GMM_sort_clusters
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
+   subroutine GMM_permute_clusters(ndims, nclusters, g, clustermap)
+!
+!     The centroids have been reordered, cluster i to clustermap(i): move the
+!     weights and covariances the same way. GMM_predict and the next fit read
+!     them by the same index as the centroids.
+!
+!     ---------
+!     Interface
+!     ---------
+      integer,              intent(in)    :: ndims
+      integer,              intent(in)    :: nclusters
+      type(GaussianList_t), intent(inout) :: g
+      integer,              intent(in)    :: clustermap(nclusters)
+!
+!     ---------------
+!     Local variables
+!     ---------------
+      integer  :: i
+      real(RP) :: logtau(nclusters)
+      real(RP) :: cov(ndims, ndims, nclusters)
+      real(RP) :: covinv(ndims, ndims, nclusters)
+      real(RP) :: logdet(nclusters)
+
+
+      logtau = g % logtau(1:nclusters)
+      cov    = g % cov(:,:,1:nclusters)
+      covinv = g % covinv(:,:,1:nclusters)
+      logdet = g % logdet(1:nclusters)
+      do i = 1, nclusters
+         g % logtau(clustermap(i))     = logtau(i)
+         g % cov(:,:,clustermap(i))    = cov(:,:,i)
+         g % covinv(:,:,clustermap(i)) = covinv(:,:,i)
+         g % logdet(clustermap(i))     = logdet(i)
+      end do
+
+   end subroutine GMM_permute_clusters
+!
+!///////////////////////////////////////////////////////////////////////////////
+!
    subroutine GMM_adapt_clusters(ndims, nclusters, g, mudiff, info)
 !
 !     ---------
@@ -1226,7 +1348,7 @@ module Clustering
 
             deleteit = .false.
             do l = 1, k-1
-               if (all(g % mu(:,k) - g % mu(:,l) < mudiff)) then
+               if (all(abs(g % mu(:,k) - g % mu(:,l)) < mudiff)) then
                   deleteit = .true.
                   exit
                end if
@@ -1272,8 +1394,8 @@ module Clustering
 !     ---------
       integer,           intent(in)  :: ndims
       integer,           intent(in)  :: nclusters
-      real(RP),          intent(out) :: xavg(ndims, nclusters)
-      integer, optional, intent(out) :: clustermap(nclusters)
+      real(RP),          intent(inout) :: xavg(ndims, nclusters)
+      integer, optional, intent(out)   :: clustermap(nclusters)
 !
 !     ---------------
 !     Local variables
