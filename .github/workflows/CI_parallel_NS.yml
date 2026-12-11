@@ -859,14 +859,21 @@ jobs:
 # 13) CYLINDER IP+BDF2
 # -------------------
 
-      #Deactivated because a mismatch in the accuracy
-      #- name: Build NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
-      #  run: make MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #
-      #- name: Run NSCylinderIP_BDF2
-      #  working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
-      #  run: mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2.control
+      # Analytical Jacobian (Block-Jacobi preconditioner). Run on one process, as in horses3d:
+      # the Block-Jacobi preconditioner (and so the Newton/GMRES convergence) depends on the partitioning
+      - name: Build NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2.control
+        if: '!cancelled()'
 
 #
 # 14) CYLINDER DIFFERENT ORDERS
