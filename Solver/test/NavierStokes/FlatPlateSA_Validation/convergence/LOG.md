@@ -14,6 +14,27 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 30. Merge of the upstream Jacobian-residual consistency changes; impact on the report (2026-12-11)
+* Merged origin/arr/rans_jacobians (72 commits) into arr/wall_model_jacobians (b8e045d; PR 181 now clean). Upstream makes the
+  viscous Jacobian consistent with the solver: strong-form gradients with the metrics at the gradient node, Cartesian face-gradient
+  derivatives with each element's own metrics, d(qHat - q)/dq on the faces, neighbour metrics on MPI faces, strong-form BR1 boundary
+  jump; plus #171 (IP lifting factor and penalty in the GPU port, already on this branch), SRF, shock capturing.
+* Resolution: QHatDerivatives kept (IP variants), shifted to d(qHat - q)/dq; SA source-gradient term uses Jac directly; this
+  branch's RightSideGradJacobianToOwnMetrics removed (with the Cartesian face derivatives it applied the correction twice: the
+  NonUniform unit tests failed at 3-7 %); BR1 lifting terms kept with SA (upstream c675bfa9 had turned them off). All NS and NSSA
+  unit tests pass, serial and 2 processes. CI: everything passes except NS step CylinderSCWallFunction, which fails on the
+  upstream base branch too.
+* The NSSA residual is unchanged by the merge: only the Jacobians (preconditioners) can differ. pmg check jacobians now also
+  checks the N=4 diagonal blocks (324c7be). Old vs merged code, same states:
+  * M1 N=4 BJ blocks: identical (flow <= 2e-6; 24 SA entries off in both). p=0 full matrix: identical (kinks only).
+  * R1 N=4 BJ blocks: old flow <= 7e-5 and SA diagonal 2e-3 at the no-slip wall (2247 entries off), merged <= 2e-6 (65).
+  * M1 p=2 full matrix: old SA diagonal of the wall elements off by up to 10 % (the open item of 27), merged <= 1e-4.
+  * The mesh stretching did not cause a mismatch (affine rectangles; face metrics already handled by dc8e063).
+* Effect: BJ GMRES its identical (M1 9/59, R1 3/21); BJ SER M1 from L_bj 0.106 -> 0.105 after 1 h; R1 plateau unchanged
+  (~3e-3, turb ~1.9); two-level p-MG (pc 0, 2) and 4->2->0 identical; AMG at N=2 and p=0 within the run-to-run spread.
+  Only material difference: R1 with BJ as the multigrid smoother (4->0 IP LU, dt 1e-2): 47 -> 18 its (not in the report).
+  No reported result changes.
+
 ### 29. Audit: which results the later fixes could have changed, and reruns (2026-12-11)
 Fixes after the first coupled-solver results: SA source neighbour-gradient term (806f326; off-diagonal blocks only), multilevel
 p-MG FD step (only that option, results already post-fix), IP scalar-penalty stale viscosities (scalar penalty unused), stale

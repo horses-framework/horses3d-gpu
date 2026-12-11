@@ -110,7 +110,8 @@ M2 & standard & 302400 & 10000\,s & 11800\,s & $N=1\to2\to4$\\
 R1 & standard & 345600 & 8.3\,h & -- & $N=1\to4$; plateau at $3\times10^{-3}$\\
 M1 & split & 201600 & 8700\,s & 10900\,s & partly shared cores\\
 R1 & split & 345600 & -- & -- & stalls at 2.7 (5.3\,h)\\}
-\newcommand{\AMGMERGE}{(AMG: pending)\\}
+\newcommand{\AMGMERGE}{AMG at $N=2$ (IP, Gauss): ILU / GAMG-ILU 1, 2, 4 ranks / GAMG-GMRES(4), GMRES its per step & 3--15 / 3--20 (3 at 300), 2--17, 8--45 / 24--300 & 2--14 / 2--23 (4 at 300), 2--18, 8--46 / 24--300\\
+AMG at $p=0$: GAMG-ILU BR1 2 ranks / IP 4 ranks & 2--8 / 3--13 & 2--8 / 3--13\\}
 \newcommand{\NLAUDIT}{within the run-to-run spread, except the whole run with $p_c=2$ + ILU(0), which now gets through the start-up (0.77 instead of 200 after 2\,h) but stays far behind Block-Jacobi; conclusions unchanged}
 \newcommand{\OPENRONE}{Wall-resolved meshes: plateau at x-momentum $\approx3\times10^{-3}$ after about 10\,h with the standard form (direct $N=1\to4$), unchanged by linear tolerance, implicit LTS and Jacobian reuse; with the $N=2$ stage both forms stall at x-momentum 3--4.}
 
