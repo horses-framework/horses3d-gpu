@@ -14,6 +14,26 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 29. Audit: which results the later fixes could have changed, and reruns (2026-12-11)
+Fixes after the first coupled-solver results: SA source neighbour-gradient term (806f326; off-diagonal blocks only), multilevel
+p-MG FD step (only that option, results already post-fix), IP scalar-penalty stale viscosities (scalar penalty unused), stale
+incremental builds (all reruns from a clean build, binary horses3d.nssa.fixed), plus the usage findings of 28 (GAMG cycle not a
+contraction at large dt; left-preconditioned inner GMRES). Report section "Impact of the later fixes" (sec:audit).
+* Not affected: every Block-Jacobi result (diagonal blocks only); BJ linear solves reproduce 9 / 59 its exactly.
+* Not rerun (BR1 neighbour blocks approximate anyway; verdict unchanged): Block-SGS / PETSc ILU on BR1 blocks, two-level p-MG with
+  BR1 at N=1, FAS-JFNK and p-MG with BR1 at p=0 (their "approximate BR1 blocks" diagnosis is revised: at p=0 those blocks are only
+  1e-3 off; the missing SA term and the non-contracting GAMG cycle explain more).
+* Rerun (scripts rr_lin.sh, rr_lin_br1.sh, rr_petsc.sh, rr_nl.sh; run dirs RL_*, RZ_*, RN_*, R*_Lbj, R*_M1):
+  * Jacobian validation (unit test controls, SA rows now checked): all IP cases 1e-7 or better in NS and SA rows (before 806f326
+    SA neighbour rows 1e-2..1e-1); BR1 p=0 1.2e-3 (approximate blocks). Test fix 63dc391 (0/0 in the pointwise check, IIPG p=0).
+  * Two-level p-MG linear: IP coarse within one iteration (e.g. 12/300, 11/93, 7/47, 4/14, 7/53, 5/19); BR1: p=0 GAMG 18 -> 14,
+    p=1 LU at dt 5e-2 201 -> 91.
+  * p=0 PETSc table (14 configurations) and N=2 table (7): within a few iterations.
+  * Multilevel: within two iterations (L5 GAMG 7/300).
+  * Nonlinear from L_bj (1 h): pc0 GAMG 1.2 (1.2), pc1 ILU 3.0 (3.7), pc2 ILU 0.055 (0.043), FAS-JFNK 1.8 (1.7).
+    Whole runs (2 h): pc0 GAMG 2.8 (1.5), pc2 ILU 0.77 (200: now through the start-up), FAS-JFNK 0.066 (0.075; 24 of 70 fine
+    corrections accepted). P (BJ): 2.4e-4. Conclusions unchanged.
+
 ### 28. Galerkin R A P coarse operator and multiple AMG cycles (2026-12-10)
 * `pmg galerkin coarse = .true.`: coarsest matrix = R A P of the parent level's matrix-free operator, by probing
   (18 colours, 108 probes on M1). ||(RAP - A_r) v|| / ||A_r v|| = 0.26–0.34 (2 levels; smooth and oscillatory v alike).
