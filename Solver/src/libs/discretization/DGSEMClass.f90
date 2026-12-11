@@ -653,6 +653,7 @@ Module DGSEMClass
 !
    FUNCTION ComputeMaxResiduals(mesh) RESULT(maxResidual)
       use MPI_Process_Info
+      use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
       IMPLICIT NONE
       CLASS(HexMesh), intent(in)  :: mesh
       REAL(KIND=RP), dimension(NCONS) :: maxResidual
@@ -662,9 +663,13 @@ Module DGSEMClass
 !     ---------------
 !
       INTEGER       :: id , eq, ierr, maxElem
-      REAL(KIND=RP) :: localMaxResidual(NCONS)
+      REAL(KIND=RP) :: localMaxResidual(NCONS+1)
       real(kind=RP) :: localR1, localR2, localR3, localR4, localR5, localR6, localc
       real(kind=RP) :: R1, R2, R3, R4, R5, R6, c
+!     NaN flag (1 = NaN found in QDot/cDot). max() and the max-reductions (compiler, OpenMP/OpenACC, MPI_MAX)
+!     do not propagate NaN reliably, so it is detected explicitly (x /= x) and imposed on the result at the end.
+      integer       :: nanFlag, localNaN
+      real(kind=RP) :: nanFlagReal
       INTEGER       :: N(3), i, j, k
 
       maxResidual = 0.0_RP
@@ -675,10 +680,11 @@ Module DGSEMClass
       R5 = 0.0_RP
       R6 = 0.0_RP
       c    = 0.0_RP 
+      nanFlag = 0
 
-!$acc parallel loop gang present(mesh) reduction(max:R1,R2,R3,R4,R5,c)
-!$omp parallel shared(maxResidual, R1, R2, R3, R4, R5, R6, c, mesh) default(private)
-!$omp do reduction(max:R1,R2,R3,R4,R5,R6,c) schedule(runtime)
+!$acc parallel loop gang present(mesh) reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag)
+!$omp parallel shared(maxResidual, R1, R2, R3, R4, R5, R6, c, nanFlag, mesh) default(private)
+!$omp do reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag) schedule(runtime)
       DO id = 1, SIZE( mesh % elements )
          N = mesh % elements(id) % Nxyz
          
@@ -687,10 +693,12 @@ Module DGSEMClass
          localR3 = 0.0_RP
          localR4 = 0.0_RP
          localR5 = 0.0_RP
+         localR6 = 0.0_RP
+         localNaN = 0
 #ifdef CAHNHILLIARD
          localc  = 0.0_RP
 #endif
-         !$acc loop vector collapse(3) reduction(max:localR1,localR2,localR3,localR4,localR5,localc)
+         !$acc loop vector collapse(3) reduction(max:localR1,localR2,localR3,localR4,localR5,localR6,localc,localNaN)
          do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
 #if defined FLOW && !(SPALARTALMARAS)
             localR1 = max(localR1, abs(mesh % elements(id) % storage % QDot(1,i,j,k)))
@@ -710,7 +718,24 @@ Module DGSEMClass
 #if defined(CAHNHILLIARD) && (!defined(FLOW))
             localc    = max(localc, abs(mesh % elements(id) % storage % cDot(1,i,j,k)))
 #endif
+!
+!           NaN detection: x /= x is true only for NaN
+!           ------------------------------------------
+#if defined(FLOW)
+            if ( mesh % elements(id) % storage % QDot(1,i,j,k) /= mesh % elements(id) % storage % QDot(1,i,j,k) ) localNaN = 1
+            if ( mesh % elements(id) % storage % QDot(2,i,j,k) /= mesh % elements(id) % storage % QDot(2,i,j,k) ) localNaN = 1
+            if ( mesh % elements(id) % storage % QDot(3,i,j,k) /= mesh % elements(id) % storage % QDot(3,i,j,k) ) localNaN = 1
+            if ( mesh % elements(id) % storage % QDot(4,i,j,k) /= mesh % elements(id) % storage % QDot(4,i,j,k) ) localNaN = 1
+            if ( mesh % elements(id) % storage % QDot(5,i,j,k) /= mesh % elements(id) % storage % QDot(5,i,j,k) ) localNaN = 1
+#if defined(SPALARTALMARAS)
+            if ( mesh % elements(id) % storage % QDot(6,i,j,k) /= mesh % elements(id) % storage % QDot(6,i,j,k) ) localNaN = 1
+#endif
+#endif
+#if defined(CAHNHILLIARD) && (!defined(FLOW))
+            if ( mesh % elements(id) % storage % cDot(1,i,j,k) /= mesh % elements(id) % storage % cDot(1,i,j,k) ) localNaN = 1
+#endif
          end do ; end do ; end do
+         nanFlag = max(nanFlag, localNaN)
 
 #if defined FLOW && !(SPALARTALMARAS)
          R1 = max(R1,localR1)
@@ -748,13 +773,23 @@ Module DGSEMClass
       maxResidual(NCONS) = c
 #endif
 
+!     The NaN flag travels in the same allreduce as the residuals (no extra communication)
+      nanFlagReal = real(nanFlag, RP)
 #ifdef _HAS_MPI_
       if ( MPI_Process % doMPIAction ) then
-         localMaxResidual = maxResidual
-         call mpi_allreduce(localMaxResidual, maxResidual, NCONS, MPI_DOUBLE, MPI_MAX, &
+         localMaxResidual(1:NCONS) = maxResidual
+         localMaxResidual(NCONS+1) = nanFlagReal
+         call mpi_allreduce(MPI_IN_PLACE, localMaxResidual, NCONS+1, MPI_DOUBLE, MPI_MAX, &
                             MPI_COMM_WORLD, ierr)
+         maxResidual = localMaxResidual(1:NCONS)
+         nanFlagReal = localMaxResidual(NCONS+1)
       end if
 #endif
+!
+!     If any rank found a NaN, return NaN residuals so that the time integrator stops
+!     (and a steady run cannot report a false convergence)
+!     -------------------------------------------------------------------------------
+      if ( nanFlagReal > 0.5_RP ) maxResidual = ieee_value(1.0_RP, ieee_quiet_nan)
 
    END FUNCTION ComputeMaxResiduals
 !

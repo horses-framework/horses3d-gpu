@@ -21,7 +21,7 @@ module Utilities
    public   AlmostEqual, UnusedUnit, SolveThreeEquationLinearSystem, GreatestCommonDivisor, outer_product, AlmostEqualRelax
    public   toLower, Qsort, QsortWithFriend, BubblesortWithFriend, my_findloc
    public   logarithmicMean, dot_product
-   public   LeastSquaresLinRegression
+   public   LeastSquaresLinRegression, ContainsNaN
    
    interface dot_product
       module procedure dot_product_3Tensor_Vec
@@ -246,6 +246,23 @@ module Utilities
 
 
       end function SolveThreeEquationLinearSystem
+!
+! /////////////////////////////////////////////////////////////////////
+!
+   pure function ContainsNaN(x) result(res)
+!
+!     Returns .true. if any entry of x is NaN. Cheap and independent of
+!     the compiler's treatment of NaN in max/maxval (used by the time
+!     integrator to stop the simulation when the residuals are NaN).
+!
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+      implicit none
+      real(kind=RP), intent(in) :: x(:)
+      logical                   :: res
+
+      res = any(ieee_is_nan(x))
+
+   end function ContainsNaN
 !
 ! /////////////////////////////////////////////////////////////////////
 !
