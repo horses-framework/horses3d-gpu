@@ -230,18 +230,23 @@ figure('lbj_pmg.png', 'From the L_bj state (M1, N = 4): Block-Jacobi vs p-multig
 ], xmax=1.0)
 
 # 11. IP on the coarse level of the p-multigrid preconditioner / FAS-JFNK (from the L_bj state)
-figure('ipcoarse_lbj.png', 'From the L_bj state (M1, N = 4): p-multigrid preconditioner and FAS-JFNK with IP on the coarse level', [
+figure('ipcoarse_lbj.png', 'From the L_bj state (M1, N = 4): p-multigrid preconditioner and FAS-JFNK with IP on the coarse level (fixed Jacobian; dotted: before the fix)', [
     ('Block-Jacobi (BJ_Lbj)', ['BJ_Lbj:3160', 'BJ_Lbjc'], GREY, '-'),
-    ('p-MG, coarse p = 0 BR1 + GAMG (earlier)', ['PMG0_Lbj:3180', 'PMG0_Lbjc'], GREY, ':'),
-    ('p-MG, coarse p = 0 IP + GAMG', ['PMG0IP_Lbj'], C[5], '-'),
-    ('p-MG, coarse p = 1 IP + ILU(0)', ['PMG1IL_Lbj'], C[3], '-'),
-    ('p-MG, coarse p = 2 IP + ILU(0)', ['PMG2IL_Lbj'], C[1], '-'),
-    ('FAS-JFNK 4→0, IP + GAMG at p = 0', ['JFIP_Lbj'], C[2], '-'),
+    ('p-MG, coarse p = 0 IP + GAMG', ['RPMG0IP_Lbj'], C[5], '-'),
+    ('p-MG, coarse p = 1 IP + ILU(0)', ['RPMG1IL_Lbj'], C[3], '-'),
+    ('p-MG, coarse p = 2 IP + ILU(0)', ['RPMG2IL_Lbj'], C[1], '-'),
+    ('FAS-JFNK 4→0, IP + GAMG at p = 0', ['RJFIP_Lbj'], C[2], '-'),
+    ('before the fix: p = 0 GAMG', ['PMG0IP_Lbj'], C[5], ':'),
+    ('before the fix: p = 2 ILU(0)', ['PMG2IL_Lbj'], C[1], ':'),
+    ('before the fix: FAS-JFNK', ['JFIP_Lbj'], C[2], ':'),
 ], xmax=1.0)
-figure('ipcoarse_m1.png', 'Whole runs from the N = 1 start-up (M1): IP on the coarse level of the p-multigrid preconditioner and of FAS-JFNK', [
+figure('ipcoarse_m1.png', 'Whole runs from the N = 1 start-up (M1): IP on the coarse level of the p-multigrid preconditioner and of FAS-JFNK (fixed Jacobian; dotted: before the fix)', [
     ('SER, N = 1 → 2 → 4, Block-Jacobi (P)', ['P_M1_n2'], C[0], '-'),
     ('SER, Block-Jacobi, N = 1 → 4 (F1)', ['F1_M1_bj', 'F1c_M1_bj'], GREY, '-'),
-    ('P protocol + p-MG, coarse p = 0 IP + GAMG', ['PMG0IP_M1'], C[5], '-'),
-    ('P protocol + p-MG, coarse p = 2 IP + ILU(0)', ['PMG2IL_M1'], C[1], '-'),
-    ('FAS-JFNK 4→0, IP + GAMG at p = 0', ['JFIP_M1'], C[2], '-'),
+    ('P protocol + p-MG, coarse p = 0 IP + GAMG', ['RPMG0IP_M1'], C[5], '-'),
+    ('P protocol + p-MG, coarse p = 2 IP + ILU(0)', ['RPMG2IL_M1'], C[1], '-'),
+    ('FAS-JFNK 4→0, IP + GAMG at p = 0', ['RJFIP_M1'], C[2], '-'),
+    ('before the fix: p = 0 GAMG', ['PMG0IP_M1'], C[5], ':'),
+    ('before the fix: p = 2 ILU(0)', ['PMG2IL_M1'], C[1], ':'),
+    ('before the fix: FAS-JFNK', ['JFIP_M1'], C[2], ':'),
 ], xmax=2.2)
