@@ -5569,19 +5569,35 @@ slavecoord:             DO l = 1, 4
 !     Copy the host solution Q to the device, e.g. after it has
 !     been modified on the host by a problem file. No-op in CPU
 !     builds and before the device data has been created.
+!
+!     The presence check is done explicitly with acc_is_present:
+!     an 'update ... if_present' on a component of the mesh before
+!     CreateDeviceData (e.g. from UserDefinedInitialCondition)
+!     segfaults with NVFORTRAN, since the parent objects are not
+!     on the device yet.
 !     -----------------------------------------------------------
 !
+#ifdef _OPENACC
+      use openacc
+#endif
       implicit none
       !-----------------------------------------------------------
       class(HexMesh)                  :: self
       !-----------------------------------------------------------
       integer :: eID
       !-----------------------------------------------------------
+#ifdef _OPENACC
+      if (.not. allocated(self % elements)) return
+      if (.not. acc_is_present(self % elements)) return
+#endif
 
       !$acc wait
 
       do eID = 1, SIZE(self % elements)
-         !$acc update device(self % elements(eID) % storage % Q) if_present
+#ifdef _OPENACC
+         if (.not. acc_is_present(self % elements(eID) % storage % Q)) cycle
+#endif
+         !$acc update device(self % elements(eID) % storage % Q)
       enddo
 
       !$acc wait
