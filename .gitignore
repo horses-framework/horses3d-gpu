@@ -71,3 +71,14 @@ horsesConverter
 
 #ford
 doc/doc_output
+
+# NVIDIA Nsight profiler output
+*.nsys-rep
+*.qdstrm
+*.ncu-rep
+*.sqlite
+
+# Text output written by the profiling guide
+Solver/build_profile.log
+Solver/test/NavierStokes/TaylorGreenProfiling/*.log
+Solver/test/NavierStokes/TaylorGreenProfiling/*.txt

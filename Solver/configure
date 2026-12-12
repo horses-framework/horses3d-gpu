@@ -83,6 +83,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/TaylorGreenKEPEC_IP \
             ./NavierStokes/TaylorGreenKEP_BR2 \
             ./NavierStokes/TaylorGreenPerformance \
+            ./NavierStokes/TaylorGreenProfiling \
             ./NavierStokes/NACA0012 \
             ./NavierStokes/ForwardFacingStepSVV \
             ./NavierStokes/ForwardFacingStep_SSPRK33 \

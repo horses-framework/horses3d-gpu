@@ -18,6 +18,7 @@ WITH_PETSC?=NO
 WITH_METIS?=NO
 WITH_HDF5?=NO
 WITH_MKL?=NO
+PROFILE?=NO
 EXTRA_FFLAGS?=
 
 MAKE=make
@@ -152,6 +153,20 @@ ifeq ($(FC),nvfortran)
 else
   PFLAGS=$(FFLAGS)
   METIS_FLAGS=$(CPU_METIS_FLAGS)
+endif
+
+##########################
+##  PROFILING (opt-in)  ##
+##########################
+# PROFILE=YES keeps the optimization level of MODE and only adds symbols
+# and GPU source-line info so Nsight Systems / Nsight Compute can map
+# kernels back to Fortran lines. See 'make profile-help'.
+ifeq ($(PROFILE),YES)
+  ifeq ($(FC),nvfortran)
+    FFLAGS+= -gopt -gpu=lineinfo
+  else
+    $(warning PROFILE=YES only adds flags for COMPILER=nvfortran; ignored for $(FC))
+  endif
 endif
 
 ##########################
@@ -589,8 +604,32 @@ header: FORCE
 	@echo "================================"
 	@echo ">>   Building HORSES3D   "
 	@echo "================================"
+ifeq ($(PROFILE),YES)
+	@echo ">>   PROFILE=YES: profiling build, run 'make profile-help' for usage"
+endif
 	@echo
 	@echo
+
+profile-help: FORCE
+	@echo "GPU profiling build:  make allclean && make ns COMPILER=nvfortran PROFILE=YES"
+	@echo "Step-by-step guide:   test/NavierStokes/TaylorGreenProfiling/README.md"
+	@echo "Run the commands below from that folder, after building its SETUP."
+	@echo "nsys and ncu record only the time loop (main.f90 calls cudaProfilerStart/Stop around it)."
+	@echo ""
+	@echo "Quick summary, no profiler:"
+	@echo "  NVCOMPILER_ACC_TIME=1 ./horses3d.ns TaylorGreenProfiling.control"
+	@echo ""
+	@echo "Timeline with Nsight Systems (kernels, GPU idle time, transfers):"
+	@echo "  nsys profile -o tgv --trace=cuda,openacc,osrt \\"
+	@echo "       --capture-range=cudaProfilerApi --capture-range-end=stop \\"
+	@echo "       --force-overwrite=true ./horses3d.ns TaylorGreenProfiling.control"
+	@echo "  nsys stats --force-export=true tgv.nsys-rep"
+	@echo "  nsys analyze -r gpu_gaps:gap=1,gpu_time_util tgv.nsys-rep"
+	@echo "  For GPU memory, see the guide (--cuda-memory-usage=true, NVCOMPILER_ACC_MEM_MANAGE=0)."
+	@echo ""
+	@echo "One kernel in depth with Nsight Compute (exact kernel name from nsys stats):"
+	@echo "  ncu --profile-from-start off -k <kernel> --launch-skip 10 --launch-count 1 \\"
+	@echo "      --set full --import-source yes -o kernel -f ./horses3d.ns TaylorGreenProfiling.control"
 
 ## Dummy target to make sure a rule is executed
 FORCE:
