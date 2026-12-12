@@ -313,6 +313,23 @@ jobs:
         if: '!cancelled()'
 
 #
+# 1a2) CYLINDER BR2 (Bassi-Rebay 2 viscous discretization)
+# --------------------------------------------------------
+
+      - name: Build NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderBR2 mpirun -np 2 --bind-to none ./horses3d.ns CylinderBR2.control
+        if: '!cancelled()'
+
+#
 # 1b) CYLINDER GRADIENT VARIABLES (state/entropy/energy ground-truth capture)
 # ----------------------------------------------------------------------------
 

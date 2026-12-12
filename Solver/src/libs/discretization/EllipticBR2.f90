@@ -192,8 +192,6 @@ module EllipticBR2
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_sequential), mesh % elements_sequential, nGradEqn)
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_mpi), mesh % elements_mpi, nGradEqn)
          end if
-         !$acc wait
-         print*, "I am in BR2 line 211"
 !
 !        **********************************************
 !        Compute interface solution of non-shared faces
@@ -208,7 +206,7 @@ module EllipticBR2
 !$omp end do nowait
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh) private(fID)
+!$acc parallel loop gang present(mesh, self) async(1)
             do iFace = 1, size(mesh % faces_interior)
                fID = mesh % faces_interior(iFace)
                call BR2_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
@@ -216,8 +214,6 @@ module EllipticBR2
 !$acc end parallel loop
 !$omp end do nowait
          end if
-         !$acc wait
-         print*, "I am in BR2 line 232"
          
          if (HOElements) then
 !$omp do schedule(runtime) private(fID)
@@ -228,7 +224,7 @@ module EllipticBR2
 !$omp end do 
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh)
+!$acc parallel loop gang present(mesh) async(1)
             do iFace = 1, size(mesh % faces_boundary)
                fID = mesh % faces_boundary(iFace)
                call BR2_GradientInterfaceSolutionBoundary(mesh % faces(fID), nEqn, nGradEqn, gradVars, time)
@@ -236,8 +232,6 @@ module EllipticBR2
 !$acc end parallel loop
 !$omp end do 
          end if
-         !$acc wait
-         print*, "I am in BR2 line 254"
 
 !
 !        Rotary periodic faces: rotate the gradient flux projected to side 2 back to its frame
@@ -261,7 +255,7 @@ module EllipticBR2
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID) 
-!$acc parallel loop gang present(mesh, self) copyin(self)
+!$acc parallel loop gang present(mesh, self) async(1)
             do iEl = 1, size(mesh % elements_sequential)
                eID = mesh % elements_sequential(iEl)
                call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
@@ -269,8 +263,6 @@ module EllipticBR2
 !$acc end parallel loop
 !$omp end do
          end if
-         !$acc wait
-         print*, "I am in BR2 line 278"
 
 !
 !        ******************
@@ -290,7 +282,7 @@ module EllipticBR2
 !        *******************************
 !
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh)
+!$acc parallel loop gang present(mesh, self) async(1)
          do iFace = 1, size(mesh % faces_mpi)
             fID = mesh % faces_mpi(iFace)
             call BR2_GradientInterfaceSolutionMPI(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
@@ -311,7 +303,7 @@ module EllipticBR2
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID)
-!$acc parallel loop gang present(mesh, self) copyin(self)
+!$acc parallel loop gang present(mesh, self) async(1)
             do iEl = 1, size(mesh % elements_mpi)
                eID = mesh % elements_mpi(iEl)
                call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
@@ -357,22 +349,17 @@ module EllipticBR2
 !        Local variables
 !        ---------------
 !
-         integer       :: i, j, k, eq
-         real(kind=RP) :: bv_x(0:e % Nxyz(1),2)
-         real(kind=RP) :: bv_y(0:e % Nxyz(2),2)
-         real(kind=RP) :: bv_z(0:e % Nxyz(3),2)
-         
-         !$acc loop vector collapse(3)
-         do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2)    ; do i = 0, e % Nxyz(1)
-            !$acc loop seq
-            do eq = 1, NCONS
-               e % storage % U_x(eq,i,j,k) = -e % storage % U_x(eq,i,j,k) 
-               e % storage % U_y(eq,i,j,k) = -e % storage % U_y(eq,i,j,k) 
-               e % storage % U_z(eq,i,j,k) = -e % storage % U_z(eq,i,j,k)
-            enddo
-         end do                  ; end do                   ; end do
-
-         call  VectorWeakIntegrals_StdFace(e, NGRAD, &
+         integer       :: i, j, k
+         real(kind=RP) :: eta
+!
+!        The face fluxes unStar hold the BR1-type lifting of the solution jump,
+!           unStar = 0.5 * ( u_out - u_in ) * n * dS     (see BR2_GradientInterfaceSolution*),
+!        so the (global) lifting is added to the volume gradients:
+!           U_x = \nabla u + sum_f r_f([[u]]),
+!        which is the CPU (horses3d) U_x = \nabla u - faceInt( 0.5*(u_in - u_out) n dS ) / J
+!        --------------------------------------------------------------------------------
+!
+         call VectorWeakIntegrals_StdFace(e, nGradEqn, &
                mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % unStar, &
                mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % unStar, &
                mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % unStar, &
@@ -381,43 +368,35 @@ module EllipticBR2
                mesh % faces(e % faceIDs(ELEFT))   % storage(e % faceSide(ELEFT))   % unStar, &
                e % storage % U_x, e % storage % U_y, e % storage % U_z )
 !
-!        Add the integrals weighted with the Jacobian
-!        --------------------------------------------
-         !$acc loop vector collapse(3)
-         do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2)    ; do i = 0, e % Nxyz(1)
-            !$acc loop seq
-            do eq = 1, NCONS
-               e % storage % U_x(eq,i,j,k) = -e % storage % U_x(eq,i,j,k) 
-               e % storage % U_y(eq,i,j,k) = -e % storage % U_y(eq,i,j,k) 
-               e % storage % U_z(eq,i,j,k) = -e % storage % U_z(eq,i,j,k)
-            enddo
-         end do                  ; end do                   ; end do
-!
 !        ******************************************
 !        Perform the interface gradients correction
 !        ******************************************
 !
-         bv_x = NodalStorage(e % Nxyz(1)) % b * NodalStorage(e % Nxyz(1)) % v
-         bv_y = NodalStorage(e % Nxyz(2)) % b * NodalStorage(e % Nxyz(2)) % v
-         bv_z = NodalStorage(e % Nxyz(3)) % b * NodalStorage(e % Nxyz(3)) % v
+!        The face gradients (the local gradients prolonged to the face) are corrected with the
+!        lifting of the jump of that face only, scaled by eta:
+!           U_x(face) = \nabla u(face) + eta * r_f([[u]])(face),
+!        where r_f(face) = sum_i r_f(i) * v(i,side), with r_f(i) = unStar * b(i,side) / J(i)
+!        The face nodes are distributed among the vector lanes: each one writes its own node.
+!
+         eta = self % eta
 !
 !        ----------------
 !>       Xi-contributions
 !        ----------------
 !
-
          associate(U_x => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % U_x, &
                    U_y => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % unStar )
          !$acc loop vector collapse(2)
-         do k = 0, e%Nxyz(3) ; do j = 0, e%Nxyz(2) 
+         do k = 0, e%Nxyz(3) ; do j = 0, e%Nxyz(2)
             !$acc loop seq
             do i = 0, e%Nxyz(1)
-            U_x(:,j,k) = U_x(:,j,k) - self % eta * unStar(:,1,j,k) * bv_x(i,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,j,k) = U_y(:,j,k) - self % eta * unStar(:,2,j,k) * bv_x(i,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,j,k) = U_z(:,j,k) - self % eta * unStar(:,3,j,k) * bv_x(i,LEFT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+               U_x(1:nGradEqn,j,k) = U_x(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,1,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,j,k) = U_y(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,2,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,j,k) = U_z(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,3,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
 
          associate(U_x => mesh % faces(e % faceIDs(ERIGHT)) % storage(e % faceSide(ERIGHT)) % U_x, &
@@ -428,10 +407,11 @@ module EllipticBR2
          do k = 0, e%Nxyz(3) ; do j = 0, e%Nxyz(2)
             !$acc loop seq
             do i = 0, e%Nxyz(1)
-            U_x(:,j,k) = U_x(:,j,k) - self % eta * unStar(:,1,j,k) * bv_x(i,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,j,k) = U_y(:,j,k) - self % eta * unStar(:,2,j,k) * bv_x(i,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,j,k) = U_z(:,j,k) - self % eta * unStar(:,3,j,k) * bv_x(i,RIGHT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+               U_x(1:nGradEqn,j,k) = U_x(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,1,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,j,k) = U_y(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,2,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,j,k) = U_z(1:nGradEqn,j,k) + eta * unStar(1:nGradEqn,3,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
 !
 !        -----------------
@@ -443,13 +423,14 @@ module EllipticBR2
                    U_z => mesh % faces(e % faceIDs(EFRONT)) % storage(e % faceSide(EFRONT)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(EFRONT)) % storage(e % faceSide(EFRONT)) % unStar )
          !$acc loop vector collapse(2)
-         do k = 0, e%Nxyz(3) ; do i = 0, e%Nxyz(1)            
+         do k = 0, e%Nxyz(3) ; do i = 0, e%Nxyz(1)
             !$acc loop seq
-            do j = 0, e%Nxyz(2)    
-            U_x(:,i,k) = U_x(:,i,k) - self % eta * unStar(:,1,i,k) * bv_y(j,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,i,k) = U_y(:,i,k) - self % eta * unStar(:,2,i,k) * bv_y(j,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,i,k) = U_z(:,i,k) - self % eta * unStar(:,3,i,k) * bv_y(j,LEFT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+            do j = 0, e%Nxyz(2)
+               U_x(1:nGradEqn,i,k) = U_x(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,1,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,i,k) = U_y(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,2,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,i,k) = U_z(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,3,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
 
          associate(U_x => mesh % faces(e % faceIDs(EBACK)) % storage(e % faceSide(EBACK)) % U_x, &
@@ -460,10 +441,11 @@ module EllipticBR2
          do k = 0, e%Nxyz(3) ; do i = 0, e%Nxyz(1)
             !$acc loop seq
             do j = 0, e%Nxyz(2)
-            U_x(:,i,k) = U_x(:,i,k) - self % eta * unStar(:,1,i,k) * bv_y(j,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,i,k) = U_y(:,i,k) - self % eta * unStar(:,2,i,k) * bv_y(j,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,i,k) = U_z(:,i,k) - self % eta * unStar(:,3,i,k) * bv_y(j,RIGHT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+               U_x(1:nGradEqn,i,k) = U_x(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,1,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,i,k) = U_y(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,2,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,i,k) = U_z(1:nGradEqn,i,k) + eta * unStar(1:nGradEqn,3,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
 !
 !        ------------------
@@ -478,10 +460,11 @@ module EllipticBR2
          do j = 0, e%Nxyz(2) ; do i = 0, e%Nxyz(1)
             !$acc loop seq
             do k = 0, e%Nxyz(3)
-            U_x(:,i,j) = U_x(:,i,j) - self % eta * unStar(:,1,i,j) * bv_z(k,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,i,j) = U_y(:,i,j) - self % eta * unStar(:,2,i,j) * bv_z(k,LEFT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,i,j) = U_z(:,i,j) - self % eta * unStar(:,3,i,j) * bv_z(k,LEFT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+               U_x(1:nGradEqn,i,j) = U_x(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,1,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,i,j) = U_y(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,2,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,i,j) = U_z(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,3,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
 
          associate(U_x => mesh % faces(e % faceIDs(ETOP)) % storage(e % faceSide(ETOP)) % U_x, &
@@ -492,12 +475,12 @@ module EllipticBR2
          do j = 0, e%Nxyz(2) ; do i = 0, e%Nxyz(1)
             !$acc loop seq
             do k = 0, e%Nxyz(3)
-            U_x(:,i,j) = U_x(:,i,j) - self % eta * unStar(:,1,i,j) * bv_z(k,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_y(:,i,j) = U_y(:,i,j) - self % eta * unStar(:,2,i,j) * bv_z(k,RIGHT) * e % geom % InvJacobian(i,j,k)
-            U_z(:,i,j) = U_z(:,i,j) - self % eta * unStar(:,3,i,j) * bv_z(k,RIGHT) * e % geom % InvJacobian(i,j,k)
-         end do                 ; end do                ; end do
+               U_x(1:nGradEqn,i,j) = U_x(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,1,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_y(1:nGradEqn,i,j) = U_y(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,2,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               U_z(1:nGradEqn,i,j) = U_z(1:nGradEqn,i,j) + eta * unStar(1:nGradEqn,3,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
+            end do
+         end do                 ; end do
          end associate
-
 
       end subroutine BR2_ComputeGradientFaceIntegrals
 !
@@ -516,7 +499,12 @@ module EllipticBR2
 !              U_x += -0.5\int_{S} [[u]]\tau ds
 !
 !           We compute here the interface fluxes:
-!              unStar = -0.5*[[u]]dS
+!              unStar = 0.5*(u(2) - u(1)) n dS = -0.5*[[u]]dS
+!           with n the normal from side 1 to side 2. It
+!           is the same for both sides (factor 1), and
+!           it is added (BR2_ComputeGradientFaceIntegrals)
+!           Note: horses3d stores the opposite sign and
+!           subtracts it.
 !        ************************************************
 !
          use Physics  
@@ -554,10 +542,8 @@ module EllipticBR2
 
             !$acc loop seq
             do eq =1, nGradEqn
-               ! uStar = 0.5_RP * (f % storage(2) % Q(eq,i,j) - f % storage(1) % Q(eq,i,j)) * f % geom % jacobian(i,j)
-               
                uStar = 0.5_RP * (UR(eq) - UL(eq)) * f % geom % jacobian(i,j)
-               
+
                f % storage(1) % unStar(eq,IX,i,j) = uStar * f % geom % normal(IX,i,j)
                f % storage(1) % unStar(eq,IY,i,j) = uStar * f % geom % normal(IY,i,j)
                f % storage(1) % unStar(eq,IZ,i,j) = uStar * f % geom % normal(IZ,i,j)
@@ -604,7 +590,7 @@ module EllipticBR2
             call GradientVariables_Selector(gradVars, nEqn, nGradEqn, f % storage(2) % Q(:,i,j), UR, 0.0_RP, 0.0_RP)
 #endif
    
-            Uhat = 0.5_RP * (UL - UR) * f % geom % jacobian(i,j)
+            Uhat = 0.5_RP * (UR - UL) * f % geom % jacobian(i,j)
             f % storage(1) % unStar(:,IX,i,j) = Uhat * f % geom % normal(IX,i,j)
             f % storage(1) % unStar(:,IY,i,j) = Uhat * f % geom % normal(IY,i,j)
             f % storage(1) % unStar(:,IZ,i,j) = Uhat * f % geom % normal(IZ,i,j)
@@ -641,7 +627,7 @@ module EllipticBR2
          real(kind=RP) :: Uhat
          real(kind=RP) :: UL(NGRAD), UR(NGRAD)
 
-         !$acc loop vector collapse(2) private(UL, UR)
+         !$acc loop vector collapse(2) private(UL, UR, Uhat)
          do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
 !   
 !           ---------------------------------------------
@@ -657,13 +643,15 @@ module EllipticBR2
             call GradientVariables_Selector(gradVars, nEqn, nGradEqn, f % storage(2) % Q(:,i,j), UR, 0.0_RP, 0.0_RP)
 #endif
 
+!           The exterior state f % storage(2) % Q was set by the boundary conditions (FlowState)
+!           at the beginning of the time derivative
             !$acc loop seq
             do eq =1, nGradEqn
-               Uhat = 0.5_RP * (UL(eq) - UR(eq)) 
+               Uhat = 0.5_RP * (UR(eq) - UL(eq)) * f % geom % jacobian(i,j)
 
-               f % storage(1) % unStar(eq,1,i,j) = Uhat * f % geom % normal(1,i,j) * f % geom % jacobian(i,j)
-               f % storage(1) % unStar(eq,2,i,j) = Uhat * f % geom % normal(2,i,j) * f % geom % jacobian(i,j)
-               f % storage(1) % unStar(eq,3,i,j) = Uhat * f % geom % normal(3,i,j) * f % geom % jacobian(i,j)
+               f % storage(1) % unStar(eq,1,i,j) = Uhat * f % geom % normal(1,i,j)
+               f % storage(1) % unStar(eq,2,i,j) = Uhat * f % geom % normal(2,i,j)
+               f % storage(1) % unStar(eq,3,i,j) = Uhat * f % geom % normal(3,i,j)
             end do
             
          end do ; end do   
