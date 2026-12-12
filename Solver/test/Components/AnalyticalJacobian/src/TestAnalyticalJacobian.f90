@@ -33,7 +33,7 @@
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
+!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG), BR2, or BR1 (diagonal
 !     blocks and Gauss-Lobatto nodes only), standard (non-split) volume integral, state gradient variables,
 !     no LES/SVV/shock capturing.
 !
