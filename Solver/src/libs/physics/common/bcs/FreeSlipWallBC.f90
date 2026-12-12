@@ -353,6 +353,10 @@ module FreeSlipWallBCClass
                   Q(IRHOU:IRHOW) = Q(IRHOU:IRHOW) - 2.0_RP * qNormRel * mesh % faces(fID) % geom % normal(:,i,j)
 
                   mesh % faces(fID) % storage(2) % Q(IRHO:IRHOW,i,j) = Q(IRHO:IRHOW)
+#if defined(SPALARTALMARAS)
+!                 SA variable: even reflection (zero normal gradient, as in FlowGradVars)
+                  mesh % faces(fID) % storage(2) % Q(IRHOTHETA,i,j) = Q(IRHOTHETA)
+#endif
 
                   ! rebuild total energy from the PRESERVED internal energy + the new kinetic energy
                   Q(IRHOE) = Q(IRHO)*e_int + 0.5_RP*invRho*(POW2(Q(IRHOU))+POW2(Q(IRHOV))+POW2(Q(IRHOW)))
@@ -385,6 +389,10 @@ module FreeSlipWallBCClass
                   Q(IRHOU:IRHOW) = Q(IRHOU:IRHOW) - 2.0_RP * qNorm * mesh % faces(fID) % geom % normal(:,i,j)
 
                   mesh % faces(fID) % storage(2) % Q(IRHO:IRHOW,i,j) = Q(IRHO:IRHOW)
+#if defined(SPALARTALMARAS)
+!                 SA variable: even reflection (zero normal gradient, as in FlowGradVars)
+                  mesh % faces(fID) % storage(2) % Q(IRHOTHETA,i,j) = Q(IRHOTHETA)
+#endif
 
                   ! rebuild total energy from the PRESERVED internal energy + the new kinetic energy
                   Q(IRHOE) = Q(IRHO)*e_int + 0.5_RP*invRho*(POW2(Q(IRHOU))+POW2(Q(IRHOV))+POW2(Q(IRHOW)))
