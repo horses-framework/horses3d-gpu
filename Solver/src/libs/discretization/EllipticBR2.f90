@@ -26,7 +26,7 @@ module EllipticBR2
          procedure      :: ComputeGradient    => BR2_ComputeGradient
          ! procedure      :: ComputeInnerFluxes => BR2_ComputeInnerFluxes
          procedure      :: RiemannSolver      => BR2_RiemannSolver
-#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
          procedure      :: RiemannSolver_Jacobians => BR2_RiemannSolver_Jacobians
 #endif
          procedure      :: Describe           => BR2_Describe
@@ -871,7 +871,7 @@ flux )
 !     The dependence of the face gradients on the jump of q (eta * r_f([[q]])) is added
 !     in the analytical Jacobian (AnalyticalJacobian: AddBR2FaceLiftingJacobian)
 !     -----------------------------------------------------------------------------
-#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+#if defined(NAVIERSTOKES)
       subroutine BR2_RiemannSolver_Jacobians( self, f)
          use FaceClass
          use Utilities, only: dot_product

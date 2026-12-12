@@ -33,7 +33,7 @@ module EllipticDiscretizationClass
          procedure      :: ComputeInnerFluxes        => BaseClass_ComputeInnerFluxes
          procedure      :: RiemannSolver             => BaseClass_RiemannSolver
          procedure      :: CreateDeviceData          => BaseClass_CreateDeviceData
-#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+#if defined(NAVIERSTOKES)
          procedure      :: ComputeInnerFluxJacobian  => BaseClass_ComputeInnerFluxJacobian
          procedure      :: RiemannSolver_Jacobians   => BaseClass_RiemannSolver_Jacobians
 #endif
@@ -260,7 +260,7 @@ module EllipticDiscretizationClass
 !                    |__________Jacobian for this component
 !              (added to existing Jacobian)
 !     --------------------------------------------------------------------------------------------------
-#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+#if defined(NAVIERSTOKES)
       subroutine BaseClass_ComputeInnerFluxJacobian( self, e, df_dgradq, dFdQ) 
          use ElementClass
          use Physics
