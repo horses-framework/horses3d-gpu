@@ -173,6 +173,25 @@ jobs:
           ./check_tec.sh RESULTS/Cylinder.stats.tec BRICK Umean Vmean Wmean Rxx Ryy Rzz Rxy Rxz Ryz rho rhoe
         if: '!cancelled()'
 
+      - name: Statistics - mean velocity gradients must match the solution for a single sample
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          # One time step with a single statistics sample: statistics = solution at iteration 1.
+          # The gradients are detected from the statistics file (no --has-gradients flag).
+          ./horses3d.ns CylinderOneSample.control
+          rm -f RESULTS/CylinderOneSample_0000000001.tec RESULTS/CylinderOneSample.stats.tec
+          ./horses2plt MESH/CylinderOneSample_0000000000.hmesh RESULTS/CylinderOneSample_0000000001.hsol \
+                       --dimensionless --output-variables=gradV
+          ./horses2plt MESH/CylinderOneSample_0000000000.hmesh RESULTS/CylinderOneSample.stats.hsol \
+                       --dimensionless --output-variables=gradV
+          ./check_tec.sh RESULTS/CylinderOneSample.stats.tec ORDERED u_x v_x w_x u_y v_y w_y u_z v_z w_z
+          # Stats2Plt.f90 writes the statistics .tec with only 5 significant digits
+          # (PRECISION_FORMAT "(E13.5)"), unlike the full-precision solution .tec
+          # (Solution2Plt.f90, "(E18.10)"), hence the tolerance (see the sibling
+          # "has gradients" test above).
+          ../mergeStatistics/compare_tec.py RESULTS/CylinderOneSample_0000000001.tec RESULTS/CylinderOneSample.stats.tec 1.0e-4
+        if: '!cancelled()'
+
       - name: Statistics legacy - "legacy stats = .true." must match the current format (control file)
         working-directory: ./Solver/test/AddOns/horses2plt
         run: |

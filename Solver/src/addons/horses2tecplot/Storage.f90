@@ -302,6 +302,17 @@ module Storage
          end if
          self % hasGradients = self % hasGradients .or. (hasExtraGradients .and. .not. self % isStatistics)
 !
+!        Statistics files: whether the mean gradients are stored is read from the file itself
+!        -------------------------------------------------------------------------------------
+         if ( self % isStatistics .and. .not. isOldStats ) then
+            call getNVARS(0, .true.)
+            call getStatsFileLayout(solutionName, 9, NVARS, NFAVRE_VARS, NVARS, &
+                                    statsHasReynolds, statsHasFavre, self % hasGradients)
+            if ( hasExtraGradients .and. .not. self % hasGradients ) then
+               write(STD_OUT,'(30X,A)') "-> WARNING: 'has gradients = .true.' ignored: the statistics file stores no gradients."
+            end if
+         end if
+!
 !        Get node type
 !        -------------
          if ( getSolutionFileNodeType(solutionName) .ne. self % nodeType ) then
