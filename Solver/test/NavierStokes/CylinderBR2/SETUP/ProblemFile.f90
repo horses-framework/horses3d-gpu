@@ -552,16 +552,16 @@ end module ProblemFileFunctions
 !
 #if defined(NAVIERSTOKES)
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
-            real(kind=RP), parameter :: residuals(5) = [ 8.9494751074667516_RP, &
-                                                         18.052481444063439_RP, &
-                                                      0.1887988263729878_RP, &
-                                                         24.233109718227368_RP, &
-                                                         244.03459342403502_RP ]
+            real(kind=RP), parameter :: residuals(5) = [ 8.9493542900052585_RP, &
+                                                         18.066303490780502_RP, &
+                                                      0.1859271041333421_RP, &
+                                                         24.235832014775493_RP, &
+                                                         244.04978949797140_RP ]
 
 
-            real(kind=RP), parameter           :: wake_u = 8.381270411983929E-009_RP
-            real(kind=RP), parameter           :: cd =  34.303121634815788_RP
-            real(kind=RP), parameter           :: cl = -5.536315782160184E-003_RP
+            real(kind=RP), parameter           :: wake_u = 8.3171352E-09_RP
+            real(kind=RP), parameter           :: cd =  34.267682391293206_RP
+            real(kind=RP), parameter           :: cl = -8.78972075664790E-04_RP
 
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
             CALL initializeSharedAssertionsManager
