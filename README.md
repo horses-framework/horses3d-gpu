@@ -110,9 +110,9 @@ Flow equations         = "Euler"
 
 Gradient Variables     = Energy
 
-viscous discretization = BR2
-
 viscous discretization = IP
+
+The BR2 viscous discretization (`viscous discretization = BR2`) is available for the Navier Stokes solver (*.ns), tested with the CylinderBR2 and TaylorGreenKEP_BR2 cases.
 
 
 ## Acknowledgments

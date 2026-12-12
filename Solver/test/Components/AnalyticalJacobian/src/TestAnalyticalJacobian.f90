@@ -39,7 +39,7 @@
 !     "restart = .true." the state of the restart file is used (instead of the non-uniform
 !     field above).
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
+!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG), BR2, or BR1 (diagonal
 !     blocks and Gauss-Lobatto nodes only), standard (non-split) volume integral, state gradient variables,
 !     no LES/SVV/shock capturing.
 !
@@ -155,6 +155,7 @@ program TestAnalyticalJacobian
    use NumericalJacobian         , only: NumJacobian_t
    use CSRMatrixClass            , only: csrMat_t
    use JacobianComputerClass     , only: local2ijk
+   use DenseBlockDiagonalMatrixClass, only: DenseBlockDiagMatrix_t
    use JxRecorderModule          , only: JxRecorder_t, N_TEST_VECTORS
 #ifdef HAS_HDF5
    use HDF5
