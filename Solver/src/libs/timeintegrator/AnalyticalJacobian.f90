@@ -122,6 +122,19 @@ module AnalyticalJacobian
    end type BR1NbFactor_t
    type(BR1NbFactor_t), allocatable :: BR1nbFactor(:)   ! One per face (only allocated on MPI faces)
 !
+!  BR2: the face gradients include eta * r_f([[q]]), the lifting of the jump of that face only. At a face node
+!     r_f = unStar * c,   c = sum_n b(n,side) v(n,side) / J(n),
+!  with n the element nodes on the line normal to the face, and unStar = 1/2 (q_out - q_in) n dS.
+!  liftBR2(fID) % c(i,j,side): c of the element on each side of the face, in face indexing (MPI faces:
+!  the neighbor side is received from the neighbor process)
+!  -----------------------------------------------------------------------------------------------------------
+   type BR2Lift_t
+      real(kind=RP), allocatable :: c(:,:,:)
+   end type BR2Lift_t
+   type(BR2Lift_t), allocatable :: liftBR2(:)             ! One per face
+   logical       :: isBR2  = .false.
+   real(kind=RP) :: etaBR2 = 0.0_RP
+!
 !  Wall model ("wall model jacobian"): the modelled wall shear stress on a wall face depends on
 !  the state at the opposite face of the wall element, on the side of the next element off the
 !  wall (WallGetFaceConnectedQ):
@@ -316,6 +329,18 @@ contains
          end if
          call ExchangeBR1NeighbourFactors(sem % mesh)
       end if
+!
+!     BR2: lifting coefficients of the face gradients
+!     -----------------------------------------------
+      isBR2 = .false.
+      if (flowIsNavierStokes) then
+         select type (vd => ViscousDiscretization)
+            type is (BassiRebay2_t)
+               isBR2  = .true.
+               etaBR2 = vd % eta
+         end select
+      end if
+      if (isBR2) call ComputeBR2LiftCoefficients(sem % mesh)
 
       !TODO: Check if there was p-adaptation and reconstruct if necessary
       
@@ -707,6 +732,7 @@ contains
       real(kind=RP) :: BCjac(NCONS,NCONS,0:f % Nf(1),0:f % Nf(2))
       real(kind=RP) :: dF_dQ     (NCONS,NCONS)
       real(kind=RP) :: dF_dgradQ (NCONS,NCONS,NDIM)
+      real(kind=RP) :: MBR2(NCONS,NCONS), dUjump(NCONS,NCONS)
       !--------------------------------------------
       
 !
@@ -769,6 +795,21 @@ contains
                         nHat => f % geom % normal(:,i,j))
          
             dF_dGradQ_out = dF_dgradQ * f % geom % jacobian(i,j)   ! Cartesian ∇q components
+!
+!           BR2: the face gradient includes eta * c * unStar, with unStar = 1/2 (Q⁻(Q⁺) - Q⁺) n dS
+!           -------------------------------------------------------------------------------------
+            if (isBR2) then
+               MBR2 = 0.0_RP
+               do n = 1, NDIM
+                  MBR2 = MBR2 + dF_dGradQ_out(:,:,n) * nHat(n)
+               end do
+               MBR2 = MBR2 * etaBR2 * liftBR2(f % ID) % c(i,j,LEFT) * 0.5_RP * f % geom % jacobian(i,j)
+               dUjump = BCjac(:,:,i,j)
+               do n = 1, NCONS
+                  dUjump(n,n) = dUjump(n,n) - 1.0_RP
+               end do
+               f % storage(LEFT) % dFStar_dqF(:,:,i,j) = f % storage(LEFT) % dFStar_dqF(:,:,i,j) - matmul(MBR2, dUjump)
+            end if
             
             end associate
             
@@ -816,6 +857,7 @@ contains
          
       end do             ; end do
       if (flowIsNavierStokes) call ViscousDiscretization % RiemannSolver_Jacobians(f)
+      if (flowIsNavierStokes .and. isBR2) call AddBR2FaceLiftingJacobian(f)
 
    end subroutine ComputeInterfaceFluxJacobian
 !
@@ -2729,6 +2771,186 @@ contains
 #endif
    end subroutine ExchangeNeighbourGradXi
    
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ComputeBR2LiftCoefficients: liftBR2(fID) % c(i,j,side) (see the module data) of the elements of
+!  this process, and of the neighbor elements across MPI faces (received from the neighbor process)
+!  -----------------------------------------------------------------------------------------------
+   subroutine ComputeBR2LiftCoefficients(mesh)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+      !--------------------------------------------
+      integer :: eID, fpos, fID, side, i, j, k, a, b, Na, Nb
+      real(kind=RP), allocatable :: cEl(:,:)      ! c in the indexing of the element face
+      !--------------------------------------------
+
+      if (allocated(liftBR2)) then
+         if (size(liftBR2) /= size(mesh % faces)) deallocate(liftBR2)
+      end if
+      if (.not. allocated(liftBR2)) allocate(liftBR2(size(mesh % faces)))
+
+      do fID = 1, size(mesh % faces)
+         if (allocated(liftBR2(fID) % c)) deallocate(liftBR2(fID) % c)
+         allocate(liftBR2(fID) % c(0:mesh % faces(fID) % Nf(1), 0:mesh % faces(fID) % Nf(2), 2))
+         liftBR2(fID) % c = 0.0_RP
+      end do
+
+      do eID = 1, size(mesh % elements)
+         associate( e   => mesh % elements(eID)       , &
+                    spX => NodalStorage(mesh % elements(eID) % Nxyz(1)), &
+                    spY => NodalStorage(mesh % elements(eID) % Nxyz(2)), &
+                    spZ => NodalStorage(mesh % elements(eID) % Nxyz(3)) )
+         do fpos = 1, 6
+            select case (fpos)
+            case (ELEFT, ERIGHT)
+               Na = e % Nxyz(2) ; Nb = e % Nxyz(3)
+            case (EFRONT, EBACK)
+               Na = e % Nxyz(1) ; Nb = e % Nxyz(3)
+            case default        ! EBOTTOM, ETOP
+               Na = e % Nxyz(1) ; Nb = e % Nxyz(2)
+            end select
+            allocate(cEl(0:Na,0:Nb))
+            cEl = 0.0_RP
+
+            do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+               select case (fpos)
+               case (ELEFT)
+                  cEl(j,k) = cEl(j,k) + spX % b(i,LEFT ) * spX % v(i,LEFT ) * e % geom % invJacobian(i,j,k)
+               case (ERIGHT)
+                  cEl(j,k) = cEl(j,k) + spX % b(i,RIGHT) * spX % v(i,RIGHT) * e % geom % invJacobian(i,j,k)
+               case (EFRONT)
+                  cEl(i,k) = cEl(i,k) + spY % b(j,LEFT ) * spY % v(j,LEFT ) * e % geom % invJacobian(i,j,k)
+               case (EBACK)
+                  cEl(i,k) = cEl(i,k) + spY % b(j,RIGHT) * spY % v(j,RIGHT) * e % geom % invJacobian(i,j,k)
+               case (EBOTTOM)
+                  cEl(i,j) = cEl(i,j) + spZ % b(k,LEFT ) * spZ % v(k,LEFT ) * e % geom % invJacobian(i,j,k)
+               case (ETOP)
+                  cEl(i,j) = cEl(i,j) + spZ % b(k,RIGHT) * spZ % v(k,RIGHT) * e % geom % invJacobian(i,j,k)
+               end select
+            end do                ; end do                ; end do
+!
+!           To face indexing (as in Face_ProjectGradientFluxToElements)
+!           -----------------------------------------------------------
+            fID  = e % faceIDs(fpos)
+            side = e % faceSide(fpos)
+            associate( f => mesh % faces(fID) )
+            if (side == 1) then
+               liftBR2(fID) % c(:,:,1) = cEl
+            else
+               do j = 0, f % NfRight(2) ; do i = 0, f % NfRight(1)
+                  call leftIndexes2Right(i, j, f % NfRight(1), f % NfRight(2), f % rotation, a, b)
+                  liftBR2(fID) % c(i,j,2) = cEl(a,b)
+               end do                    ; end do
+            end if
+            end associate
+            deallocate(cEl)
+         end do
+         end associate
+      end do
+
+      call ExchangeNeighbourBR2Lift(mesh)
+
+   end subroutine ComputeBR2LiftCoefficients
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  ExchangeNeighbourBR2Lift: on every MPI face, each process sends liftBR2(fID) % c of its side and
+!  stores the one of the neighbor element in the other side (same face indexing in both processes)
+!  -----------------------------------------------------------------------------------------------
+   subroutine ExchangeNeighbourBR2Lift(mesh)
+      implicit none
+      type(HexMesh), intent(in) :: mesh
+#ifdef _HAS_MPI_
+      integer, parameter :: BR2LIFT_TAG = 1033
+      integer :: domain, mpifID, fID, thisSide, nFace, nSend, nReq, ierr
+      integer :: req(2*MPI_Process % nProcs)
+      type(NbGradXi_t), allocatable :: sendBuf(:), recvBuf(:)   ! v(:,1,1,1,1) used as a buffer
+
+      if (.not. MPI_Process % doMPIAction) return
+      if (.not. allocated(mesh % MPIfaces % faces)) return
+
+      allocate(sendBuf(MPI_Process % nProcs), recvBuf(MPI_Process % nProcs))
+
+      nReq = 0
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+
+         nSend = 0
+         do mpifID = 1, mf % no_of_faces
+            fID   = mf % faceIDs(mpifID)
+            nSend = nSend + product(mesh % faces(fID) % Nf + 1)
+         end do
+         allocate(sendBuf(domain) % v(nSend,1,1,1,1), recvBuf(domain) % v(nSend,1,1,1,1))
+
+         nSend = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            nFace    = product(mesh % faces(fID) % Nf + 1)
+            sendBuf(domain) % v(nSend+1:nSend+nFace,1,1,1,1) = reshape(liftBR2(fID) % c(:,:,thisSide), [nFace])
+            nSend = nSend + nFace
+         end do
+
+         nReq = nReq + 1
+         call mpi_irecv(recvBuf(domain) % v, nSend, MPI_DOUBLE_PRECISION, domain-1, BR2LIFT_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         nReq = nReq + 1
+         call mpi_isend(sendBuf(domain) % v, nSend, MPI_DOUBLE_PRECISION, domain-1, BR2LIFT_TAG, MPI_COMM_WORLD, req(nReq), ierr)
+         end associate
+      end do
+
+      call mpi_waitall(nReq, req(1:nReq), MPI_STATUSES_IGNORE, ierr)
+
+      do domain = 1, MPI_Process % nProcs
+         associate (mf => mesh % MPIfaces % faces(domain))
+         if (mf % no_of_faces == 0) cycle
+         nSend = 0
+         do mpifID = 1, mf % no_of_faces
+            fID      = mf % faceIDs(mpifID)
+            thisSide = mf % elementSide(mpifID)
+            nFace    = product(mesh % faces(fID) % Nf + 1)
+            liftBR2(fID) % c(:,:,3-thisSide) = reshape(recvBuf(domain) % v(nSend+1:nSend+nFace,1,1,1,1), &
+                                                       [mesh % faces(fID) % Nf(1)+1, mesh % faces(fID) % Nf(2)+1])
+            nSend = nSend + nFace
+         end do
+         end associate
+      end do
+
+      deallocate(sendBuf, recvBuf)
+#endif
+   end subroutine ExchangeNeighbourBR2Lift
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -----------------------------------------------------------------------------------------------
+!  AddBR2FaceLiftingJacobian: BR2 face gradients, ∇q(side) = ∇q_local(side) + eta * c(side) * unStar,
+!  with unStar = 1/2 (q2 - q1) n dS (n from side 1 to side 2), the same for both sides. Then
+!     dF*/dq1 += M,  dF*/dq2 -= M,   M = eta * 1/2 dS * sum_side c(side) * sum_n dF*/d∇q_n(side) n_n
+!  (dF*/dq holds minus the viscous flux derivatives; dF*/d∇q holds them with a plus sign)
+!  -----------------------------------------------------------------------------------------------
+   subroutine AddBR2FaceLiftingJacobian(f)
+      implicit none
+      type(Face), intent(inout) :: f
+      !--------------------------------------------
+      integer       :: i, j, n, side
+      real(kind=RP) :: M(NCONS,NCONS)
+      !--------------------------------------------
+
+      do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+         M = 0.0_RP
+         do side = 1, 2 ; do n = 1, NDIM
+            M = M + liftBR2(f % ID) % c(i,j,side) * f % storage(side) % dFv_dGradQF(:,:,n,i,j) * f % geom % normal(n,i,j)
+         end do         ; end do
+         M = M * etaBR2 * 0.5_RP * f % geom % jacobian(i,j)
+
+         f % storage(1) % dFStar_dqF(:,:,i,j) = f % storage(1) % dFStar_dqF(:,:,i,j) + M
+         f % storage(2) % dFStar_dqF(:,:,i,j) = f % storage(2) % dFStar_dqF(:,:,i,j) - M
+      end do              ; end do
+
+   end subroutine AddBR2FaceLiftingJacobian
    !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

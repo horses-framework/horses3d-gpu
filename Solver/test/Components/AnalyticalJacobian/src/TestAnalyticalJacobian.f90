@@ -39,7 +39,7 @@
 !     "restart = .true." the state of the restart file is used (instead of the non-uniform
 !     field above).
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG) or BR1 (diagonal
+!     Supported by the analytical Jacobian: Lax-Friedrichs, IP (SIPG), BR2, or BR1 (diagonal
 !     blocks and Gauss-Lobatto nodes only), standard (non-split) volume integral, state gradient variables,
 !     no LES/SVV/shock capturing.
 !

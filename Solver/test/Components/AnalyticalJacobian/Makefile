@@ -14,8 +14,9 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestAnalyticalJacobian
-CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_BR1.control \
-                 AnalyticalJacobian_IP_NonUniform.control
+CONTROL_FILES := AnalyticalJacobian.control AnalyticalJacobian_BCs.control AnalyticalJacobian_Warped.control AnalyticalJacobian_WarpedLGL.control \
+                 AnalyticalJacobian_BR1.control AnalyticalJacobian_IP_NonUniform.control \
+                 AnalyticalJacobian_BR2_BCs.control AnalyticalJacobian_BR2_Warped.control AnalyticalJacobian_BR2_WarpedLGL.control
 # With COMM=PARALLEL, the cases also run on 2 processes (MPI faces), compared with the serial runs
 CONTROL_MPI   := $(CONTROL_FILES)
 MPIEXEC_UNITTEST ?= mpiexec --oversubscribe
@@ -42,8 +43,10 @@ PROG_UNITTEST_NSSA := TestAnalyticalJacobian_nssa
 CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control \
                       AnalyticalJacobian_NSSA_WallModel.control AnalyticalJacobian_NSSA_WallModel_BR1.control \
                       AnalyticalJacobian_NSSA_BR1_NonUniform.control \
-                      AnalyticalJacobian_NSSA_P0_IP.control AnalyticalJacobian_NSSA_P0_WallModel.control
-CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control
+                      AnalyticalJacobian_NSSA_P0_IP.control AnalyticalJacobian_NSSA_P0_WallModel.control \
+                      AnalyticalJacobian_NSSA_BR2.control AnalyticalJacobian_NSSA_BR2_WarpedLGL.control \
+                      AnalyticalJacobian_NSSA_WallModel_BR2.control
+CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control AnalyticalJacobian_NSSA_BR2.control
 NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
 OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o
 
@@ -58,7 +61,7 @@ run-unittest-nssa: unittest-nssa
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES_NSSA); do echo "Running $$f"; ./bin/$(PROG_UNITTEST_NSSA) $$f; done
 ifeq ($(COMM),PARALLEL)
-	@echo "Running $(CONTROL_MPI_NSSA) on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST_NSSA) $(CONTROL_MPI_NSSA)
+	@set -e; for f in $(CONTROL_MPI_NSSA); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST_NSSA) $$f; done
 endif
 
 run-unittest: unittest
