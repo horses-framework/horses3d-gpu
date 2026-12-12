@@ -675,22 +675,22 @@ jobs:
 
 #
 # 3) CYLINDER BR2
-# # ---------------
+# ---------------
 
   # GPU
-      # - name: Build NSCylinderBR2
-      #   working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run NSCylinderBR2
-      #   working-directory: ./Solver/test/NavierStokes/CylinderBR2
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderBR2.control
-      #   if: '!cancelled()'
+      - name: Run NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderBR2.control
+        if: '!cancelled()'
 
 #
 # 4) CYLINDER DUCROS
@@ -804,19 +804,19 @@ jobs:
 # 10) TAYLOR GREEN VORTEX KEP BR2
 # -----------------------------
 # GPU
-      # - name: Build TaylorGreenKEP_BR2
-      #   working-directory: ./Solver/test/NavierStokes/TaylorGreenKEP_BR2/SETUP
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES
-      #   if: '!cancelled()'
+      - name: Build TaylorGreenKEP_BR2
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenKEP_BR2/SETUP
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
 
-      # - name: Run TaylorGreenKEP_BR2
-      #   working-directory: ./Solver/test/NavierStokes/TaylorGreenKEP_BR2
-      #   run: |
-      #     # source /opt/intel/oneapi/setvars.sh || true
-      #     mpiexec --oversubscribe -n 8 ./horses3d.ns TaylorGreenKEP_BR2.control
-      #   if: '!cancelled()'
+      - name: Run TaylorGreenKEP_BR2
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenKEP_BR2
+        run: |
+          # source /opt/intel/oneapi/setvars.sh || true
+          mpiexec --oversubscribe -n 8 ./horses3d.ns TaylorGreenKEP_BR2.control
+        if: '!cancelled()'
 
 #
 # 11) TAYLOR GREEN VORTEX KEPEC IP
