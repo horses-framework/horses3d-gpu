@@ -40,8 +40,9 @@ unittest: ./bin/$(PROG_UNITTEST)
 #  Spalart-Allmaras version (needs make nssa)
 #  ------------------------------------------
 PROG_UNITTEST_NSSA := TestAnalyticalJacobian_nssa
-CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control
-CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control
+CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR1.control \
+                      AnalyticalJacobian_NSSA_BR2.control AnalyticalJacobian_NSSA_BR2_WarpedLGL.control
+CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control AnalyticalJacobian_NSSA_BR2.control
 NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
 OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o
 
@@ -56,7 +57,7 @@ run-unittest-nssa: unittest-nssa
 	@mkdir -p ./RESULTS ./MESH
 	@set -e; for f in $(CONTROL_FILES_NSSA); do echo "Running $$f"; ./bin/$(PROG_UNITTEST_NSSA) $$f; done
 ifeq ($(COMM),PARALLEL)
-	@echo "Running $(CONTROL_MPI_NSSA) on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST_NSSA) $(CONTROL_MPI_NSSA)
+	@set -e; for f in $(CONTROL_MPI_NSSA); do echo "Running $$f on 2 MPI processes"; $(MPIEXEC_UNITTEST) -n 2 ./bin/$(PROG_UNITTEST_NSSA) $$f; done
 endif
 
 run-unittest: unittest
