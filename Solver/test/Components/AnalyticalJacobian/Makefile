@@ -45,7 +45,7 @@ CONTROL_FILES_NSSA := AnalyticalJacobian_NSSA.control AnalyticalJacobian_NSSA_BR
                       AnalyticalJacobian_NSSA_BR1_NonUniform.control \
                       AnalyticalJacobian_NSSA_P0_IP.control AnalyticalJacobian_NSSA_P0_WallModel.control \
                       AnalyticalJacobian_NSSA_BR2.control AnalyticalJacobian_NSSA_BR2_WarpedLGL.control \
-                      AnalyticalJacobian_NSSA_WallModel_BR2.control
+                      AnalyticalJacobian_NSSA_WallModel_BR2.control AnalyticalJacobian_NSSA_P0_BR2.control AnalyticalJacobian_NSSA_P0_WallModel_BR2.control
 CONTROL_MPI_NSSA   := AnalyticalJacobian_NSSA_BR1.control AnalyticalJacobian_NSSA_BR2.control
 NSSA_SOLVER_DIR    := $(HOME_DIR)/src/NavierStokesSolverRANS
 OBJS_SOLVER_NSSA   := $(NSSA_SOLVER_DIR)/build/SpatialDiscretization.o
