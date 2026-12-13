@@ -11,11 +11,18 @@ module EllipticDiscretizationClass
    private
    public   EllipticDiscretization_t, EllipticFlux_f, GetViscosity_f
    public   ELLIPTIC_NS, ELLIPTIC_NSSA, ELLIPTIC_iNS, ELLIPTIC_CH, ELLIPTIC_MU
+   public   ELLIPTIC_BR1, ELLIPTIC_BR2, ELLIPTIC_IP
 
    public BaseClass_ComputeGradient
 
+   enum, bind(C)
+      enumerator :: ELLIPTIC_BR1 = 1, ELLIPTIC_BR2, ELLIPTIC_IP
+   end enum
+   !$acc declare copyin(ELLIPTIC_BR1, ELLIPTIC_BR2, ELLIPTIC_IP)
+
    type EllipticDiscretization_t
       integer                                        :: eqName
+      integer                                        :: scheme = ELLIPTIC_BR1   ! read in device code (see Elliptic_RiemannSolver_acc)
       real(kind=RP)                                  :: sigma = 1.0_RP
       contains
          procedure      :: Construct                 => BaseClass_Construct

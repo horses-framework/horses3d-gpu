@@ -211,6 +211,7 @@ module SpatialDiscretization
             else
                if (.not. allocated(ViscousDiscretization)) allocate(EllipticDiscretization_t :: ViscousDiscretization)
                call ViscousDiscretization % Construct(controlVariables, ELLIPTIC_NS)
+               call ViscousDiscretization % CreateDeviceData
 !
 !              Set state as default option
 !              ---------------------------
@@ -1671,7 +1672,8 @@ module SpatialDiscretization
          
          integer       :: i, j, eq
 
-         call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
+         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
@@ -1760,7 +1762,8 @@ module SpatialDiscretization
                                    fc % storage(2) % mu_NS, &
                                    fc % storage(2) % unStar)
 
-         call BR1_RiemannSolver_acc(fc, NCONS, NGRAD, fc % storage(2) % FStar)
+         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
