@@ -18,6 +18,7 @@ WITH_PETSC?=NO
 WITH_METIS?=NO
 WITH_HDF5?=NO
 WITH_MKL?=NO
+WITH_LAPACK?=NO
 EXTRA_FFLAGS?=
 
 MAKE=make
@@ -195,6 +196,14 @@ ifeq '$(WITH_MKL)''YES'
   else #ifort
   	MACROS+= -DHAS_MKL -DHAS_LAPACK
   	FFLAGS+= -qmkl
+  endif
+endif
+##################
+#  LAPACK without MKL (WITH_LAPACK = YES; default libraries -llapack -lblas, or LIB_LAPACK / LIB_BLAS)
+ifeq '$(WITH_LAPACK)''YES'
+  ifneq '$(WITH_MKL)''YES'
+	MACROS+= -DHAS_LAPACK
+	LIBS += $(if $(strip $(LIB_LAPACK)$(LIB_BLAS)),$(LIB_LAPACK) $(LIB_BLAS),-llapack -lblas)
   endif
 endif
 ##################

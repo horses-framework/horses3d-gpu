@@ -55,6 +55,12 @@ module MatrixFreeGMRESClass
    end type MLOwnerPtr_t
    type(MLOwnerPtr_t) :: mlCoarsePC                                ! PETSc preconditioner of the multilevel p-MG coarsest level
 
+   type :: LineBlock_t
+      real(kind=RP), allocatable :: M(:,:)
+      integer      , allocatable :: piv(:)
+      integer                    :: n = 0, kl = 0, ku = 0      ! banded line matrix (LAPACK storage)
+   end type LineBlock_t
+
    type, extends(GenericLinSolver_t) :: MatFreeGMRES_t
       integer                              :: m = 30            ! Number of GMRES iterations before restart (PETSc default)
       integer                              :: maxiter = 500
@@ -99,6 +105,16 @@ module MatrixFreeGMRESClass
       type(DenseBlockDiagMatrix_t)           :: BlockD
       type(DenseBlockDiagMatrix_t)           :: BlockDLU
       integer                                :: sgsSweeps = 1     ! Symmetric (forward + backward) sweeps per application
+      ! Block-Line (BlockA is the full CSR Jacobian): lines of strongly coupled elements, built from the
+      ! Jacobian block norms (no mesh structure assumed); line l holds the elements lnElem(lnPtr(l):lnPtr(l+1)-1)
+      ! in order; block-tridiagonal factors per position: Sinv = S^{-1}, L = A(e_k,e_{k-1}), G = S^{-1} A(e_k,e_{k+1})
+      integer                                :: nLines = 0
+      integer, allocatable                   :: lnPtr(:), lnElem(:)
+      real(kind=RP)                          :: lineRatio = 2.0_RP   ! a link joins a line if it is lineRatio x stronger than the competitors
+      logical                                :: lineFixed = .FALSE.  ! build the lines once (first Jacobian) and keep them
+      logical                                :: lineDump  = .FALSE.
+      type(LineBlock_t), allocatable         :: lnSinv(:), lnL(:), lnG(:)   ! block Thomas (no LAPACK)
+      type(LineBlock_t), allocatable         :: lnAB(:)                     ! banded LU per line (LAPACK dgbtrf)
       ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
       ! with the options given in "petsc options", default "-ksp_type preonly -pc_type ilu"):
       type(PetscPC_t)                        :: petscPC
@@ -137,6 +153,7 @@ module MatrixFreeGMRESClass
          procedure                           :: SetRHSValue
          procedure                           :: SetRHSValues
          procedure                           :: SetOperatorDt
+         procedure                           :: LineSetup
          procedure                           :: ReSetOperatorDt
          procedure                           :: GetXValue
          procedure                           :: GetX
@@ -159,6 +176,7 @@ module MatrixFreeGMRESClass
          procedure :: PC_GMRES_Ax         ! P⁻¹x for GMRES recursive preconditioning
          procedure :: PC_BlockJacobi_Ax   ! P⁻¹x for Block-Jacobi preconditioning
          procedure :: PC_BlockSGS_Ax      ! P⁻¹x for block symmetric Gauss-Seidel preconditioning
+         procedure :: PC_BlockLine_Ax     ! P⁻¹x for the element-line (block-tridiagonal) preconditioner
          procedure :: FactorizeDiagonalBlocks
    end type MatFreeGMRES_t
 
@@ -174,6 +192,7 @@ module MatrixFreeGMRESClass
    integer, parameter :: PC_PETSc       = 4
    integer, parameter :: PC_PMG         = 5
    integer, parameter :: PC_MLPMG       = 6   ! multilevel p-multigrid V-cycle (LinearMultigridSolverClass)
+   integer, parameter :: PC_BlockLine   = 7   ! element-line block-tridiagonal solve on the full Jacobian
    
 contains
 !
@@ -310,6 +329,21 @@ contains
                   end if
                   this % Preconditioner = PC_BlockSGS
 !
+!              Element-line preconditioner (full Jacobian; lines from the Jacobian couplings)
+!              -----------------------------------------------------------------------------
+               case('Block-Line')
+                  if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "Block-Line" preconditioner'
+                  if ( this % withMPI ) error stop 'MatFreeGMRES: "Block-Line" preconditioner is not implemented with MPI'
+                  allocate(csrMat_t :: this % BlockA)
+                  call this % BlockA % construct (num_of_Rows = DimPrb)
+                  if ( controlVariables % containsKey("line ratio") ) &
+                     this % lineRatio = controlVariables % doublePrecisionValueForKey("line ratio")
+                  if ( controlVariables % containsKey("line fixed") ) &
+                     this % lineFixed = controlVariables % logicalValueForKey("line fixed")
+                  if ( controlVariables % containsKey("line dump") ) &
+                     this % lineDump = controlVariables % logicalValueForKey("line dump")
+                  this % Preconditioner = PC_BlockLine
+!
 !              PETSc preconditioner on the full assembled (analytical) Jacobian, sequential:
 !              ILU(k), ASM, GAMG, ... selected with "petsc options"
 !              -----------------------------------------------------------------------------
@@ -404,7 +438,7 @@ contains
          end if
          
          if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS) &
-                                  .or. (this % Preconditioner == PC_PETSc) .or. (this % Preconditioner == PC_PMG)) ) then
+                                  .or. (this % Preconditioner == PC_BlockLine) .or. (this % Preconditioner == PC_PETSc) .or. (this % Preconditioner == PC_PMG)) ) then
             call this % Jacobian % Configure (sem % mesh, nEqn, this % BlockA)
          end if
          
@@ -607,6 +641,10 @@ contains
             case (PC_BlockJacobi)
                call this % BlockA % destruct
                call this % BlockPreco % destruct
+            case (PC_BlockLine)
+               call this % BlockA % destruct
+               if (allocated(this % lnSinv)) deallocate(this % lnSinv, this % lnL, this % lnG)
+               if (allocated(this % lnAB))   deallocate(this % lnAB)
             case (PC_BlockSGS)
                call this % BlockA % destruct
                call this % BlockD % destruct
@@ -649,6 +687,12 @@ contains
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
             call this % FactorizeDiagonalBlocks
+            this % Ashift      = shift
+            this % BlockAReady = .TRUE.
+         else if (this % Preconditioner == PC_BlockLine) then
+            shift = MatrixShift(dt)
+            call this % BlockA % shift( shift )
+            call this % LineSetup(buildLines = (.not. this % lineFixed) .or. (this % nLines == 0))
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
          else if (this % Preconditioner == PC_PETSc) then
@@ -697,6 +741,12 @@ contains
             if ( AlmostEqual(shift, this % Ashift) ) return
             call this % BlockA % shift( shift - this % Ashift )
             call this % FactorizeDiagonalBlocks
+            this % Ashift = shift
+         else if ( (this % Preconditioner == PC_BlockLine) .and. this % BlockAReady ) then
+            shift = MatrixShift(dt)
+            if ( AlmostEqual(shift, this % Ashift) ) return
+            call this % BlockA % shift( shift - this % Ashift )
+            call this % LineSetup(buildLines = .FALSE.)
             this % Ashift = shift
          else if ( (this % Preconditioner == PC_PETSc) .and. this % BlockAReady ) then
             shift = MatrixShift(dt)
@@ -800,6 +850,9 @@ contains
                   end if
                case (PC_BlockSGS)
                   call this % PC_BlockSGS_Ax(this%V(:,j),this%Z(:,j))
+                  call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
+               case (PC_BlockLine)
+                  call this % PC_BlockLine_Ax(this%V(:,j),this%Z(:,j))
                   call this % MatrixAction(this%Z(:,j),this%W, ComputeTimeDerivative)
                case (PC_PETSc)
                   call PETScPC_Apply(this % petscPC, this%V(:,j), this%Z(:,j))
@@ -906,6 +959,7 @@ contains
          real(kind=RP)                          :: bnorm
          logical                                :: newSetup
          type(LinearMultigridSolver_t), pointer :: mlC
+         integer(kind=8)                        :: tj0, tj1, trate
          !----------------------------------------------------
          
 !        Set the optional values
@@ -996,10 +1050,14 @@ contains
                      this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
                   end if
                end if
-            case (PC_BlockSGS, PC_PETSc)
+            case (PC_BlockSGS, PC_PETSc, PC_BlockLine)
                if ( present(ComputeA) ) then
                   if (ComputeA) then
+                     call system_clock(tj0, trate)
                      call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
+                     call system_clock(tj1)
+                     if ( this % Preconditioner == PC_BlockLine ) &
+                        write(STD_OUT,'(A,F8.2,A)') '   Block-Line: Jacobian assembly ', real(tj1-tj0,RP)/trate, ' s'
                      call this % SetOperatorDt(dt)
                      ComputeA = .FALSE.
                   else
@@ -1193,6 +1251,452 @@ contains
          end subroutine BlockUpdate
 
       end subroutine PC_BlockSGS_Ax
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ------------------------------------------------------------------------------------------------
+!     Element-line preconditioner. The lines are built from the shifted Jacobian alone (any mesh):
+!        * coupling of elements i, j: w_ij = max( |A_ij|_F / |A_ii|_F , |A_ji|_F / |A_jj|_F )
+!        * elements are visited by decreasing anisotropy (strongest / second strongest coupling); a line
+!          grows from a seed in both directions through the strongest unassigned neighbour, as long as that
+!          link is lineRatio times stronger than the other candidate links of the current element and is one
+!          of the two strongest links of the neighbour (lines do not branch); leftovers are lines of length 1
+!     The block-tridiagonal system of every line is factorized (block Thomas with explicit inverses):
+!        S_1 = D_1,  S_k = D_k - L_k S_{k-1}^{-1} U_{k-1},  G_k = S_k^{-1} U_k
+!     Couplings to elements outside the line are dropped (line-Jacobi).
+!     ------------------------------------------------------------------------------------------------
+      subroutine LineSetup(this, buildLines)
+         use DenseMatUtilities, only: ComputeLU, SolveLU
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         logical              , intent(in)    :: buildLines
+         !---------------------------------------------------------
+         integer, parameter :: MAXNB = 32
+         integer       :: nel, i, j, k, l, n, ii, nb, e, ep, en, pos, cnt, nsingle, maxlen
+         integer, allocatable :: rowBlk(:), nNb(:), nbr(:,:), order(:), assigned(:), fwd(:), bwd(:)
+         real(kind=RP), allocatable :: nrm(:,:), dnrm(:), w(:,:), aniso(:), Dk(:,:), Lk(:,:), Uk(:,:), Sk(:,:)
+         integer       :: nf, nbk, kd, ro, ir, jc, q, nc, cb(3), co(3), info
+         real(kind=RP) :: c1, c2, wj, wcomp
+         integer(kind=8) :: t0, t1, t2, rate
+#ifdef HAS_LAPACK
+         external      :: dgbtrf, dgetrf
+#endif
+         !---------------------------------------------------------
+
+         call system_clock(t0, rate)
+         select type (A => this % BlockA)
+         type is (csrMat_t)
+         nel = size(A % BlockIdx) - 1
+
+         if ( buildLines ) then
+!           Block norms of the couplings
+            allocate( rowBlk(A % num_of_Rows) )
+            do k = 1, nel
+               rowBlk(A % BlockIdx(k):A % BlockIdx(k+1)-1) = k
+            end do
+            allocate( nNb(nel), nbr(MAXNB,nel), nrm(MAXNB,nel), dnrm(nel) )
+            nNb = 0 ; nrm = 0.0_RP ; dnrm = 0.0_RP
+            do i = 1, nel
+               do ii = A % BlockIdx(i), A % BlockIdx(i+1) - 1
+                  do l = A % Rows(ii), A % Rows(ii+1) - 1
+                     j = rowBlk(A % Cols(l))
+                     if ( j == i ) then
+                        dnrm(i) = dnrm(i) + A % Values(l)**2
+                     else
+                        do nb = 1, nNb(i)
+                           if ( nbr(nb,i) == j ) exit
+                        end do
+                        if ( nb > nNb(i) ) then
+                           if ( nNb(i) == MAXNB ) error stop 'LineSetup: too many neighbours'
+                           nNb(i) = nb ; nbr(nb,i) = j
+                        end if
+                        nrm(nb,i) = nrm(nb,i) + A % Values(l)**2
+                     end if
+                  end do
+               end do
+            end do
+            dnrm = sqrt(dnrm) ; nrm = sqrt(nrm)
+            allocate( w(MAXNB,nel) ) ; w = 0.0_RP
+            do i = 1, nel
+               do nb = 1, nNb(i)
+                  j = nbr(nb,i)
+                  w(nb,i) = nrm(nb,i) / dnrm(i)
+                  do nbk = 1, nNb(j)
+                     if ( nbr(nbk,j) == i ) w(nb,i) = max( w(nb,i), nrm(nbk,j) / dnrm(j) )
+                  end do
+               end do
+            end do
+!           Anisotropy and visiting order
+            allocate( aniso(nel), order(nel), assigned(nel), fwd(nel), bwd(nel) )
+            do i = 1, nel
+               c1 = 0.0_RP ; c2 = 0.0_RP
+               do nb = 1, nNb(i)
+                  if ( w(nb,i) > c1 ) then
+                     c2 = c1 ; c1 = w(nb,i)
+                  else if ( w(nb,i) > c2 ) then
+                     c2 = w(nb,i)
+                  end if
+               end do
+               aniso(i) = c1 / max(c2, tiny(1.0_RP))
+            end do
+            call SortRealDescending(aniso, order)
+!           Lines
+            if ( allocated(this % lnPtr) ) deallocate(this % lnPtr, this % lnElem)
+            allocate( this % lnPtr(nel+1), this % lnElem(nel) )
+            assigned = 0 ; this % nLines = 0 ; pos = 0
+            do n = 1, nel
+               i = order(n)
+               if ( assigned(i) /= 0 ) cycle
+               this % nLines = this % nLines + 1
+               assigned(i) = this % nLines
+               nf = 0
+               call Grow(i, 0, fwd, nf)
+               nbk = 0
+               if ( nf > 0 ) then
+                  call Grow(i, fwd(1), bwd, nbk)
+               else
+                  call Grow(i, 0, bwd, nbk)
+               end if
+               this % lnPtr(this % nLines) = pos + 1
+               do k = nbk, 1, -1
+                  pos = pos + 1 ; this % lnElem(pos) = bwd(k)
+               end do
+               pos = pos + 1 ; this % lnElem(pos) = i
+               do k = 1, nf
+                  pos = pos + 1 ; this % lnElem(pos) = fwd(k)
+               end do
+            end do
+            this % lnPtr(this % nLines + 1) = pos + 1
+            nsingle = 0 ; maxlen = 0
+            do l = 1, this % nLines
+               cnt = this % lnPtr(l+1) - this % lnPtr(l)
+               if ( cnt == 1 ) nsingle = nsingle + 1
+               maxlen = max(maxlen, cnt)
+            end do
+            write(STD_OUT,'(A,I0,A,I0,A,F6.2,A,I0,A,I0)') '   Block-Line: ', this % nLines, ' lines for ', nel, &
+               ' elements (mean length ', real(nel,RP)/this % nLines, ', max ', maxlen, ', single elements ', nsingle, ')'
+            if ( this % lineDump ) call DumpLines(this)
+            deallocate( rowBlk, nNb, nbr, nrm, dnrm, w, aniso, order, assigned, fwd, bwd )
+         end if
+         call system_clock(t1)
+!
+!        Factorization of every line: banded LU with partial pivoting (LAPACK). Block Thomas without
+!        pivoting across blocks is unstable for the near-wall lines (|S^{-1} U| >> 1 even at small dt)
+!        ------------------------------------------------------------------------------------------------
+#ifdef HAS_LAPACK
+         if ( allocated(this % lnAB) ) deallocate(this % lnAB)
+         allocate( this % lnAB(this % nLines) )
+         do l = 1, this % nLines
+            n = 0 ; nb = 0
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e  = this % lnElem(pos)
+               nb = max(nb, A % BlockIdx(e+1) - A % BlockIdx(e))
+               n  = n + A % BlockIdx(e+1) - A % BlockIdx(e)
+            end do
+            this % lnAB(l) % n = n
+            if ( this % lnPtr(l+1) - this % lnPtr(l) == 1 ) then
+!              single element: dense LU (kl = -1 marks the dense storage)
+               e = this % lnElem(this % lnPtr(l))
+               this % lnAB(l) % kl = -1
+               allocate( this % lnAB(l) % M(n,n), this % lnAB(l) % piv(n) )
+               call GetBlock(A, e, e, this % lnAB(l) % M)
+               call dgetrf(n, n, this % lnAB(l) % M, n, this % lnAB(l) % piv, info)
+               if ( info /= 0 ) then
+                  write(STD_OUT,'(A,I0,A,I0)') 'LineSetup: dgetrf failed on element ', e, ', info = ', info
+                  error stop
+               end if
+               cycle
+            end if
+            this % lnAB(l) % kl = 2*nb - 1
+            this % lnAB(l) % ku = this % lnAB(l) % kl
+            kd = this % lnAB(l) % kl + this % lnAB(l) % ku + 1
+            allocate( this % lnAB(l) % M(2*this % lnAB(l) % kl + this % lnAB(l) % ku + 1, n), this % lnAB(l) % piv(n) )
+            this % lnAB(l) % M = 0.0_RP
+            ro = 0
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos) ; nc = 1 ; cb(1) = e ; co(1) = ro
+               if ( pos > this % lnPtr(l) ) then
+                  nc = nc + 1 ; cb(nc) = this % lnElem(pos-1) ; co(nc) = ro - (A % BlockIdx(cb(nc)+1) - A % BlockIdx(cb(nc)))
+               end if
+               if ( pos < this % lnPtr(l+1) - 1 ) then
+                  nc = nc + 1 ; cb(nc) = this % lnElem(pos+1) ; co(nc) = ro + (A % BlockIdx(e+1) - A % BlockIdx(e))
+               end if
+               do ii = A % BlockIdx(e), A % BlockIdx(e+1) - 1
+                  ir = ro + ii - A % BlockIdx(e) + 1
+                  do k = A % Rows(ii), A % Rows(ii+1) - 1
+                     do q = 1, nc
+                        if ( (A % Cols(k) >= A % BlockIdx(cb(q))) .and. (A % Cols(k) < A % BlockIdx(cb(q)+1)) ) then
+                           jc = co(q) + A % Cols(k) - A % BlockIdx(cb(q)) + 1
+                           this % lnAB(l) % M(kd + ir - jc, jc) = this % lnAB(l) % M(kd + ir - jc, jc) + A % Values(k)
+                        end if
+                     end do
+                  end do
+               end do
+               ro = ro + A % BlockIdx(e+1) - A % BlockIdx(e)
+            end do
+            call dgbtrf(n, n, this % lnAB(l) % kl, this % lnAB(l) % ku, this % lnAB(l) % M, size(this % lnAB(l) % M,1), &
+                        this % lnAB(l) % piv, info)
+            if ( info /= 0 ) then
+               write(STD_OUT,'(A,I0,A,I0)') 'LineSetup: dgbtrf failed on line ', l, ', info = ', info
+               error stop
+            end if
+         end do
+#else
+!        Without LAPACK: block Thomas with explicit inverses (unstable for strongly coupled lines)
+         if ( .not. allocated(this % lnSinv) ) allocate( this % lnSinv(nel), this % lnL(nel), this % lnG(nel) )
+         do l = 1, this % nLines
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e  = this % lnElem(pos)
+               n  = A % BlockIdx(e+1) - A % BlockIdx(e)
+               allocate( Dk(n,n) )
+               call GetBlock(A, e, e, Dk)
+               if ( pos > this % lnPtr(l) ) then
+                  ep = this % lnElem(pos-1)
+                  if ( allocated(this % lnL(pos) % M) ) deallocate(this % lnL(pos) % M)
+                  allocate( this % lnL(pos) % M(n, A % BlockIdx(ep+1) - A % BlockIdx(ep)) )
+                  call GetBlock(A, e, ep, this % lnL(pos) % M)
+                  Dk = Dk - matmul( this % lnL(pos) % M, this % lnG(pos-1) % M )
+               end if
+               if ( allocated(this % lnSinv(pos) % M) ) deallocate(this % lnSinv(pos) % M)
+               allocate( this % lnSinv(pos) % M(n,n) )
+               call LUInverse(Dk, this % lnSinv(pos) % M)
+               deallocate( Dk )
+               if ( pos < this % lnPtr(l+1) - 1 ) then
+                  en = this % lnElem(pos+1)
+                  allocate( Uk(n, A % BlockIdx(en+1) - A % BlockIdx(en)) )
+                  call GetBlock(A, e, en, Uk)
+                  if ( allocated(this % lnG(pos) % M) ) deallocate(this % lnG(pos) % M)
+                  allocate( this % lnG(pos) % M(n, size(Uk,2)) )
+                  this % lnG(pos) % M = matmul( this % lnSinv(pos) % M, Uk )
+                  deallocate( Uk )
+               end if
+            end do
+         end do
+#endif
+         call system_clock(t2)
+         write(STD_OUT,'(A,F8.2,A,F8.2,A)') '   Block-Line: lines ', real(t1-t0,RP)/rate, ' s, factorization ', &
+                                            real(t2-t1,RP)/rate, ' s'
+         if ( this % lineDump ) call LineCheck(A)
+         class default
+            error stop 'LineSetup: the Block-Line preconditioner needs a CSR matrix'
+         end select
+
+      contains
+
+         subroutine LineCheck(A)
+!           Self-test: y = T x with T the line block-tridiagonal part of A, then x' = P^{-1} y must equal x
+            type(csrMat_t), intent(in) :: A
+            real(kind=RP), allocatable :: x(:), y(:), z(:)
+            integer :: ll, pp, ee, rr, kk, cb(3), nc, q
+            allocate( x(A % num_of_Rows), y(A % num_of_Rows), z(A % num_of_Rows) )
+            call random_number(x) ; y = 0.0_RP
+            do ll = 1, this % nLines
+               do pp = this % lnPtr(ll), this % lnPtr(ll+1) - 1
+                  ee = this % lnElem(pp) ; nc = 1 ; cb(1) = ee
+                  if ( pp > this % lnPtr(ll) )     then ; nc = nc + 1 ; cb(nc) = this % lnElem(pp-1) ; end if
+                  if ( pp < this % lnPtr(ll+1)-1 ) then ; nc = nc + 1 ; cb(nc) = this % lnElem(pp+1) ; end if
+                  do rr = A % BlockIdx(ee), A % BlockIdx(ee+1) - 1
+                     do kk = A % Rows(rr), A % Rows(rr+1) - 1
+                        do q = 1, nc
+                           if ( (A % Cols(kk) >= A % BlockIdx(cb(q))) .and. (A % Cols(kk) < A % BlockIdx(cb(q)+1)) ) &
+                              y(rr) = y(rr) + A % Values(kk) * x(A % Cols(kk))
+                        end do
+                     end do
+                  end do
+               end do
+            end do
+            call this % PC_BlockLine_Ax(y, z)
+            write(STD_OUT,'(A,ES10.3)') '   Block-Line self-test |P^{-1} T x - x| / |x| = ', &
+                                        sqrt(sum((z-x)**2)) / sqrt(sum(x**2))
+            do ll = 1, this % nLines
+               if ( this % lnPtr(ll+1) - this % lnPtr(ll) < 2 ) cycle
+               ee = this % lnElem(this % lnPtr(ll))
+               write(STD_OUT,'(A,I0,A,I0,A,ES10.3)') '      line ', ll, ' length ', this % lnPtr(ll+1) - this % lnPtr(ll), &
+                  ' err (first element) ', sqrt(sum( (z(A % BlockIdx(ee):A % BlockIdx(ee+1)-1) - x(A % BlockIdx(ee):A % BlockIdx(ee+1)-1))**2 ))
+            end do
+         end subroutine LineCheck
+
+         subroutine LUInverse(Ain, Ainv)
+!           Ainv = Ain^{-1} through the LU factors (no LAPACK needed)
+            real(kind=RP), intent(in)  :: Ain(:,:)
+            real(kind=RP), intent(out) :: Ainv(:,:)
+            real(kind=RP) :: ALU(size(Ain,1),size(Ain,1)), ec(size(Ain,1))
+            integer       :: piv(size(Ain,1)), c
+            call ComputeLU(Ain, ALU, piv)
+            do c = 1, size(Ain,1)
+               ec = 0.0_RP ; ec(c) = 1.0_RP
+               call SolveLU(ALU, piv, Ainv(:,c), ec)
+            end do
+         end subroutine LUInverse
+
+         subroutine Grow(seed, avoid, list, nlist)
+!           Extends a line from seed, away from element "avoid", through dominant unassigned links
+            integer, intent(in)    :: seed, avoid
+            integer, intent(inout) :: list(:), nlist
+            integer :: cur, prev, best, nb2, jj, kk
+            real(kind=RP) :: wbest, wother, w1, w2
+            cur = seed ; prev = avoid
+            do
+               best = 0 ; wbest = 0.0_RP ; wother = 0.0_RP
+               do nb2 = 1, nNb(cur)
+                  jj = nbr(nb2,cur)
+                  if ( jj == prev ) cycle
+                  if ( w(nb2,cur) > wbest ) then
+                     wother = wbest ; wbest = w(nb2,cur) ; best = nb2
+                  else if ( w(nb2,cur) > wother ) then
+                     wother = w(nb2,cur)
+                  end if
+               end do
+               if ( best == 0 ) exit
+               jj = nbr(best,cur)
+               if ( assigned(jj) /= 0 ) exit
+               if ( wbest < this % lineRatio * wother ) exit
+!              the link must be one of the two strongest of jj (no branching into jj)
+               w1 = 0.0_RP ; w2 = 0.0_RP
+               do kk = 1, nNb(jj)
+                  if ( w(kk,jj) > w1 ) then
+                     w2 = w1 ; w1 = w(kk,jj)
+                  else if ( w(kk,jj) > w2 ) then
+                     w2 = w(kk,jj)
+                  end if
+               end do
+               if ( wbest < w2 * (1.0_RP - 1.0e-12_RP) ) exit
+               nlist = nlist + 1 ; list(nlist) = jj
+               assigned(jj) = this % nLines
+               prev = cur ; cur = jj
+            end do
+         end subroutine Grow
+
+         subroutine GetBlock(A, i, j, M)
+            type(csrMat_t), intent(in)  :: A
+            integer       , intent(in)  :: i, j
+            real(kind=RP) , intent(out) :: M(:,:)
+            integer :: r, ll, c0, c1
+            M = 0.0_RP
+            c0 = A % BlockIdx(j) ; c1 = A % BlockIdx(j+1) - 1
+            do r = A % BlockIdx(i), A % BlockIdx(i+1) - 1
+               do ll = A % Rows(r), A % Rows(r+1) - 1
+                  if ( (A % Cols(ll) >= c0) .and. (A % Cols(ll) <= c1) ) then
+                     M(r - A % BlockIdx(i) + 1, A % Cols(ll) - c0 + 1) = M(r - A % BlockIdx(i) + 1, A % Cols(ll) - c0 + 1) &
+                                                                        + A % Values(ll)   ! the CSR may hold repeated entries
+                  end if
+               end do
+            end do
+         end subroutine GetBlock
+
+      end subroutine LineSetup
+
+      subroutine DumpLines(this)
+!        lines.dat: one line per element: line number, position, element, centroid x y z
+         implicit none
+         class(MatFreeGMRES_t), intent(in) :: this
+         integer :: l, pos, e, fid
+         real(kind=RP) :: xc(3)
+         open(newunit = fid, file = 'lines.dat', status = 'replace')
+         do l = 1, this % nLines
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos)
+               associate( x => this % p_sem % mesh % elements(e) % geom % x )
+               xc(1) = sum(x(1,:,:,:)) / size(x(1,:,:,:))
+               xc(2) = sum(x(2,:,:,:)) / size(x(2,:,:,:))
+               xc(3) = sum(x(3,:,:,:)) / size(x(3,:,:,:))
+               end associate
+               write(fid,'(3(I0,1X),3(ES14.6,1X))') l, pos - this % lnPtr(l) + 1, e, xc
+            end do
+         end do
+         close(fid)
+      end subroutine DumpLines
+
+      subroutine PC_BlockLine_Ax(this, v, Pv)
+!        Pv = (line block-tridiagonal part of A)^{-1} v
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP)        , intent(in)    :: v(:)
+         real(kind=RP)        , intent(out)   :: Pv(:)
+         integer :: l, pos, e, ep, en, r0, r1, p0, p1
+#ifdef HAS_LAPACK
+         integer :: ro, info
+         real(kind=RP), allocatable :: b(:)
+         external :: dgbtrs, dgetrs
+#endif
+         select type (A => this % BlockA)
+         type is (csrMat_t)
+#ifdef HAS_LAPACK
+         do l = 1, this % nLines
+            allocate( b(this % lnAB(l) % n) )
+            ro = 0
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos) ; r0 = A % BlockIdx(e) ; r1 = A % BlockIdx(e+1) - 1
+               b(ro+1:ro+r1-r0+1) = v(r0:r1) ; ro = ro + r1 - r0 + 1
+            end do
+            if ( this % lnAB(l) % kl < 0 ) then
+               call dgetrs('N', this % lnAB(l) % n, 1, this % lnAB(l) % M, this % lnAB(l) % n, this % lnAB(l) % piv, &
+                           b, this % lnAB(l) % n, info)
+            else
+               call dgbtrs('N', this % lnAB(l) % n, this % lnAB(l) % kl, this % lnAB(l) % ku, 1, this % lnAB(l) % M, &
+                           size(this % lnAB(l) % M,1), this % lnAB(l) % piv, b, this % lnAB(l) % n, info)
+            end if
+            ro = 0
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos) ; r0 = A % BlockIdx(e) ; r1 = A % BlockIdx(e+1) - 1
+               Pv(r0:r1) = b(ro+1:ro+r1-r0+1) ; ro = ro + r1 - r0 + 1
+            end do
+            deallocate( b )
+         end do
+#else
+         do l = 1, this % nLines
+!           forward elimination: y_k = S_k^{-1} (v_k - L_k y_{k-1})
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos) ; r0 = A % BlockIdx(e) ; r1 = A % BlockIdx(e+1) - 1
+               if ( pos > this % lnPtr(l) ) then
+                  ep = this % lnElem(pos-1) ; p0 = A % BlockIdx(ep) ; p1 = A % BlockIdx(ep+1) - 1
+                  Pv(r0:r1) = matmul( this % lnSinv(pos) % M, v(r0:r1) - matmul(this % lnL(pos) % M, Pv(p0:p1)) )
+               else
+                  Pv(r0:r1) = matmul( this % lnSinv(pos) % M, v(r0:r1) )
+               end if
+            end do
+!           back substitution: x_k = y_k - G_k x_{k+1}
+            do pos = this % lnPtr(l+1) - 2, this % lnPtr(l), -1
+               e  = this % lnElem(pos)   ; r0 = A % BlockIdx(e)  ; r1 = A % BlockIdx(e+1) - 1
+               en = this % lnElem(pos+1) ; p0 = A % BlockIdx(en) ; p1 = A % BlockIdx(en+1) - 1
+               Pv(r0:r1) = Pv(r0:r1) - matmul( this % lnG(pos) % M, Pv(p0:p1) )
+            end do
+         end do
+#endif
+         end select
+      end subroutine PC_BlockLine_Ax
+
+      subroutine SortRealDescending(a, idx)
+!        idx such that a(idx) is descending (merge sort, stable)
+         implicit none
+         real(kind=RP), intent(in)  :: a(:)
+         integer      , intent(out) :: idx(:)
+         integer, allocatable :: tmp(:)
+         integer :: i
+         do i = 1, size(a) ; idx(i) = i ; end do
+         allocate( tmp(size(a)) )
+         call msort(1, size(a))
+      contains
+         recursive subroutine msort(lo, hi)
+            integer, intent(in) :: lo, hi
+            integer :: mid, i, j, k
+            if ( hi <= lo ) return
+            mid = (lo + hi) / 2
+            call msort(lo, mid) ; call msort(mid+1, hi)
+            i = lo ; j = mid + 1 ; k = lo
+            do while ( (i <= mid) .and. (j <= hi) )
+               if ( a(idx(i)) >= a(idx(j)) ) then
+                  tmp(k) = idx(i) ; i = i + 1
+               else
+                  tmp(k) = idx(j) ; j = j + 1
+               end if
+               k = k + 1
+            end do
+            do while ( i <= mid ) ; tmp(k) = idx(i) ; i = i + 1 ; k = k + 1 ; end do
+            do while ( j <= hi  ) ; tmp(k) = idx(j) ; j = j + 1 ; k = k + 1 ; end do
+            idx(lo:hi) = tmp(lo:hi)
+         end subroutine msort
+      end subroutine SortRealDescending
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
