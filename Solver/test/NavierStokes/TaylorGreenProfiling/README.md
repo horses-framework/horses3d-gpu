@@ -246,7 +246,7 @@ Treat the answer as a list of hypotheses. Check every number against the tables,
 | `info` | `info.txt`: commit, compiler and profiler versions, GPUs (`nvidia-smi`), Slurm job; the build log if `Solver/build_profile.log` exists |
 | `efficiency` | `--repeats` plain runs: `Solver efficiency`, preprocessing and simulation time, and GPU memory and utilization sampled by `nvidia-smi` with the peak per GPU |
 | `acctime` | the `NVCOMPILER_ACC_TIME` summary of every rank |
-| `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies) |
+| `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI, NVTX ranges if the build has them) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies) |
 | `memory` | the run with the GPU memory graph (whole run, `NVCOMPILER_ACC_MEM_MANAGE=0`) |
 | `gpumetrics` | SM, memory bandwidth and other hardware metrics of all GPUs over time; needs counter access, like `ncu` |
 | `kernels` | Nsight Compute (`--set full`) on rank 0 for the `--top-kernels` most expensive kernels of the timeline |

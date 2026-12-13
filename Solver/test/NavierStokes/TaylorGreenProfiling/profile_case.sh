@@ -256,7 +256,7 @@ if has_mode timeline; then
       note "timeline skipped: nsys not found"
    else
       mkdir -p "$OUT/timeline"
-      trace=cuda,openacc,osrt
+      trace=cuda,openacc,osrt,nvtx   # nvtx: phase ranges of PROFILE=YES builds that have them
       (( NP > 1 )) && trace+=,mpi
       run_solver timeline all -- "$NSYS" profile -o "$OUT/timeline/tgv_rank%r" --trace="$trace" \
                  --capture-range=cudaProfilerApi --capture-range-end=stop --force-overwrite=true
