@@ -90,15 +90,19 @@ find_tool() {
    for dir in "$@"; do
       [[ -x "$dir/$name" ]] && { echo "$dir/$name"; return; }
    done
+   # Last resort: anywhere under the SDK's profilers folder
+   [[ -d "${NVHPC_ROOT:-}/profilers" ]] && \
+      find -L "$NVHPC_ROOT/profilers" -maxdepth 4 -type f -name "$name" -perm -u+x 2> /dev/null | sort | head -n 1
 }
 NSYS=$(find_tool nsys "${NVHPC_ROOT:-/nonexistent}/profilers/Nsight_Systems/bin" \
                       "${NVHPC_ROOT:-/nonexistent}/profilers/Nsight_Systems/target-linux-x64")
 NCU=$(find_tool ncu "${NVHPC_ROOT:-/nonexistent}/profilers/Nsight_Compute")
 
-# Folder of libcupti.so, needed by NVCOMPILER_ACC_TIME
+# Folder of libcupti.so, needed by NVCOMPILER_ACC_TIME. Prefer the default CUDA
+# of the SDK, then its newest CUDA version.
 CUPTI_DIR=
 for d in "${NVHPC_CUDA_HOME:-/nonexistent}/extras/CUPTI/lib64" "${CUDA_HOME:-/nonexistent}/extras/CUPTI/lib64" \
-         "${NVHPC_ROOT:-/nonexistent}"/cuda/*/extras/CUPTI/lib64; do
+         $(ls -d "${NVHPC_ROOT:-/nonexistent}"/cuda/*/extras/CUPTI/lib64 2> /dev/null | sort -rV); do
    [[ -e "$d/libcupti.so" ]] && { CUPTI_DIR=$d; break; }
 done
 
@@ -203,6 +207,8 @@ if has_mode info; then
       echo; echo "== uname";      uname -a
       echo; echo "== nvfortran";  nvfortran --version 2>&1 | sed '/^$/d'
       echo; echo "== mpirun";     mpirun --version 2>&1 | head -2
+      echo; echo "== profilers in the SDK"; ls -d "${NVHPC_ROOT:-/nonexistent}"/profilers/*/ 2>&1
+      echo "nsys=$NSYS ncu=$NCU cupti=$CUPTI_DIR"
       echo; echo "== nsys";       [[ -n "$NSYS" ]] && "$NSYS" --version 2>&1
       echo; echo "== ncu";        [[ -n "$NCU" ]] && "$NCU" --version 2>&1 | tail -1
       echo; echo "== nvidia-smi"; nvidia-smi --query-gpu=index,name,memory.total,driver_version,clocks.max.sm,clocks.max.mem \
