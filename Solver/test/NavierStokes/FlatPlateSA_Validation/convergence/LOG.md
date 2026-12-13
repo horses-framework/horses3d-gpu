@@ -14,6 +14,34 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 32. Why p-MG loses to Block-Jacobi: one smoothing sweep is far too little (2026-12-13)
+* SER sets one global dt; JFNK + p-MG is one Newton step per dt with p-MG preconditioning GMRES, the coarse matrix
+  carries the same I/dt shift. GMRES stops at rel. tol min(0.5 ||F||, 0.1), so the preconditioner also changes the
+  nonlinear path: in the 2 h runs the p-MG runs sat at dt ~1e-4 (median 8e-5 for 4->0 LU) vs 4e-2 for Block-Jacobi,
+  with fewer GMRES its per step only because dt was small.
+* One Newton step at fixed dt = 5e-2 from the BR2 Block-Jacobi state at 2 h (B2W_P step 3450), 1 core (2 runs sharing 4 cores):
+
+  | preconditioner | GMRES its | Newton step [s] |
+  |---|---|---|
+  | Block-Jacobi | 28 | 14 |
+  | p-MG 4->0, 1+1 BJ sweeps (default), GMRES+GAMG 1e-2 at p=0 | 298 | 180 |
+  | same, LU at p=0 | >300 (not converged) | |
+  | 2+2 sweeps | 144 | 146 |
+  | 3+3 sweeps | 23 | 40 |
+  | 5+5 sweeps | 15 | 38 |
+
+  The coarse solve is not the problem: the inner right-preconditioned GMRES+GAMG reaches 1e-2 in 2-7 its. GAMG
+  hierarchy: 4032 -> 427 -> 174 -> 70 -> 27 rows (5 levels, operator complexity 1.09), plain aggregation
+  (agg_nsmooths 0, threshold 0.02, sym graph), Richardson + ILU(0) 1 sweep per level, LU on 27 rows; no block size
+  given (scalar aggregation of a 6-equation system).
+* The restriction is the L2 projection (quadrature-weighted transpose of the prolongation), not point injection.
+* With 1+1 undamped Block-Jacobi sweeps the two-level cycle is much worse than Block-Jacobi alone: the stationary BJ
+  sweep does not damp the error the p=0 space cannot represent, and the coarse correction adds error. With >= 3 sweeps
+  the cycle beats BJ in iterations (15-23 vs 28) but not in time: every sweep after the first needs a matrix-free
+  residual evaluation, so a 5+5 cycle costs ~11 fine residual evaluations per GMRES iteration vs 1 for BJ.
+* Consequence for the fine smoother: it must be cheaper per sweep (no full residual evaluation per sweep, or a stored
+  operator), damped, or Krylov-accelerated; and every reported p-MG result (1+1 sweeps) is a lower bound.
+
 ### 31. BR2 (merged from arr/jacobian_jfnk_rans): Jacobian tests, a boundary fix, and all solvers rerun (2026-12-13)
 * Merged origin/arr/jacobian_jfnk_rans into arr/rans_jacobians (0397a5a8, 29c5e307), then into this branch (4cf1de67). The BR2
   analytical Jacobian was compiled out with Spalart-Allmaras (`#ifndef SPALARTALMARAS` guards, also around the BR1 lifting
