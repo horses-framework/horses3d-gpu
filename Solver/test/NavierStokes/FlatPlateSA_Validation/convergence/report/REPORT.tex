@@ -1046,6 +1046,55 @@ stiff wall rows, which GMRES with Block-Jacobi absorbs. No multigrid result on R
 merged Jacobian matters.
 
 %==================================================================================================
+\section{BR2: matching discretizations on all multigrid levels}\label{sec:br2}
+%==================================================================================================
+The base branch now provides BR2 and its analytical Jacobian. BR2 is compact, so the $N=4$ fine level and the $p=0$, $2$ coarse
+levels use the same scheme (with BR1 and IP they did not). Penalty $\eta=2$ (default; $\eta=6$ was worse).
+
+\paragraph{Jacobian and a boundary fix.} The BR2 Jacobian was compiled out with Spalart--Allmaras; with the guards removed, five new
+unit tests (box, warped LGL, wall model, $p=0$) pass: flow blocks $\le2\times10^{-7}$, SA rows $\le10^{-7}$. The FreeSlipWall boundary
+did not set the SA variable of the exterior state; BR1 is unaffected (bit-identical), BR2 and IP with boundary penalty change
+upstream of the plate. Restarted from BR1 states, BR2 starts with residuals $10^5$ times larger: a genuine scheme difference at the
+leading edge and wall elements, not a bug (Fig.~\ref{fig:br2restart}). Converged drag agrees with BR1 to $0.5\,\%$ (M1) and
+$0.03\,\%$ (R1).
+
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{br2_restart.png}
+\caption{Block-Jacobi + SER restarted at $N=4$ from BR1 states, 1\,h: BR2 ($\eta=2,6$) vs BR1.}\label{fig:br2restart}
+\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{br2_startup.png}
+\caption{M1 from uniform flow: BR2 RK start-up at $N=1$ (1204\,s, BR1 1309\,s) and protocol P, vs BR1.}\label{fig:br2startup}
+\end{figure}
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{br2_methods.png}
+\caption{All implicit methods with BR2 on every level, from the same $N=1$ start-up state (M1, one core each, $\approx2$\,h), and
+BR2 vs the earlier BR1/IP runs of the same method.}\label{fig:br2methods}
+\end{figure}
+
+\paragraph{All methods from the $N=1$ start-up} (Fig.~\ref{fig:br2methods}; values at $\approx2$\,h):
+\begin{center}\small
+\begin{tabular}{lcccl}
+\toprule
+method (BR2 on all levels) & x-mom & SA & drag$\times10^3$ & earlier run (x-mom, SA, drag$\times10^3$)\\
+\midrule
+Block-Jacobi, protocol P & 0.10 & 6.7 & 2.919 & BR1: $2.5\times10^{-4}$, 0.36, 2.918\\
+JFNK + $p$-MG $4\to0$, LU & 0.81 & 288 & 3.103 & IP: 2.6, 281, 3.120\\
+JFNK + $p$-MG $4\to0$, GMRES+AMG $10^{-2}$ & 393 & $6\times10^3$ & 3.458 & ($\Delta t\to2\times10^{-6}$)\\
+JFNK + $p$-MG $4\to2\to0$, LU & 10.2 & 294 & 3.005 & \\
+JFNK + $p$-MG $4\to2\to0$, GMRES+AMG $10^{-2}$ & 12.7 & 297 & 3.001 & \\
+JFNK + $p$-MG $4\to2\to0$, GMRES+AMG $10^{-4}$ & 0.88 & 283 & 3.107 & \\
+FAS-JFNK $4\to0$, GAMG at $p=0$ & 0.70 & 156 & 2.970 & IP: $7.1\times10^{-2}$, 0.87, 2.919\\
+\bottomrule
+\end{tabular}
+\end{center}
+Matching discretizations do not rescue the $p$-multigrid-preconditioned JFNK: every such run (BR2 or IP, two or three levels, LU or
+several AMG iterations at $p=0$) stalls with the SA residual at 280--300 and the drag 3--6\,\% high, i.e.\ the SA transient is
+not advanced. A more accurate coarse solve does not help ($4\to0$ with AMG diverged; $4\to2\to0$ at $10^{-4}$ equals LU). Block-Jacobi
+remains the best method, but with BR2 its x-momentum residual at 2\,h is $\sim400$ times that of BR1. The bottleneck is the fine
+level (smoother and the stiff SA transient), not the coarse solve.
+
+%==================================================================================================
 \section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}
 %==================================================================================================
 Implicit finite-volume RANS codes (e.g.\ OpenFOAM, Fluent) typically converge a 2D flat plate in minutes on

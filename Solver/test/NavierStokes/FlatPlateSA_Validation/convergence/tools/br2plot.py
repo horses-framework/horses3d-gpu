@@ -1,11 +1,14 @@
 """Residual vs wall time, BR2 vs BR1 (Block-Jacobi + SER, 1 core).
 
-    python3 br2plot.py <scratch cmp3 dir> <out_restart.png> <out_startup.png>
+    python3 br2plot.py <scratch cmp3 dir> <out_restart.png> <out_startup.png> [<out_methods.png>]
 
 Figure 1: runs restarted at N = 4 from BR1 states (M1 from L_bj, R1 from the BR1 plateau).
 Figure 2: M1 whole runs from uniform flow. The BR2 runs include their N = 1 (or N = 0) start-up;
 the BR1 run P restarts from the N = 1 RK start-up state, so its curve is preceded by that start-up
-(run A_M1 in <cmp3>/../cmp2, stage 1, the first 1309 s).
+(run A_M1 in <cmp3>/../cmp2, stage 1, the first 1309 s). Run B2SUP_M1 is the BR2 counterpart: BR2 RK
+start-up (B2P_M1 to step 1800, 864 s, then B2SU_M1 to step 3000, 340 s) followed by protocol P.
+Figure 3: every method restarted from the BR1 N = 1 start-up state (F1_M1_bj), BR2 on all levels;
+left all BR2 methods, right BR2 against the earlier BR1/IP runs of the same method.
 """
 import sys
 sys.path.insert(0, sys.argv[0].rsplit('/', 1)[0])
@@ -71,7 +74,8 @@ runs = [('BR1, RK at N = 1 → 40 SER at N = 2 → N = 4 (P)', ['P_M1_n2'], ('ru
         ('BR2 η = 6, same protocol', ['B2P6_M1'], ('run.log',), BR2_6, '-', 0.0),
         ('BR2 η = 2, SER at N = 1 → N = 2 → N = 4', ['B2S1_M1'], ('run.log',), BR2, '--', 0.0),
         ('BR2 η = 6, SER at N = 1 → N = 2 → N = 4', ['B2S16_M1'], ('run.log',), BR2_6, '--', 0.0),
-        ('BR2 η = 2, SER at N = 0 → N = 2 → N = 4', ['B2S0_M1'], ('run0.log', 'run2.log', 'run.log'), BR2_0, '--', 0.0)]
+        ('BR2 η = 2, SER at N = 0 → N = 2 → N = 4', ['B2S0_M1'], ('run0.log', 'run2.log', 'run.log'), BR2_0, '--', 0.0),
+        ('BR2 η = 2, BR2 RK at N = 1 → protocol P', ['B2SU_M1', 'B2SUP_M1'], ('run.log',), '#ec4647', '-', 864.0)]
 for lab, dirs, logs, col, ls, sh in runs:
     T, XM, TU = chain(dirs, logs)
     T2 = [t for t in T if t + sh <= 7300]; n = len(T2)
@@ -87,3 +91,31 @@ axs[0].legend(frameon=False, fontsize=8)
 fig.suptitle('Flat plate RANS-SA, M1: whole runs from uniform flow, Block-Jacobi + SER (dots: last value so far)',
              x=0.01, ha='left', fontsize=11)
 fig.tight_layout(); fig.savefig(sys.argv[3], dpi=150)
+
+# ---- Figure 3: all methods from the BR1 N = 1 start-up state ---------------------------------------
+if len(sys.argv) > 4:
+    M = [('Block-Jacobi (protocol P)', '#257de0', ['B2W_P'], ('run.log',), ['P_M1_n2'], 'BR1'),
+         ('JFNK + p-MG 4→0, LU at p = 0', '#f47230', ['B2W_PMG0lu'], ('run.log',), ['RPMG0IP_M1'], 'IP'),
+         ('JFNK + p-MG 4→0, GMRES+AMG 1e-2 at p = 0', '#f2a600', ['B2W_PMG0gk'], ('run.log',), None, ''),
+         ('JFNK + p-MG 4→2→0, LU at p = 0', '#00b894', ['B2W_ML3lu'], ('run2.log', 'run.log'), None, ''),
+         ('JFNK + p-MG 4→2→0, GMRES+AMG 1e-2', '#008a17', ['B2W_ML3gk'], ('run2.log', 'run.log'), None, ''),
+         ('JFNK + p-MG 4→2→0, GMRES+AMG 1e-4', '#ee7fac', ['B2W_ML3gk4'], ('run2.log', 'run.log'), None, ''),
+         ('FAS-JFNK 4→0, GAMG at p = 0', '#6a4ce2', ['B2W_JF'], ('run.log',), ['RJFIP_M1'], 'IP')]
+    fig, axs = plt.subplots(2, 2, figsize=(13, 8), sharex=True, sharey='row')
+    for lab, col, dirs, logs, ref, rs in M:
+        T, XM, TU = chain(dirs, logs)
+        draw(axs[0, 0], T, XM, col, '-', lab); draw(axs[1, 0], T, TU, col, '-', lab)
+        if ref:
+            draw(axs[0, 1], T, XM, col, '-', lab + ', BR2'); draw(axs[1, 1], T, TU, col, '-', lab)
+            T, XM, TU = chain(ref)
+            T2 = [t for t in T if t <= 7300]; n = len(T2)
+            draw(axs[0, 1], T2, XM[:n], col, ':', lab + ', ' + rs); draw(axs[1, 1], T2, TU[:n], col, ':', lab)
+    axs[0, 0].set_title('BR2 on all levels', fontsize=10, loc='left')
+    axs[0, 1].set_title('BR2 (solid) vs earlier BR1 / IP runs (dotted)', fontsize=10, loc='left')
+    for c in range(2):
+        style(axs[0, c], 'max residual, x-momentum', '')
+        style(axs[1, c], 'max residual, turbulence (ρν̃)', 'wall time from the N = 1 start-up state [h] (1 core)')
+    axs[0, 0].legend(frameon=False, fontsize=8); axs[0, 1].legend(frameon=False, fontsize=8)
+    fig.suptitle('Flat plate RANS-SA, M1, N = 4: implicit methods from the N = 1 start-up state (dots: end of the 2 h budget)',
+                 x=0.01, ha='left', fontsize=11)
+    fig.tight_layout(); fig.savefig(sys.argv[4], dpi=150)

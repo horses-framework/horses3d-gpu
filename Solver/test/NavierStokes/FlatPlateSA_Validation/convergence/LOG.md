@@ -14,6 +14,38 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 31. BR2 (merged from arr/jacobian_jfnk_rans): Jacobian tests, a boundary fix, and all solvers rerun (2026-12-13)
+* Merged origin/arr/jacobian_jfnk_rans into arr/rans_jacobians (0397a5a8, 29c5e307), then into this branch (4cf1de67). The BR2
+  analytical Jacobian was compiled out with Spalart-Allmaras (`#ifndef SPALARTALMARAS` guards, also around the BR1 lifting
+  terms); the guards are removed. New unit tests: NSSA_BR2, NSSA_BR2_WarpedLGL, NSSA_WallModel_BR2, P0_BR2, P0_WallModel_BR2.
+  All pass: flow blocks <= 2e-7; with this branch's SA-row check the BR2 SA rows agree to 1e-7 (diagonal) and 8e-8 (off).
+* Bug (7e57fa59): FreeSlipWall did not set the SA variable of the exterior FlowState (kept its initial value). BR1 is not
+  affected (it uses FlowGradVars) and is bit-identical after the fix; BR2 and IP with boundary penalty change in the
+  ReflectiveWall elements upstream of the plate (nu-tilde up to ~50 % near the leading edge).
+* BR2 vs BR1 is a genuine scheme difference near the leading edge and the wall elements, not a bug: BR2 states restarted
+  from BR1 states start with residuals 1e5 x larger (IP is larger still). Penalty eta = 2 (default) beats eta = 6.
+* Restarts from BR1 states (Block-Jacobi + SER, 1 h, `figs/br2_restart.png`): R1 BR2 reaches x-mom 1.5e-3 (BR1 plateau 3.2e-3)
+  with half the GMRES iterations; M1 from L_bj 0.92 (BR1 0.105). Drag M1 2.937e-3 vs 2.921e-3, R1 2.877e-3 vs 2.878e-3.
+* Start-up from uniform flow (`figs/br2_startup.png`): BR2 RK at N = 1 to step 3000 costs 1204 s (BR1 1309 s); then protocol P
+  reaches x-mom 0.10, drag 2.923e-3 at 2 h (BR1: 2.5e-3 at the same time). The SER-at-N = 1 and N = 0 start-ups rose to x-mom 1e2-2e3 within 5 min and were then lost to a container restart (inconclusive).
+* All implicit methods from the same N = 1 start-up state (F1_M1_bj), BR2 on every level, 1 core, ~2 h (`figs/br2_methods.png`):
+
+  | method | x-mom | SA | drag | earlier BR1/IP run |
+  |---|---|---|---|---|
+  | Block-Jacobi, protocol P | 1.0e-1 | 6.7 | 2.919e-3 | BR1 2.5e-4, 0.36, 2.918e-3 |
+  | JFNK + p-MG 4->0, LU at p=0 | 0.81 | 288 | 3.103e-3 | IP 2.6, 281, 3.120e-3 |
+  | JFNK + p-MG 4->0, GMRES+AMG (30 its, 1e-2) at p=0 | 393 | 6.4e3 | 3.458e-3 | dt collapsed to 2e-6 |
+  | JFNK + p-MG 4->2->0, LU at p=0 | 10.2 | 294 | 3.005e-3 | |
+  | JFNK + p-MG 4->2->0, GMRES+AMG 1e-2 | 12.7 | 297 | 3.001e-3 | |
+  | JFNK + p-MG 4->2->0, GMRES+AMG 1e-4 | 0.88 | 283 | 3.107e-3 | |
+  | FAS-JFNK 4->0, GAMG at p=0 | 0.70 | 156 | 2.970e-3 | IP 7.1e-2, 0.87, 2.919e-3 |
+
+  Matching BR2 discretizations on all levels do not rescue the p-MG-preconditioned JFNK: every p-MG run (BR2 or IP, two- or
+  three-level, LU or AMG at p=0) stalls with the SA residual at ~280-300 and drag 3.0-3.1e-3, i.e. the SA transient is not
+  advanced. Several AMG iterations at p=0 do not help (4->0 diverged; 4->2->0 1e-4 equals LU). Block-Jacobi remains the best,
+  but BR2 converges ~400 x slower than BR1 in the x-momentum residual at 2 h. Conclusion: the bottleneck is the fine-level
+  smoother / the SA transient, not the coarse solve. Next: pick the scheme and improve the fine smoother.
+
 ### 30. Merge of the upstream Jacobian-residual consistency changes; impact on the report (2026-12-11)
 * Merged origin/arr/rans_jacobians (72 commits) into arr/wall_model_jacobians (b8e045d; PR 181 now clean). Upstream makes the
   viscous Jacobian consistent with the solver: strong-form gradients with the metrics at the gradient node, Cartesian face-gradient
