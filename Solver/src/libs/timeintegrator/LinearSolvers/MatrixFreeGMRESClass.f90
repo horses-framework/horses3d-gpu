@@ -126,6 +126,8 @@ module MatrixFreeGMRESClass
       type(csrMat_t)                         :: pmgA
       type(PetscPC_t)                        :: pmgPC
       integer                                :: pmgPre = 1, pmgPost = 1
+      logical                                :: pmgLine = .FALSE.    ! "pmg smoother = line": element-line smoother (full CSR fine Jacobian)
+      real(kind=RP)                          :: pmgOmega = 1.0_RP    ! "pmg smoother damping"
       real(kind=RP)                          :: pmgAshift = 0.0_RP
       logical                                :: pmgAReady = .FALSE.
       integer, allocatable                   :: pmgFoff(:), pmgCoff(:)
@@ -377,21 +379,45 @@ contains
 #ifdef HAS_PETSC
                   if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "p-multigrid" preconditioner'
                   if ( this % withMPI ) error stop 'MatFreeGMRES: "p-multigrid" preconditioner is not implemented with MPI'
-                  allocate(DenseBlockDiagMatrix_t :: this % BlockA)
-                  allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
-                  nelem = sem % mesh % no_of_elements
-                  call this % BlockA     % construct (num_of_Blocks = nelem)
-                  call this % BlockPreco % construct (num_of_Blocks = nelem)
-                  allocate ( ndofelm(nelem) )
-                  do k = 1, nelem
-                     Nx = sem % mesh % elements(k) % Nxyz(1)
-                     Ny = sem % mesh % elements(k) % Nxyz(2)
-                     Nz = sem % mesh % elements(k) % Nxyz(3)
-                     ndofelm(k) = NCONS*(Nx+1)*(Ny+1)*(Nz+1)
-                  end do
-                  call this % BlockA     % PreAllocate(nnzs = ndofelm)
-                  call this % BlockPreco % PreAllocate(nnzs = ndofelm)
-                  deallocate ( ndofelm )
+                  if ( controlVariables % containsKey("pmg smoother") ) then
+                     select case ( trim(controlVariables % StringValueForKey("pmg smoother",LINE_LENGTH)) )
+                     case ('line')
+                        this % pmgLine = .TRUE.
+                     case ('block-jacobi')
+                        this % pmgLine = .FALSE.
+                     case default
+                        error stop 'MatFreeGMRES: "pmg smoother" must be "block-jacobi" or "line"'
+                     end select
+                  end if
+                  if ( controlVariables % containsKey("pmg smoother damping") ) &
+                     this % pmgOmega = controlVariables % doublePrecisionValueForKey("pmg smoother damping")
+                  if ( this % pmgLine ) then
+!                    element-line smoother: full CSR fine Jacobian, lines as in "Block-Line"
+                     allocate(csrMat_t :: this % BlockA)
+                     call this % BlockA % construct (num_of_Rows = DimPrb)
+                     if ( controlVariables % containsKey("line ratio") ) &
+                        this % lineRatio = controlVariables % doublePrecisionValueForKey("line ratio")
+                     if ( controlVariables % containsKey("line fixed") ) &
+                        this % lineFixed = controlVariables % logicalValueForKey("line fixed")
+                     if ( controlVariables % containsKey("line dump") ) &
+                        this % lineDump = controlVariables % logicalValueForKey("line dump")
+                  else
+                     allocate(DenseBlockDiagMatrix_t :: this % BlockA)
+                     allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
+                     nelem = sem % mesh % no_of_elements
+                     call this % BlockA     % construct (num_of_Blocks = nelem)
+                     call this % BlockPreco % construct (num_of_Blocks = nelem)
+                     allocate ( ndofelm(nelem) )
+                     do k = 1, nelem
+                        Nx = sem % mesh % elements(k) % Nxyz(1)
+                        Ny = sem % mesh % elements(k) % Nxyz(2)
+                        Nz = sem % mesh % elements(k) % Nxyz(3)
+                        ndofelm(k) = NCONS*(Nx+1)*(Ny+1)*(Nz+1)
+                     end do
+                     call this % BlockA     % PreAllocate(nnzs = ndofelm)
+                     call this % BlockPreco % PreAllocate(nnzs = ndofelm)
+                     deallocate ( ndofelm )
+                  end if
                   if ( controlVariables % containsKey("pmg pre smooths") ) &
                      this % pmgPre  = controlVariables % integerValueForKey("pmg pre smooths")
                   if ( controlVariables % containsKey("pmg post smooths") ) &
@@ -654,7 +680,12 @@ contains
                call PETScPC_Destroy(this % petscPC)
             case (PC_PMG)
                call this % BlockA % destruct
-               call this % BlockPreco % destruct
+               if ( this % pmgLine ) then
+                  if (allocated(this % lnSinv)) deallocate(this % lnSinv, this % lnL, this % lnG)
+                  if (allocated(this % lnAB))   deallocate(this % lnAB)
+               else
+                  call this % BlockPreco % destruct
+               end if
                call PETScPC_Destroy(this % pmgPC)
          end select
          
@@ -704,7 +735,11 @@ contains
          else if (this % Preconditioner == PC_PMG) then
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
-            call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            if ( this % pmgLine ) then
+               call this % LineSetup(buildLines = (.not. this % lineFixed) .or. (this % nLines == 0))
+            else
+               call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            end if
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
             call this % pmgA % shift( shift )
@@ -758,7 +793,11 @@ contains
             shift = MatrixShift(dt)
             if ( AlmostEqual(shift, this % Ashift) ) return
             call this % BlockA % shift( shift - this % Ashift )
-            call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            if ( this % pmgLine ) then
+               call this % LineSetup(buildLines = .FALSE.)
+            else
+               call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            end if
             this % Ashift = shift
             call this % pmgA % shift( shift - this % pmgAshift )
             call PETScPC_Update(this % pmgPC, this % pmgA, newPattern = .FALSE.)
@@ -1011,7 +1050,7 @@ contains
             case (PC_PMG)
                if ( present(ComputeA) ) then
                   if (ComputeA) then
-                     call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
+                     call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = (.not. this % pmgLine))
                      call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
                      call this % SetOperatorDt(dt)
                      ComputeA = .FALSE.
@@ -1019,7 +1058,7 @@ contains
                      call this % ReSetOperatorDt(dt)
                   end if
                else
-                  call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)
+                  call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = (.not. this % pmgLine))
                   call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
                   call this % SetOperatorDt(dt)
                end if
@@ -2179,8 +2218,8 @@ contains
                call this % MatrixAction(z, Az, ComputeTimeDerivative)
                r = v - Az
             end if
-            call this % PC_BlockJacobi_Ax(r, e)
-            z = z + e
+            call PMG_Smooth(r, e)
+            z = z + this % pmgOmega * e
          end do
 !
 !        Coarse correction
@@ -2211,9 +2250,21 @@ contains
          do it = 1, this % pmgPost
             call this % MatrixAction(z, Az, ComputeTimeDerivative)
             r = v - Az
-            call this % PC_BlockJacobi_Ax(r, e)
-            z = z + e
+            call PMG_Smooth(r, e)
+            z = z + this % pmgOmega * e
          end do
+
+      contains
+
+         subroutine PMG_Smooth(rr, ee)
+            real(kind=RP), intent(in)  :: rr(:)
+            real(kind=RP), intent(out) :: ee(:)
+            if ( this % pmgLine ) then
+               call this % PC_BlockLine_Ax(rr, ee)
+            else
+               call this % PC_BlockJacobi_Ax(rr, ee)
+            end if
+         end subroutine PMG_Smooth
 
       end subroutine PMG_Apply
 
