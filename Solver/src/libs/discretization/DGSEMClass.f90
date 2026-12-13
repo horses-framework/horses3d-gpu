@@ -822,7 +822,7 @@ Module DGSEMClass
             dcsi = 1.0_RP / abs(  NodalStorage(N(1)) % x(1) -  NodalStorage(N(1)) % x (0) )
 
          else
-            dcsi = 0.0_RP
+            dcsi = 0.5_RP   ! order 0: the "node spacing" is the element size (2 in reference coordinates)
 
          end if
 
@@ -830,7 +830,7 @@ Module DGSEMClass
             deta = 1.0_RP / abs( NodalStorage(N(2)) % x(1) - NodalStorage(N(2)) % x (0) )
 
          else
-            deta = 0.0_RP
+            deta = 0.5_RP   ! order 0: the "node spacing" is the element size (2 in reference coordinates)
 
          end if
 
@@ -838,7 +838,7 @@ Module DGSEMClass
             dzet = 1.0_RP / abs(  NodalStorage(N(3)) % x(1) -  NodalStorage(N(3)) % x (0) )
 
          else
-            dzet = 0.0_RP
+            dzet = 0.5_RP   ! order 0: the "node spacing" is the element size (2 in reference coordinates)
 
          end if
 

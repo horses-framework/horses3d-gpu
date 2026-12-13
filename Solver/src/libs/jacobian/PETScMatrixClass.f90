@@ -119,7 +119,7 @@ module PETScMatrixClass
       
       if (this % withMPI) then
          num_of_totalCols = num_of_totalRows
-         CALL MatSetSizes(this%A,num_of_Rows,PETSC_DECIDE,num_of_totalRows,num_of_totalRows,ierr) ! At the moment only for square matrices...
+         CALL MatSetSizes(this%A,num_of_Rows,num_of_Rows,num_of_totalRows,num_of_totalRows,ierr) ! square: local columns = local rows (uneven partitions)
          CALL CheckPetscErr(ierr,'error setting mat size')
          CALL MatSetType(this%A,MATMPIAIJ, ierr)                       
          CALL CheckPetscErr(ierr,'error in MatSetType')
@@ -145,7 +145,11 @@ module PETScMatrixClass
       call VecSetFromOptions(this % rowvec,ierr)                              ; call CheckPetscErr(ierr,'error setting Petsc vector options')
       
       call VecCreate(PETSC_COMM_WORLD,this % colvec,ierr)                     ; call CheckPetscErr(ierr,'error creating Petsc vector')
-      call VecSetSizes(this % colvec,PETSC_DECIDE,num_of_totalCols,ierr)    ; call CheckPetscErr(ierr,'error setting Petsc vector options')
+      if (this % withMPI) then
+         call VecSetSizes(this % colvec,this % num_of_Rows,num_of_totalCols,ierr) ; call CheckPetscErr(ierr,'error setting Petsc vector options')
+      else
+         call VecSetSizes(this % colvec,PETSC_DECIDE,num_of_totalCols,ierr)    ; call CheckPetscErr(ierr,'error setting Petsc vector options')
+      end if
       call VecSetFromOptions(this % colvec,ierr)                              ; call CheckPetscErr(ierr,'error setting Petsc vector options')
       
 #else

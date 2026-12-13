@@ -25,7 +25,19 @@ module EllipticIP
    public   IP_PenaltyParameter_acc
 #ifdef FLOW
    public   IP_RiemannSolver_acc
+   public   IP_BoundaryPenalty, IP_BoundarySigma, IP_TensorPenalty
 #endif
+
+!  "ip boundary penalty = .true.": Nitsche penalty -sigma_IP mu (Q - Q_ext) also on boundary faces
+!  (Q_ext: external state of the boundary condition). Without it, the boundary viscous flux is the
+!  interior viscous flux and the boundary values reach it only through the gradient lifting term.
+   logical       :: IP_BoundaryPenalty = .FALSE.
+!  "ip tensor penalty = .true.": penalty -sigma_IP {G(Q)}([[U]] x n).n (Hartmann & Houston), i.e. the
+!  viscous flux evaluated with the gradient replaced by the jump times the normal: no penalty on the
+!  continuity equation, and every equation penalised with its own diffusivity (needs gradient
+!  variables = state). Default: scalar penalty -sigma_IP mu [[Q]] on all conservative variables.
+   logical       :: IP_TensorPenalty   = .FALSE.
+   real(kind=RP) :: IP_BoundarySigma   = 1.0_RP
 
    integer, parameter   :: SIPG = -1
    integer, parameter   :: IIPG = 0
@@ -125,6 +137,11 @@ module EllipticIP
             self % sigma = 1.0_RP
 
          end if
+         IP_BoundarySigma = self % sigma
+         if ( controlVariables % containsKey("ip tensor penalty") ) &
+            IP_TensorPenalty = controlVariables % logicalValueForKey("ip tensor penalty")
+         if ( controlVariables % containsKey("ip boundary penalty") ) &
+            IP_BoundaryPenalty = controlVariables % logicalValueForKey("ip boundary penalty")
 !
 !        Request the interior penalty variant
 !        ------------------------------------
@@ -796,7 +813,23 @@ module EllipticIP
          integer           :: i, j, eq
          real(kind=RP)     :: penalty
 
-#ifdef NAVIERSTOKES
+#if defined(SPALARTALMARAS)
+!        RANS: total viscosity mu_NS(1) for the flow equations, SA diffusivity mu_NS(3) for IRHOTHETA
+         penalty = IP_PenaltyParameter_acc(f, sigma)
+
+         do j = 0, f % Nf(2) ;  do i = 0, f % Nf(1) ; do eq = 1, nEqn
+               flux (eq,i,j) = 0.5_RP * (f % storage(1) % unStar(eq,IX,i,j) + f % storage(2) % unStar(eq,IX,i,j)) * f % geom % normal(IX,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IY,i,j) + f % storage(2) % unStar(eq,IY,i,j)) * f % geom % normal(IY,i,j) + &
+                               0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + f % storage(2) % unStar(eq,IZ,i,j)) * f % geom % normal(IZ,i,j)
+               if ( eq == IRHOTHETA ) then
+                  flux(eq,i,j) = flux(eq,i,j) - penalty * 0.5_RP * (f % storage(1) % mu_NS(3,i,j) + f % storage(2) % mu_NS(3,i,j)) &
+                                                        * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+               else
+                  flux(eq,i,j) = flux(eq,i,j) - penalty * 0.5_RP * (f % storage(1) % mu_NS(1,i,j) + f % storage(2) % mu_NS(1,i,j)) &
+                                                        * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
+               end if
+         enddo ; enddo ; enddo
+#elif defined(NAVIERSTOKES)
          penalty = IP_PenaltyParameter_acc(f, sigma) * dimensionless % mu
 
          !$acc loop vector collapse(3)
@@ -865,6 +898,9 @@ flux )
          real(kind=RP)     :: flux_vecL(nEqn,NDIM)
          real(kind=RP)     :: flux_vecR(nEqn,NDIM)
          real(kind=RP)     :: delta, mu
+#if defined(SPALARTALMARAS)
+         real(kind=RP)     :: muB, kappaB, etaB, dmuB(nEqn), dkappaB(nEqn), detaB(nEqn)
+#endif
          
 
          call EllipticFlux(nEqn, nGradEqn, QLeft , U_xLeft , U_yLeft , U_zLeft, mu_left(1), mu_left(2), mu_left(3), flux_vecL )
@@ -872,7 +908,30 @@ flux )
 
          flux_vec = 0.5_RP * (flux_vecL + flux_vecR)
 
-#ifdef NAVIERSTOKES
+#if defined(SPALARTALMARAS)
+!        RANS: penalty with the local total viscosity (mu + mu_t) for the flow equations and the SA
+!        diffusivity (eta) for the turbulence variable. With the reference (laminar) viscosity the
+!        penalty is ~1e3 times too small inside the boundary layer and SIPG is unstable.
+         mu = 0.5_RP*(mu_left(1) + mu_right(1))
+         if ( IP_TensorPenalty ) then
+!           -sigma_IP {G} ([[Q]] n) . n, with G at the average state and viscosities
+            delta = self % PenaltyParameter(f)
+            Q   = 0.5_RP * (QLeft + QRight)
+            U_x = (QLeft - QRight) * nHat(IX)
+            U_y = (QLeft - QRight) * nHat(IY)
+            U_z = (QLeft - QRight) * nHat(IZ)
+!           Viscosities at the average state (not the average of the viscosities), so that the
+!           analytical Jacobian (IP_RiemannSolver_Jacobians) is exact
+            call SA_Viscosities(Q, muB, kappaB, etaB, dmuB, dkappaB, detaB)
+            call EllipticFlux(nEqn, nGradEqn, Q, U_x, U_y, U_z, muB, etaB, kappaB, flux_vecL)
+            flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) &
+                 - delta * (flux_vecL(:,IX) * nHat(IX) + flux_vecL(:,IY) * nHat(IY) + flux_vecL(:,IZ) * nHat(IZ))
+         else
+         flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * mu * (QLeft - QRight)
+         flux(IRHOTHETA) = flux(IRHOTHETA) + self % PenaltyParameter(f) * (mu - 0.5_RP*(mu_left(2) + mu_right(2))) &
+                                                                       * (QLeft(IRHOTHETA) - QRight(IRHOTHETA))
+         end if
+#elif defined(NAVIERSTOKES)
          flux = flux_vec(:,IX) * nHat(IX) + flux_vec(:,IY) * nHat(IY) + flux_vec(:,IZ) * nHat(IZ) - self % PenaltyParameter(f) * dimensionless % mu * (QLeft - QRight)
 #else
          mu = 0.5_RP*(mu_left(1) + mu_right(1))
@@ -907,6 +966,11 @@ flux )
          !--------------------------------------------
          real(kind=RP), DIMENSION(NCONS,NCONS,NDIM,NDIM) :: df_dgradq   ! Cartesian Jacobian tensor
          real(kind=RP), DIMENSION(NCONS,NCONS,NDIM)      :: dfdq_
+         real(kind=RP), DIMENSION(NCONS,NCONS,NDIM,NDIM) :: df_dgradqB  ! at the average state (tensor penalty)
+         real(kind=RP), DIMENSION(NCONS,NCONS,NDIM)      :: dfdqB
+         real(kind=RP), DIMENSION(NCONS)                 :: Qbar, Gjump
+         real(kind=RP)                                   :: muS, kappaS, etaS, dmuS(NCONS), dkappaS(NCONS), detaS(NCONS)
+         real(kind=RP)                                   :: mu1, kappa1, eta1, mu2, kappa2, eta2
          real(kind=RP), parameter :: SideSign(2) = (/ 1._RP, -1._RP /)
          real(kind=RP) :: mu, sigma
          integer :: i,j    ! Face coordinate counters
@@ -966,9 +1030,47 @@ flux )
 !              Penalty contribution (shifts dFStar_dq matrix)
 !              ----------------------------------------------
             
+#if defined(SPALARTALMARAS)
+               if ( IP_TensorPenalty ) then
+!                 Penalty -delta F(Qbar, G = (Q1 - Q2) x n) . n with Qbar = (Q1 + Q2)/2 and the viscosities at Qbar:
+!                 d/dQ_side = -delta [ +/- dF/dG(Qbar) n n + 1/2 dF/dQ(Qbar, G) . n ] (dFStar_dq stores minus the derivative)
+                  Qbar = 0.5_RP * (f % storage(1) % Q(:,i,j) + f % storage(2) % Q(:,i,j))
+                  Gjump = f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)
+                  call ViscousJacobian(Qbar, Gjump * nHat(IX), Gjump * nHat(IY), Gjump * nHat(IZ), df_dgradqB, dfdqB)
+                  do m = 1, NDIM ; do n = 1, NDIM
+                     dFStar_dq = dFStar_dq + SideSign(side) * self % PenaltyParameter(f) * f % geom % jacobian(i,j) &
+                                             * df_dgradqB(:,:,n,m) * nHat(n) * nHat(m)
+                  end do ; end do
+                  do m = 1, NDIM
+                     dFStar_dq = dFStar_dq + 0.5_RP * self % PenaltyParameter(f) * f % geom % jacobian(i,j) * dfdqB(:,:,m) * nHat(m)
+                  end do
+               else
+!              RANS: penalty with the local viscosities, evaluated at the current face states (the
+!              face storage mu_NS may hold the viscosities of the last residual evaluation)
+               call SA_Viscosities(f % storage(1) % Q(:,i,j), mu1, kappa1, eta1)
+               call SA_Viscosities(f % storage(2) % Q(:,i,j), mu2, kappa2, eta2)
+               sigma = self % PenaltyParameter(f) * 0.5_RP * (mu1 + mu2)
                do n = 1, NCONS
                   dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
                end do
+               dFStar_dq(IRHOTHETA,IRHOTHETA) = dFStar_dq(IRHOTHETA,IRHOTHETA) + SideSign(side) * f % geom % jacobian(i,j) &
+                    * self % PenaltyParameter(f) * ( 0.5_RP * (eta1 + eta2) - 0.5_RP * (mu1 + mu2) )
+!              Dependence of the face viscosities on this side's state: -sigma_IP [[Q]] (1/2) dmu/dQ (eta for rho*nuTilde)
+               call SA_Viscosities(f % storage(side) % Q(:,i,j), muS, kappaS, etaS, dmuS, dkappaS, detaS)
+               Gjump = f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)
+               do n = 1, NCONS
+                  if ( n == IRHOTHETA ) then
+                     dFStar_dq(n,:) = dFStar_dq(n,:) + 0.5_RP * self % PenaltyParameter(f) * f % geom % jacobian(i,j) * Gjump(n) * detaS
+                  else
+                     dFStar_dq(n,:) = dFStar_dq(n,:) + 0.5_RP * self % PenaltyParameter(f) * f % geom % jacobian(i,j) * Gjump(n) * dmuS
+                  end if
+               end do
+               end if
+#else
+               do n = 1, NCONS
+                  dFStar_dq(n,n) = dFStar_dq(n,n) + SideSign(side) * sigma * f % geom % jacobian(i,j)
+               end do
+#endif
                end associate
                
             end do              ; end do

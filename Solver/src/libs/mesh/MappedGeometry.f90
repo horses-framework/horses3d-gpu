@@ -62,7 +62,7 @@ Module MappedGeometryClass
 !
 !////////////////////////////////////////////////////////////////////////
 !
-   SUBROUTINE ConstructMappedGeometry( self, spAxi, spAeta, spAzeta, mapper )
+   RECURSIVE SUBROUTINE ConstructMappedGeometry( self, spAxi, spAeta, spAzeta, mapper )
       IMPLICIT NONE
 !
 !      ---------
@@ -103,6 +103,18 @@ Module MappedGeometryClass
       ALLOCATE( self % invJacobian(0:Nx,0:Ny,0:Nz) )
       ALLOCATE( self % x        (3,0:Nx,0:Ny,0:Nz)    )
 !
+!     ------------------------------------------------------------------
+!     Polynomial order 0 (in any direction): the metric terms cannot be
+!     computed with the (zero) derivative matrices. Compute the geometry
+!     with order max(N,1) and project it onto the constants (L2 projection,
+!     exact volume and exact face-averaged metrics for (bi/tri)linear maps)
+!     ------------------------------------------------------------------
+!
+      if ( min(Nx,Ny,Nz) == 0 ) then
+         call ConstructMappedGeometry_P0(self, spAxi, spAeta, spAzeta, mapper)
+         return
+      end if
+!
 !     --------------------------
 !     Compute interior locations
 !     --------------------------
@@ -140,6 +152,99 @@ Module MappedGeometryClass
       end do         ; end do       ; end do
 
    END SUBROUTINE ConstructMappedGeometry
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!  Geometry for elements with polynomial order 0 in at least one direction.
+!  The geometry is constructed with Ng = max(N,1) and L2-projected onto
+!  the order-N space (identity in the directions with N>0).
+!
+   RECURSIVE SUBROUTINE ConstructMappedGeometry_P0( self, spAxi, spAeta, spAzeta, mapper )
+      IMPLICIT NONE
+      CLASS(MappedGeometry)  , intent(inout) :: self
+      TYPE(TransfiniteHexMap), intent(in)    :: mapper
+      TYPE(NodalStorage_t)   , intent(in)    :: spAxi, spAeta, spAzeta
+!     ---------------
+!     Local variables
+!     ---------------
+      type(NodalStorage_t)       :: spG(3)
+      type(MappedGeometry)       :: g
+      integer                    :: Np(3), Ng(3), i, j, k, l, m, n
+      real(kind=RP), allocatable :: P1(:,:), P2(:,:), P3(:,:)
+      real(kind=RP)              :: c, x(3)
+
+      Np = [spAxi % N, spAeta % N, spAzeta % N]
+      Ng = max(Np,1)
+      call P0_auxNodalStorage(spAxi  , spG(1))
+      call P0_auxNodalStorage(spAeta , spG(2))
+      call P0_auxNodalStorage(spAzeta, spG(3))
+
+      call g % construct(spG(1), spG(2), spG(3), mapper)
+
+      call P0_projectionMatrix(Np(1), spG(1), P1)
+      call P0_projectionMatrix(Np(2), spG(2), P2)
+      call P0_projectionMatrix(Np(3), spG(3), P3)
+
+      self % jGradXi = 0.0_RP ; self % jGradEta = 0.0_RP ; self % jGradZeta = 0.0_RP
+      self % jacobian = 0.0_RP
+      do k = 0, Np(3) ; do j = 0, Np(2) ; do i = 0, Np(1)
+         do n = 0, Ng(3) ; do m = 0, Ng(2) ; do l = 0, Ng(1)
+            c = P1(i,l) * P2(j,m) * P3(k,n)
+            if ( c == 0.0_RP ) cycle
+            self % jGradXi  (:,i,j,k) = self % jGradXi  (:,i,j,k) + c * g % jGradXi  (:,l,m,n)
+            self % jGradEta (:,i,j,k) = self % jGradEta (:,i,j,k) + c * g % jGradEta (:,l,m,n)
+            self % jGradZeta(:,i,j,k) = self % jGradZeta(:,i,j,k) + c * g % jGradZeta(:,l,m,n)
+            self % jacobian (  i,j,k) = self % jacobian (  i,j,k) + c * g % jacobian (  l,m,n)
+         end do ; end do ; end do
+         x = [spAxi % x(i), spAeta % x(j), spAzeta % x(k)]
+         self % x(:,i,j,k) = mapper % transfiniteMapAt(x)
+      end do ; end do ; end do
+
+      self % invJacobian = 1.0_RP / self % jacobian
+
+      self % volume = 0.0_RP
+      do k = 0, Np(3) ; do j = 0, Np(2) ; do i = 0, Np(1)
+         self % volume = self % volume + spAxi % w(i) * spAeta % w(j) * spAzeta % w(k) * self % jacobian(i,j,k)
+      end do ; end do ; end do
+
+      call g % destruct
+      do i = 1, 3
+         call spG(i) % destruct
+      end do
+
+   END SUBROUTINE ConstructMappedGeometry_P0
+!
+!  Nodal storage used to construct the geometry: the same as spA if N>0, order 1 if N=0
+!
+   subroutine P0_auxNodalStorage(spA, spG)
+      implicit none
+      type(NodalStorage_t), intent(in)    :: spA
+      type(NodalStorage_t), intent(inout) :: spG
+      if ( spA % N > 0 ) then
+         spG = spA
+      else
+         call spG % construct(spA % nodes, 1)
+      end if
+   end subroutine P0_auxNodalStorage
+!
+!  Projection from the geometry nodes (spG) to order N: identity if N>0, L2 projection to constants if N=0
+!
+   subroutine P0_projectionMatrix(N, spG, P)
+      implicit none
+      integer,                    intent(in)  :: N
+      type(NodalStorage_t),       intent(in)  :: spG
+      real(kind=RP), allocatable, intent(out) :: P(:,:)
+      integer :: i
+      allocate(P(0:N,0:spG % N))
+      P = 0.0_RP
+      if ( N > 0 ) then
+         do i = 0, N
+            P(i,i) = 1.0_RP
+         end do
+      else
+         P(0,:) = spG % w / sum(spG % w)
+      end if
+   end subroutine P0_projectionMatrix
 !
 !////////////////////////////////////////////////////////////////////////
 !
@@ -513,6 +618,11 @@ Module MappedGeometryClass
       real(kind=RP)  :: GradEtaRot (NDIM,0:Nelf(1),0:Nelf(2))
       real(kind=RP)  :: GradZetaRot(NDIM,0:Nelf(1),0:Nelf(2))
       real(kind=RP)  :: x(3)
+      type(NodalStorage_t)       :: spG(3)
+      type(MappedGeometry)       :: gAux
+      integer                    :: Ng3D(3), fd(2)
+      real(kind=RP), allocatable :: dSg(:,:,:), GXg(:,:,:), GEg(:,:,:), GZg(:,:,:), Pa(:,:), Pb(:,:)
+      real(kind=RP)  :: e(3), tnrm
 
       allocate( self % jacobian(0:Nf(1), 0:Nf(2)))
       allocate( self % x       (NDIM, 0:Nf(1), 0:Nf(2)))
@@ -538,19 +648,6 @@ Module MappedGeometryClass
                x = [-1.0_RP, xi, eta]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,j,k) = dS(:,j,k) + geom % jGradXi(:,i,j,k) * spAe(1) % v(i,LEFT)
-               GradXi  (:,j,k) = GradXi  (:,j,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
-               GradEta (:,j,k) = GradEta (:,j,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
-               GradZeta(:,j,k) = GradZeta(:,j,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
-            end do           ; end do           ; end do
-!
-!           Swap orientation
-!           ----------------
-            dS = -dS
 
          case(ERIGHT)
 !
@@ -561,15 +658,6 @@ Module MappedGeometryClass
                x = [ 1.0_RP, xi, eta ]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,j,k) = dS(:,j,k) + geom % jGradXi(:,i,j,k) * spAe(1) % v(i,RIGHT)
-               GradXi  (:,j,k) = GradXi  (:,j,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
-               GradEta (:,j,k) = GradEta (:,j,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
-               GradZeta(:,j,k) = GradZeta(:,j,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
-            end do           ; end do           ; end do
 
          case(EBOTTOM)
             do j = 0, Nf(2) ; do i = 0, Nf(1)
@@ -577,19 +665,6 @@ Module MappedGeometryClass
                x = [xi, eta,-1.0_RP]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,i,j) = dS(:,i,j) + geom % jGradZeta(:,i,j,k) * spAe(3) % v(k,BOTTOM)
-               GradXi  (:,i,j) = GradXi  (:,i,j) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
-               GradEta (:,i,j) = GradEta (:,i,j) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
-               GradZeta(:,i,j) = GradZeta(:,i,j) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
-            end do           ; end do           ; end do
-!
-!           Swap orientation
-!           ----------------
-            dS = -dS
 
          case(ETOP)
             do j = 0, Nf(2) ; do i = 0, Nf(1)
@@ -597,15 +672,6 @@ Module MappedGeometryClass
                x = [xi, eta, 1.0_RP]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,i,j) = dS(:,i,j) + geom % jGradZeta(:,i,j,k) * spAe(3) % v(k,TOP)
-               GradXi  (:,i,j) = GradXi  (:,i,j) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
-               GradEta (:,i,j) = GradEta (:,i,j) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
-               GradZeta(:,i,j) = GradZeta(:,i,j) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
-            end do           ; end do           ; end do
 
          case(EFRONT)
             do j = 0, Nf(2) ; do i = 0, Nf(1)
@@ -613,19 +679,6 @@ Module MappedGeometryClass
                x = [xi, -1.0_RP, eta]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,i,k) = dS(:,i,k) + geom % jGradEta(:,i,j,k) * spAe(2) % v(j,FRONT)
-               GradXi  (:,i,k) = GradXi  (:,i,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
-               GradEta (:,i,k) = GradEta (:,i,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
-               GradZeta(:,i,k) = GradZeta(:,i,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
-            end do           ; end do           ; end do
-!
-!           Swap orientation
-!           ----------------
-            dS = -dS
 
          case(EBACK)
             do j = 0, Nf(2) ; do i = 0, Nf(1)
@@ -633,17 +686,39 @@ Module MappedGeometryClass
                x = [xi, 1.0_RP, eta]
                self % x(:,i,j) = hexMap % transfiniteMapAt(x)
             end do ; end do
-!
-!           Get surface Jacobian and normal vector
-!           --------------------------------------
-            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
-               dS(:,i,k) = dS(:,i,k) + geom % jGradEta(:,i,j,k) * spAe(2) % v(j,BACK)
-               GradXi  (:,i,k) = GradXi  (:,i,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
-               GradEta (:,i,k) = GradEta (:,i,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
-               GradZeta(:,i,k) = GradZeta(:,i,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
-            end do           ; end do           ; end do
 
       end select
+      if ( any(Nel3D == 0) ) then
+!
+!        Polynomial order 0: use the geometry of order max(N,1) and project the face metrics onto Nel
+!        ---------------------------------------------------------------------------------------------
+         call P0_auxNodalStorage(spAe(1), spG(1))
+         call P0_auxNodalStorage(spAe(2), spG(2))
+         call P0_auxNodalStorage(spAe(3), spG(3))
+         Ng3D = max(Nel3D,1)
+         call gAux % construct(spG(1), spG(2), spG(3), hexMap)
+         select case(side)
+         case(ELEFT,ERIGHT)  ; fd = [2,3]
+         case(EBOTTOM,ETOP)  ; fd = [1,2]
+         case(EFRONT,EBACK)  ; fd = [1,3]
+         end select
+         allocate(dSg(NDIM,0:Ng3D(fd(1)),0:Ng3D(fd(2))), GXg(NDIM,0:Ng3D(fd(1)),0:Ng3D(fd(2))), &
+                  GEg(NDIM,0:Ng3D(fd(1)),0:Ng3D(fd(2))), GZg(NDIM,0:Ng3D(fd(1)),0:Ng3D(fd(2))))
+         call ElementFaceMetrics(gAux, spG, Ng3D, side, dSg, GXg, GEg, GZg)
+         call P0_projectionMatrix(Nel(1), spG(fd(1)), Pa)
+         call P0_projectionMatrix(Nel(2), spG(fd(2)), Pb)
+         do j = 0, Nel(2) ; do i = 0, Nel(1)
+            do m = 0, Ng3D(fd(2)) ; do l = 0, Ng3D(fd(1))
+               dS      (:,i,j) = dS      (:,i,j) + Pa(i,l) * Pb(j,m) * dSg(:,l,m)
+               GradXi  (:,i,j) = GradXi  (:,i,j) + Pa(i,l) * Pb(j,m) * GXg(:,l,m)
+               GradEta (:,i,j) = GradEta (:,i,j) + Pa(i,l) * Pb(j,m) * GEg(:,l,m)
+               GradZeta(:,i,j) = GradZeta(:,i,j) + Pa(i,l) * Pb(j,m) * GZg(:,l,m)
+            end do ; end do
+         end do ; end do
+         call gAux % destruct
+      else
+         call ElementFaceMetrics(geom, spAe, Nel3D, side, dS, GradXi, GradEta, GradZeta)
+      end if
 !
 !     Change the orientation depending on whether left or right elements are used
 !     ---------------------------------------------------------------------------
@@ -744,7 +819,14 @@ Module MappedGeometryClass
          self % t1(:,i,j)  = self % t1(:,i,j) - dot_product(self % t1(:,i,j), self % normal(:,i,j)) &
                                               * self % normal(:,i,j)
 
-         self % t1(:,i,j)  = self % t1(:,i,j)  / norm2(self % t1(:,i,j))
+         tnrm = norm2(self % t1(:,i,j))
+         if ( Nf(1) == 0 .or. tnrm == 0.0_RP ) then
+!           Order-0 faces: no tangent from the (zero) derivative matrix, take the axis least aligned with the normal
+            e = 0.0_RP ; e(minloc(abs(self % normal(:,i,j)),dim=1)) = 1.0_RP
+            self % t1(:,i,j) = e - dot_product(e, self % normal(:,i,j)) * self % normal(:,i,j)
+            tnrm = norm2(self % t1(:,i,j))
+         end if
+         self % t1(:,i,j)  = self % t1(:,i,j)  / tnrm
          call vCross(self % normal(:,i,j), self % t1(:,i,j), self % t2(:,i,j))
       end do            ; end do
 !
@@ -759,6 +841,104 @@ Module MappedGeometryClass
 
 
    end subroutine ConstructMappedGeometryFace
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!  Element metrics (surface normal times Jacobian and contravariant vectors) interpolated to an element side.
+!  Arrays are dimensioned with the element face polynomial orders (without rotation).
+!
+   subroutine ElementFaceMetrics(geom, spAe, Nel3D, side, dS, GradXi, GradEta, GradZeta)
+      implicit none
+      type(MappedGeometry),      intent(in)     :: geom
+      type(NodalStorage_t),      intent(in)     :: spAe(3)
+      integer,                   intent(in)     :: Nel3D(3)
+      integer,                   intent(in)     :: side
+      real(kind=RP),             intent(inout)  :: dS(:,0:,0:), GradXi(:,0:,0:), GradEta(:,0:,0:), GradZeta(:,0:,0:)
+      integer :: i, j, k
+
+      dS = 0.0_RP ; GradXi = 0.0_RP ; GradEta = 0.0_RP ; GradZeta = 0.0_RP
+      select case(side)
+         case(ELEFT)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,j,k) = dS(:,j,k) + geom % jGradXi(:,i,j,k) * spAe(1) % v(i,LEFT)
+               GradXi  (:,j,k) = GradXi  (:,j,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
+               GradEta (:,j,k) = GradEta (:,j,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
+               GradZeta(:,j,k) = GradZeta(:,j,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,LEFT)
+            end do           ; end do           ; end do
+!
+!           Swap orientation
+!           ----------------
+            dS = -dS
+
+         case(ERIGHT)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,j,k) = dS(:,j,k) + geom % jGradXi(:,i,j,k) * spAe(1) % v(i,RIGHT)
+               GradXi  (:,j,k) = GradXi  (:,j,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
+               GradEta (:,j,k) = GradEta (:,j,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
+               GradZeta(:,j,k) = GradZeta(:,j,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(1) % v(i,RIGHT)
+            end do           ; end do           ; end do
+
+         case(EBOTTOM)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,i,j) = dS(:,i,j) + geom % jGradZeta(:,i,j,k) * spAe(3) % v(k,BOTTOM)
+               GradXi  (:,i,j) = GradXi  (:,i,j) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
+               GradEta (:,i,j) = GradEta (:,i,j) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
+               GradZeta(:,i,j) = GradZeta(:,i,j) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,BOTTOM)
+            end do           ; end do           ; end do
+!
+!           Swap orientation
+!           ----------------
+            dS = -dS
+
+         case(ETOP)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,i,j) = dS(:,i,j) + geom % jGradZeta(:,i,j,k) * spAe(3) % v(k,TOP)
+               GradXi  (:,i,j) = GradXi  (:,i,j) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
+               GradEta (:,i,j) = GradEta (:,i,j) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
+               GradZeta(:,i,j) = GradZeta(:,i,j) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(3) % v(k,TOP)
+            end do           ; end do           ; end do
+
+         case(EFRONT)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,i,k) = dS(:,i,k) + geom % jGradEta(:,i,j,k) * spAe(2) % v(j,FRONT)
+               GradXi  (:,i,k) = GradXi  (:,i,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
+               GradEta (:,i,k) = GradEta (:,i,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
+               GradZeta(:,i,k) = GradZeta(:,i,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,FRONT)
+            end do           ; end do           ; end do
+!
+!           Swap orientation
+!           ----------------
+            dS = -dS
+
+         case(EBACK)
+!
+!           Get surface Jacobian and normal vector
+!           --------------------------------------
+            do k = 0, Nel3D(3) ; do j = 0, Nel3D(2) ; do i = 0, Nel3D(1)
+               dS(:,i,k) = dS(:,i,k) + geom % jGradEta(:,i,j,k) * spAe(2) % v(j,BACK)
+               GradXi  (:,i,k) = GradXi  (:,i,k) + geom % jGradXi  (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
+               GradEta (:,i,k) = GradEta (:,i,k) + geom % jGradEta (:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
+               GradZeta(:,i,k) = GradZeta(:,i,k) + geom % jGradZeta(:,i,j,k) * geom % invJacobian(i,j,k) * spAe(2) % v(j,BACK)
+            end do           ; end do           ; end do
+
+      end select
+
+   end subroutine ElementFaceMetrics
 !
 !////////////////////////////////////////////////////////////////////////
 !

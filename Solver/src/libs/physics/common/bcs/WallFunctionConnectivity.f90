@@ -32,6 +32,7 @@ Module WallFunctionConnectivity  !
 !  ******************
 !
     public Initialize_WallConnection, WallUpdateMeanV, WallStartMeanV, WallGetFaceConnectedQ, meanVelocity
+    public wallFaceID, wallFaceOppositeID, wallSideID     ! (read only outside this module)
 !
     logical                                                          :: useWallFunc
     logical                                                          :: wallConnectionInitialized = .false.
@@ -106,10 +107,15 @@ Module WallFunctionConnectivity  !
         numberFacesWall = 0
         allocate(zonesWall(numberBC))
 
-        do i = 1, numberBC
-            do nz = 1, size(mesh % zones)
+!       The wall-model zones are stored in the order of the mesh zones (not in the order of
+!       "wall function boundaries"): the spatial discretization numbers the wall-model faces
+!       zone by zone in that order (index of the face in wallFaceID, meanVelocity, ...)
+        numberBC = 0
+        do nz = 1, size(mesh % zones)
+            do i = 1, size(wallFunBCs)
                 if (trim(mesh % zones(nz) % Name) .eq. trim(wallFunBCs(i))) then
-                    zonesWall(i) = nz
+                    numberBC = numberBC + 1
+                    zonesWall(numberBC) = nz
                     mesh % zones(nz) % useWallFunction = .true.
                     numberFacesWall = numberFacesWall + mesh % zones(nz) % no_of_faces
                     exit
@@ -145,7 +151,7 @@ Module WallFunctionConnectivity  !
                 currentElementID = mesh % faces(fID) % ElementIDs(1)
                 associate ( e => mesh % elements(currentElementID) )
                     elem_loop:do efID = 1, FACES_PER_ELEMENT
-                        if ( trim(wallFunBCs(j)) .eq. trim(e % boundaryName(efID)) ) then
+                        if ( trim(mesh % zones(nz) % Name) .eq. trim(e % boundaryName(efID)) ) then
                             normalIndex = normalAxis(efID)
                             exit elem_loop
                         end if

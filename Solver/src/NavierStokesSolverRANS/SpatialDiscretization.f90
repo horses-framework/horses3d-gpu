@@ -212,6 +212,24 @@ module SpatialDiscretization
 
                call ViscousDiscretization % Construct(controlVariables, ELLIPTIC_NSSA)
                call ViscousDiscretization % Describe
+!
+!              Alternate scheme for the meshes with viscousScheme = 1 (coarse p-multigrid levels)
+!              ---------------------------------------------------------------------------------
+               if ( controlVariables % containsKey("coarse viscous discretization") ) then
+                  viscousDiscretizationName = controlVariables % stringValueForKey("coarse viscous discretization", requestedLength = LINE_LENGTH)
+                  call toLower(viscousDiscretizationName)
+                  if (allocated(ViscousDiscretizationAlt)) deallocate(ViscousDiscretizationAlt)
+                  select case ( trim(viscousDiscretizationName) )
+                  case("br1") ; allocate(BassiRebay1_t     :: ViscousDiscretizationAlt)
+                  case("br2") ; allocate(BassiRebay2_t     :: ViscousDiscretizationAlt)
+                  case("ip")  ; allocate(InteriorPenalty_t :: ViscousDiscretizationAlt)
+                  case default
+                     write(STD_OUT,'(3A)') 'Requested coarse viscous discretization "',trim(viscousDiscretizationName),'" is not implemented.'
+                     error stop
+                  end select
+                  call ViscousDiscretizationAlt % Construct(controlVariables, ELLIPTIC_NSSA)
+                  if (MPI_Process % isRoot) write(STD_OUT,'(30X,A,A30,A)') "->", "Coarse viscous scheme: ", trim(viscousDiscretizationName)
+               end if
 
             else
                if (.not. allocated(ViscousDiscretization)) allocate(EllipticDiscretization_t :: ViscousDiscretization)
@@ -274,6 +292,9 @@ module SpatialDiscretization
 !        ---------------
 !
          INTEGER :: k, zoneID
+!
+!        Viscous scheme of this mesh (per-mesh viscous discretization)
+         call SelectViscousDiscretization(mesh % viscousScheme)
 
          call SetBoundaryConditionsEqn(NS_BC)
 !
@@ -359,6 +380,9 @@ module SpatialDiscretization
 !        ---------------
 !
          INTEGER :: k
+!
+!        Viscous scheme of this mesh (per-mesh viscous discretization)
+         call SelectViscousDiscretization(mesh % viscousScheme)
 !
 !        -----------------------------------------
 !        Prolongation of the solution to the faces
@@ -1327,6 +1351,7 @@ module SpatialDiscretization
       use WallFunctionBC,           only: WallViscousFlux
       use WallFunctionConnectivity, only: WallGetFaceConnectedQ, meanVelocity
       use WallFunctionDefinitions,  only: useAverageV
+      use EllipticIP,               only: IP_BoundaryPenalty, IP_BoundarySigma, IP_PenaltyParameter_acc, IP_TensorPenalty
       IMPLICIT NONE
 !
 !     ---------
@@ -1340,7 +1365,7 @@ module SpatialDiscretization
 !     Local variables
 !     ---------------
 !
-      INTEGER                         :: i, j, zoneID, zonefID, fID
+      INTEGER                         :: i, j, k, zoneID, zonefID, fID
       REAL(KIND=RP)                   :: inv_flux(NCONS)
       real(kind=RP)                   :: mu, kappa, beta
       real(kind=RP)                   :: fv_3d(NCONS,NDIM)
@@ -1357,7 +1382,7 @@ module SpatialDiscretization
 !
 !        Viscous normal flux
 !        -------------------
-!$omp do schedule(runtime) private(fID, i, j, mu, beta, kappa, fv_3d)
+!$omp do schedule(runtime) private(fID, i, j, k, mu, beta, kappa, fv_3d)
          do zonefID = 1, mesh % zones(zoneID) % no_of_faces
             fID = mesh % zones(zoneID) % faces(zonefID)
             associate( f => mesh % faces(fID) )
@@ -1377,6 +1402,20 @@ module SpatialDiscretization
                   f % storage(2) % FStar(:,i,j) =   fv_3d(:,IX) * f % geom % normal(IX,i,j) &
                                                   + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
                                                   + fv_3d(:,IZ) * f % geom % normal(IZ,i,j)
+!                 IP: Nitsche penalty on the boundary (same form as the interior IP flux)
+                  if ( IP_BoundaryPenalty .and. IP_TensorPenalty .and. ViscousIsIP() ) then
+                     call ViscousFlux(NCONS, NGRAD, f % storage(1) % Q(:,i,j), &
+                                      (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IX,i,j), &
+                                      (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IY,i,j), &
+                                      (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j)) * f % geom % normal(IZ,i,j), &
+                                      mu, beta, kappa, fv_3d)
+                     f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                                 * (fv_3d(:,IX) * f % geom % normal(IX,i,j) + fv_3d(:,IY) * f % geom % normal(IY,i,j) &
+                                  + fv_3d(:,IZ) * f % geom % normal(IZ,i,j))
+                  else if ( IP_BoundaryPenalty .and. ViscousIsIP() ) then
+                     f % storage(2) % FStar(:,i,j) = f % storage(2) % FStar(:,i,j) - IP_PenaltyParameter_acc(f, IP_BoundarySigma) &
+                                 * merge(beta, mu, [(k == IRHOTHETA, k = 1, NCONS)]) * (f % storage(1) % Q(:,i,j) - f % storage(2) % Q(:,i,j))
+                  end if
                end do ; end do
             else
                f % storage(2) % FStar = 0.0_RP

@@ -1,0 +1,68 @@
+/* p = 0 (finite-volume level of p-multigrid). Analytical vs. numerical Jacobian, Spalart-Allmaras with a wall model (WallModel bottom wall): 3x3x3 affine box */
+penalty parameter = 10.0
+ip boundary penalty = .true.
+ip tensor penalty = .true.
+Flow equations          = "NSSA"
+mesh file name          = "../../TestMeshes/Box27.mesh"
+Polynomial order        = 0
+Discretization nodes    = Gauss-Lobatto
+Number of time steps    = 0
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+mach number             = 0.3d0
+Reynolds number         = 1.0d4
+Prandtl number          = 0.72d0
+AOA theta               = 0.0d0
+AOA phi                 = 0.0d0
+
+solution file name      = "RESULTS/AnalyticalJacobian_NSSA_P0_WallModel.hsol"
+save gradients with solution = .false.
+restart                 = .false.
+restart file name       = "RESULTS/AnalyticalJacobian_NSSA_P0_WallModel.hsol"
+
+inviscid discretization = "Standard"
+riemann solver          = "lax-friedrichs"
+viscous discretization  = "IP"
+interior penalty variant = "SIPG"
+
+simulation type         = time-accurate
+time integration        = explicit
+dt                      = 1.d-3
+
+wall function            = standard
+wall function boundaries = [bottom]
+wall function seed       = 0.05d0
+
+#define jacobian
+   type = 2
+   print info = .FALSE.
+   preallocate = .FALSE.
+#end
+
+#define boundary left
+   type = Inflow
+#end
+
+#define boundary right
+   type = Outflow
+#end
+
+#define boundary bottom
+   type = WallModel
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary top
+   type = NoSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+#end
+
+#define boundary front
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary back
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+#end

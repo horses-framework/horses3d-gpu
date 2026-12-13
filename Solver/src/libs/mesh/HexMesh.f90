@@ -77,6 +77,7 @@ MODULE HexMeshClass
          integer                                   :: numberOfFaces
          integer                                   :: nodeType
          integer                                   :: no_of_elements
+         integer                                   :: viscousScheme = 0   ! 0: "viscous discretization", 1: "coarse viscous discretization"
          integer                                   :: no_of_allElements
          integer                                   :: no_of_faces
          integer                                   :: dt_restriction = DT_FIXED     ! Time step restriction of last step (DT_FIXED -initial value-, DT_DIFF or DT_CONV)
@@ -4078,6 +4079,9 @@ slavecoord:             DO l = 1, 4
                Nx = controlVariables % integerValueForKey ("restart polorder")
                Ny = Nx
                Nz = Nx
+!              Anisotropic orders (e.g. 2D cases with one element and N = 1 in z)
+               if ( controlVariables % containsKey("restart polorder j") ) Ny = controlVariables % integerValueForKey ("restart polorder j")
+               if ( controlVariables % containsKey("restart polorder k") ) Nz = controlVariables % integerValueForKey ("restart polorder k")
             elseif ( controlVariables % containsKey("restart polorder file") ) then
                orderFileName = controlVariables % stringValueForKey("restart polorder file",requestedLength = LINE_LENGTH)
                call ReadOrderFile(trim(orderFileName), Nx, Ny, Nz)

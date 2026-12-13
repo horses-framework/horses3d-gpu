@@ -10,6 +10,10 @@ MODULE BDFTimeIntegrator
    USE CSRMatrixClass
    USE FTValueDictionaryClass
    use TimeIntegratorDefinitions
+   use GenericLinSolverClass     , only: LTS_invw, LTS_invwElem, LMP_a, LMP_b, LMP_c
+#if defined(SPALARTALMARAS)
+   use FluidData_NSSA            , only: thermodynamics, dimensionless
+#endif
    use MatrixClass
    use DGSEMClass
    use StorageClass              , only: SolutionStorage_t
@@ -17,6 +21,9 @@ MODULE BDFTimeIntegrator
    use Utilities                 , only: AlmostEqual, toLower
    use MPI_Process_Info          , only: MPI_Process
    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
+#ifdef _HAS_MPI_
+   use mpi
+#endif
    implicit none
    
    PRIVATE                          
@@ -42,6 +49,21 @@ MODULE BDFTimeIntegrator
       logical                                :: UserNewtonTol !· .TRUE. if the newton tolerance is specified by the user
       real(kind=RP)                          :: NewtonTol     !  Specified Newton tolerance
       real(kind=RP)                          :: inner_dt   
+!
+!     Switched evolution relaxation (SER) for steady-state pseudo-transient continuation
+!     ----------------------------------------------------------------------------------
+      logical                                :: SER = .FALSE.       !· .TRUE. if dt is set by SER ("implicit ser")
+      real(kind=RP)                          :: ser_dt  = -1.0_RP   !  Current pseudo time step
+      real(kind=RP)                          :: ser_res = -1.0_RP   !  Residual norm of the current solution
+      real(kind=RP), allocatable             :: ser_resRef(:)       !  Initial L2 residual of each equation (scaling)
+      real(kind=RP)                          :: ser_dtMin, ser_dtMax, ser_exponent, ser_maxGrowth, ser_minGrowth, ser_rejectFactor
+      integer                                :: ser_maxRejections
+      logical                                :: LTS = .FALSE.       !· local time stepping ("implicit lts"): dt is a CFL number
+      integer                                :: ser_jacEvery = 1    !  "ser jacobian every": Jacobian recomputed every n accepted steps (and after a rejection)
+      logical                                :: LMP = .FALSE.       !· low-Mach preconditioning of the pseudo time derivative
+      real(kind=RP)                          :: lmp_Mcut = -1.0_RP  !  cut-off Mach number (default: free-stream Mach)
+      integer                                :: ser_stepsSinceJac = huge(1)
+      real(kind=RP)                          :: lts_dcfl = 1.0_RP   !  diffusive/advective CFL ratio for the element time steps
       
       contains
          procedure :: construct => ConstructBDFIntegrator
@@ -82,6 +104,15 @@ MODULE BDFTimeIntegrator
    integer      , parameter   :: LIM_NEWTON_ITER = 12          ! If Newton converges but this limit is reached, jacobian matrix will be recomputed
    real(kind=RP), parameter   :: LINSOL_MAX_TOL  = 1.e-1_RP    ! Upper bound of the linear solver tolerance in the Newton loop
    logical                    :: PRINT_NEWTON_INFO
+!  "linsolver rel tol" (> 0): fixed relative tolerance of the linear solver in every Newton
+!  iteration, instead of norm * LinSolTolFactor**newtonit (which mixes an absolute residual norm
+!  with a relative tolerance and oversolves the linear systems as the steady residual decreases)
+   real(kind=RP)              :: LinSolRelTol = -1.0_RP
+!  Newton update limiting (physical realizability, Ceze & Fidkowski): the update is scaled with
+!  alpha <= 1 so that the relative change of rho and rhoE is at most "newton update limit" at every
+!  node (<= 0: off). lastAlpha is the last alpha (SER does not grow dt when alpha < 1).
+   real(kind=RP)              :: UpdateLimit = -1.0_RP
+   real(kind=RP)              :: lastAlpha   = 1.0_RP
    
 contains
 !
@@ -136,6 +167,15 @@ contains
          this % NewtonFactor = 1e-3_RP
       end if
 
+      LinSolRelTol = -1.0_RP
+      if (controlVariables % containsKey("linsolver rel tol")) then
+         LinSolRelTol = controlVariables % doublePrecisionValueForKey("linsolver rel tol")
+      end if
+      UpdateLimit = -1.0_RP
+      if ( controlVariables % containsKey("newton update limit") ) then
+         UpdateLimit = controlVariables % doublePrecisionValueForKey("newton update limit")
+      end if
+
       if (controlVariables % containsKey("linsolver tol factor")) then
          this % LinSolTolFactor = controlVariables % doublePrecisionValueForKey("linsolver tol factor")
       else
@@ -153,6 +193,37 @@ contains
       end if
       
       this % StepsForJac = controlVariables % integerValueForKey("compute jacobian every")
+!
+!     Switched evolution relaxation (steady state only)
+!     -------------------------------------------------
+!        dt_{n+1} = dt_n * min( max growth, (R_n / R_{n+1})**exponent ), clipped to [dt min, dt max].
+!        A step is rejected (the solution is restored and dt halved) if the linear solver does not
+!        converge, the update is not finite, or the residual grows more than "ser reject factor".
+!        If the residual did not grow, dt grows at least by "ser min growth" (default 1: pure SER),
+!        so that dt recovers after a cut even if the residual decreases slowly.
+!        R is the RMS over the equations of the L2 norm of each equation's residual, scaled with
+!        its value at the first step. The initial dt is "dt".
+      this % SER = controlVariables % logicalValueForKey("implicit ser")
+      if (this % SER) then
+         if (this % TimeAccurate) error stop ':: "implicit ser" is only valid for steady-state simulations'
+         if (Adaptive_dt)         error stop ':: "implicit ser" and "implicit adaptive dt" cannot be used together'
+         if (.not. controlVariables % containsKey("dt")) error stop ':: "implicit ser" needs the initial "dt"'
+         this % ser_dtMin         = controlVariables % getValueOrDefault("ser dt min", 1.0e-3_RP * controlVariables % doublePrecisionValueForKey("dt"))
+         this % ser_dtMax         = controlVariables % getValueOrDefault("ser dt max", huge(1.0_RP))
+         this % ser_exponent      = controlVariables % getValueOrDefault("ser exponent", 1.0_RP)
+         this % ser_maxGrowth     = controlVariables % getValueOrDefault("ser max growth", 2.0_RP)
+         this % ser_minGrowth     = controlVariables % getValueOrDefault("ser min growth", 1.0_RP)
+         this % ser_rejectFactor  = controlVariables % getValueOrDefault("ser reject factor", 2.0_RP)
+         this % ser_maxRejections = controlVariables % getValueOrDefault("ser max rejections", 10)
+!
+!        Local time stepping: element pseudo time step = dt * (max. explicit dt of the element at
+!        CFL 1, with "lts dcfl ratio" times that CFL for the viscous limit). dt is then a CFL number.
+         this % LTS = controlVariables % getValueOrDefault("implicit lts", .FALSE.)
+         this % ser_jacEvery = controlVariables % getValueOrDefault("ser jacobian every", 1)
+         this % LMP = controlVariables % getValueOrDefault("pseudo-time preconditioning", .FALSE.)
+         this % lmp_Mcut = controlVariables % getValueOrDefault("lmp mach cut", -1.0_RP)
+         this % lts_dcfl = controlVariables % getValueOrDefault("lts dcfl ratio", 1.0_RP)
+      end if
 !
 !     Setup linear solver
 !     -------------------
@@ -187,6 +258,7 @@ contains
       call BDF_SetOrder( controlVariables % integerValueForKey("bdf order") )
       
       ! Check that the BDF order is consistent
+      if (this % SER .and. bdf_order /= 1) error stop ':: "implicit ser" needs "bdf order" = 1'
       if (bdf_order > 1) then
          if ( (.not. controlVariables % containsKey("dt") ) .or. Adaptive_dt) then
             error stop ':: "bdf order">1 is only valid with fixed time-step sizes'
@@ -230,6 +302,11 @@ contains
       real(kind=RP)                                         :: ConvRate
       logical                                               :: CONVERGED
       !----------------------------------------------------------------------
+      
+      if (this % SER) then
+         call SER_TakeStep(this, sem, t, dt, ComputeTimeDerivative)
+         return
+      end if
       
       if ((.not. this % TimeAccurate) .and. (.not. this % UserNewtonTol)) then
          this % NewtonTol = sem % MaxResidual* this % NewtonFactor
@@ -360,6 +437,205 @@ contains
 !
 !/////////////////////////////////////////////////////////////////////////////////////////////////
 !
+!  ----------------------------------------------------------------------------------
+!  Pseudo-transient step with switched evolution relaxation (SER) and step rejection.
+!  The outer dt is only used as the initial pseudo time step.
+!  ----------------------------------------------------------------------------------
+   subroutine SER_TakeStep(this, sem, t, dt, ComputeTimeDerivative)
+      implicit none
+      !----------------------------------------------------------------------
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP),          intent(in)    :: t
+      real(kind=RP),          intent(in)    :: dt
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      !----------------------------------------------------------------------
+      integer                    :: attempt, newtonit
+      real(kind=RP)              :: ConvRate, res_new, xnorm, factor
+      logical                    :: CONVERGED, accepted, jacThisStep
+      character(len=LINE_LENGTH) :: reason
+      !----------------------------------------------------------------------
+
+      if (this % ser_dt <= 0.0_RP) this % ser_dt = dt
+
+      if (.not. this % UserNewtonTol) this % NewtonTol = sem % MaxResidual * this % NewtonFactor
+
+      call sem % mesh % storage % local2GlobalQ(sem % NDOF)
+      if (this % ser_res < 0.0_RP) this % ser_res = SER_ResidualNorm(this, sem, t, ComputeTimeDerivative)
+
+      if (this % LTS) call LTS_SetWeights(this, sem)
+      if (this % LMP) call LMP_Set(this, sem)
+
+      do attempt = 1, this % ser_maxRejections + 1
+
+         lastAlpha = 1.0_RP
+         call BDF_SetPreviousSolution(sem % mesh % storage, NotANewStep = (attempt > 1))
+!        Jacobian lagging: keep the Jacobian of a previous step (only the shift changes) except
+!        every ser_jacEvery steps, after a rejection, and with local time stepping (new weights)
+!        (a rejected step restarts from the same state: its Jacobian is reused if it was computed
+!        in the first attempt; with "ser jacobian every" = 1 this saves one Jacobian per rejection)
+         if (attempt == 1) then
+            computeA = (this % ser_stepsSinceJac >= this % ser_jacEvery - 1) .or. this % LTS
+            jacThisStep = computeA
+         else
+            computeA = .not. jacThisStep
+            jacThisStep = .TRUE.
+         end if
+         if (computeA) then
+            this % ser_stepsSinceJac = 0
+         else if (attempt == 1) then
+            this % ser_stepsSinceJac = this % ser_stepsSinceJac + 1
+         end if
+         call NewtonSolve(sem, t + this % ser_dt, this % ser_dt, this % linsolver, this % NewtonTol, this % MaxNewtonIter, &
+                          this % maxLinSolIter, this % firstNorm, this % LinSolTolFactor, this % JacByConv, ConvRate, newtonit, &
+                          CONVERGED, ComputeTimeDerivative)
+
+         xnorm   = this % linsolver % Getxnorm('infinity')
+         res_new = SER_ResidualNorm(this, sem, t + this % ser_dt, ComputeTimeDerivative)
+
+         accepted = .TRUE.
+         if (.not. this % linsolver % converged) then
+            accepted = .FALSE. ; reason = 'linear solver did not converge'
+         else if ( ieee_is_nan(xnorm) .or. (.not. ieee_is_finite(xnorm)) ) then
+            accepted = .FALSE. ; reason = 'non-finite update'
+         else if ( ieee_is_nan(res_new) .or. (.not. ieee_is_finite(res_new)) ) then
+            accepted = .FALSE. ; reason = 'non-finite residual'
+         else if (res_new > this % ser_rejectFactor * this % ser_res) then
+            accepted = .FALSE. ; reason = 'residual increased'
+         end if
+         if (accepted) exit
+
+         if ( (attempt > this % ser_maxRejections) .or. (this % ser_dt <= this % ser_dtMin) ) then
+            if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,3A)') ' SER WARNING: step accepted at dt = ', this % ser_dt, &
+                                                                     ' although ', trim(reason), ' (dt min or max rejections reached)'
+            exit
+         end if
+
+         sem % mesh % storage % Q = sem % mesh % storage % PrevQ(:, sem % mesh % storage % prevSol_index(1))
+         if (MPI_Process % isRoot) write(STD_OUT,'(3A,ES10.3,A,ES10.3)') ' SER: step rejected (', trim(reason), &
+                                                                        '), residual ratio ', res_new / this % ser_res, &
+                                                                        '. New dt = ', max(0.5_RP * this % ser_dt, this % ser_dtMin)
+         this % ser_dt = max(0.5_RP * this % ser_dt, this % ser_dtMin)
+      end do
+
+      if (accepted) then
+         factor = min( this % ser_maxGrowth, (this % ser_res / res_new) ** this % ser_exponent )
+         if (res_new <= this % ser_res) factor = max(factor, this % ser_minGrowth)
+         if (lastAlpha < 1.0_RP) factor = min(factor, max(lastAlpha, 0.5_RP))   ! limited update: do not grow
+      else
+         factor = 1.0_RP
+      end if
+      factor = max(factor, 0.1_RP)
+      if (MPI_Process % isRoot) write(STD_OUT,'(A,ES10.3,A,ES10.3,A,ES10.3)') ' SER: step dt = ', this % ser_dt, &
+                                                                             ', residual = ', res_new, ', next dt = ', &
+                                                                             min( max(this % ser_dt * factor, this % ser_dtMin), this % ser_dtMax)
+      this % ser_dt  = min( max(this % ser_dt * factor, this % ser_dtMin), this % ser_dtMax)
+      this % ser_res = res_new
+
+      call sem % mesh % storage % global2LocalQ
+      call sem % mesh % storage % global2LocalQdot
+
+   end subroutine SER_TakeStep
+!
+!/////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  SER residual norm: RMS over the equations of the L2 norm of each equation's residual, scaled with
+!  its first value (floored at 1e-6 times the largest one, so that residuals that are zero up to
+!  round-off, e.g. the spanwise momentum in 2D, do not drive dt). It leaves Qdot of the solution in
+!  the local and global storage.
+   subroutine LTS_SetWeights(this, sem)
+!     Element weights of the local pseudo time step (see "implicit lts"), from the current solution
+      implicit none
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP), allocatable :: dtVec(:)
+      real(kind=RP)              :: dtmin
+      integer                    :: eID, first, n
+      allocate(dtVec(size(sem % mesh % elements)))
+      call sem % mesh % storage % global2LocalQ
+      call MaxTimeStep(self=sem, cfl=1.0_RP, dcfl=this % lts_dcfl, MaxDt=dtmin, MaxDtVec=dtVec)
+      if (.not. allocated(LTS_invwElem)) allocate(LTS_invwElem(size(dtVec)))
+      if (.not. allocated(LTS_invw))     allocate(LTS_invw(NCONS * sem % NDOF))
+      LTS_invwElem = 1.0_RP / dtVec
+      first = 1
+      do eID = 1, size(sem % mesh % elements)
+         n = NCONS * sem % mesh % elements(eID) % storage % NDOF
+         LTS_invw(first:first+n-1) = LTS_invwElem(eID)
+         first = first + n
+      end do
+   end subroutine LTS_SetWeights
+!
+   subroutine LMP_Set(this, sem)
+!     Low-Mach (Turkel) preconditioning of the pseudo time derivative, from the current solution:
+!     M_n = I + (1/eps - 1) a b^T, eps = min(1, max(M_loc^2, Mcut^2)), a = [1,u,v,w,H,theta]/c^2,
+!     b = dp/dQ = (gamma-1) [|u|^2/2, -u, -v, -w, 1, 0]. Only the pseudo-time path changes.
+      implicit none
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+#if defined(SPALARTALMARAS)
+      integer       :: n, i0, nn
+      real(kind=RP) :: Q(NCONS), rho, u(3), q2, p, c2, H, eps, Mcut, gm1
+      nn = sem % NDOF
+      if (.not. allocated(LMP_c)) allocate(LMP_a(NCONS*nn), LMP_b(NCONS*nn), LMP_c(nn))
+      Mcut = this % lmp_Mcut ; if (Mcut <= 0.0_RP) Mcut = dimensionless % Mach
+      gm1  = thermodynamics % gamma - 1.0_RP
+      do n = 1, nn
+         i0  = (n-1) * NCONS
+         Q   = sem % mesh % storage % Q(i0+1:i0+NCONS)
+         rho = Q(IRHO) ; u = Q(IRHOU:IRHOW) / rho ; q2 = sum(u**2)
+         p   = gm1 * (Q(IRHOE) - 0.5_RP * rho * q2)
+         c2  = thermodynamics % gamma * p / rho
+         H   = (Q(IRHOE) + p) / rho
+         eps = min(1.0_RP, max(q2 / c2, Mcut**2))
+         LMP_c(n) = 1.0_RP / eps - 1.0_RP
+         LMP_a(i0+1:i0+NCONS) = [1.0_RP, u(1), u(2), u(3), H, Q(IRHOTHETA)/rho] / c2
+         LMP_b(i0+1:i0+NCONS) = gm1 * [0.5_RP*q2, -u(1), -u(2), -u(3), 1.0_RP, 0.0_RP]
+      end do
+#else
+      error stop '"pseudo-time preconditioning" is only implemented for NSSA'
+#endif
+   end subroutine LMP_Set
+!
+   function SER_ResidualNorm(this, sem, t, ComputeTimeDerivative) result(res)
+      implicit none
+      !----------------------------------------------------------------------
+      class(BDFIntegrator_t), intent(inout) :: this
+      type(DGSem),            intent(inout) :: sem
+      real(kind=RP),          intent(in)    :: t
+      procedure(ComputeTimeDerivative_f)    :: ComputeTimeDerivative
+      real(kind=RP)                         :: res
+      !----------------------------------------------------------------------
+      integer       :: i, ierr
+      real(kind=RP) :: locSq(NCONS), globSq(NCONS)
+      !----------------------------------------------------------------------
+
+      call sem % mesh % storage % global2LocalQ
+      call ComputeTimeDerivative( sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
+      call sem % mesh % storage % local2GlobalQdot(sem % NDOF)
+
+      locSq = 0.0_RP
+      do i = 1, NCONS * sem % NDOF
+         locSq(mod(i-1, NCONS) + 1) = locSq(mod(i-1, NCONS) + 1) + sem % mesh % storage % Qdot(i) ** 2
+      end do
+      globSq = locSq
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) then
+         call mpi_allreduce(locSq, globSq, NCONS, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD, ierr)
+      end if
+#endif
+      globSq = sqrt(globSq)
+
+      if (.not. allocated(this % ser_resRef)) then
+         allocate(this % ser_resRef(NCONS))
+         this % ser_resRef = max(globSq, 1.0e-6_RP * maxval(globSq), tiny(1.0_RP))
+      end if
+
+      res = sqrt( sum( (globSq / this % ser_resRef) ** 2 ) / NCONS )
+
+   end function SER_ResidualNorm
+!
+!/////////////////////////////////////////////////////////////////////////////////////////////////
+!
 !  -------------------------------------------------------------
 !  Routine for performing a nonlinear Newton iterative procedure
 !  -> This can be taken out of the BDFTimeIntegrator if needed
@@ -414,6 +690,7 @@ contains
          
          linsolver_tol = norm * ( LinSolTolFactor**(newtonit) )   ! Use another expression? 0.25?                   ! Nastase approach ("High-order discontinuous Galerkin methods using an hp-multigrid approach")
          linsolver_tol = min(linsolver_tol, LINSOL_MAX_TOL)       ! Iterative solvers use it as a relative tolerance: always reduce the residual
+         if ( LinSolRelTol > 0.0_RP ) linsolver_tol = LinSolRelTol
          ! linsolver_tol = 1e-12
          
          call ComputeRHS(sem, t, dt, linsolver, ComputeTimeDerivative )               ! Computes b (RHS) and stores it into linsolver
@@ -446,7 +723,11 @@ contains
             return
          end if
          
-         call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
+         if (UpdateLimit > 0.0_RP) then
+            call UpdateNewtonSol_Limited(sem, linsolver, UpdateLimit, lastAlpha)
+         else
+            call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
+         end if
          
 !        Sometimes, iterative methods take 0 iterations because of a high initial linsolver_tol
 !        -> In such cases, here norm = 0 even though that's not true. As a workaround we take the residual norm
@@ -512,6 +793,34 @@ contains
 !  
 !/////////////////////////////////////////////////////////////////////////////////////////////////
 !  
+   subroutine UpdateNewtonSol_Limited(sem, linsolver, limit, alpha)
+!     Q = Q + alpha x, alpha = min(1, limit / max relative change of rho and rhoE)
+      type(DGSem),                     intent(inout)    :: sem
+      class(GenericLinSolver_t),       intent(inout)    :: linsolver
+      real(kind=RP),                   intent(in)       :: limit
+      real(kind=RP),                   intent(out)      :: alpha
+      real(kind=RP), allocatable :: x(:)
+      real(kind=RP)              :: rmax, glob
+      integer                    :: i, n, ierr
+      x = linsolver % GetX()
+      n = size(x) / NCONS
+      rmax = 0.0_RP
+#if defined(NAVIERSTOKES)
+      do i = 0, n-1
+         rmax = max(rmax, abs(x(i*NCONS+IRHO )) / abs(sem % mesh % storage % Q(i*NCONS+IRHO )), &
+                          abs(x(i*NCONS+IRHOE)) / abs(sem % mesh % storage % Q(i*NCONS+IRHOE)))
+      end do
+#endif
+      glob = rmax
+#ifdef _HAS_MPI_
+      if (MPI_Process % doMPIAction) call mpi_allreduce(rmax, glob, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD, ierr)
+#endif
+      alpha = 1.0_RP
+      if (glob > limit) alpha = limit / glob
+      if ( (alpha < 1.0_RP) .and. MPI_Process % isRoot ) write(STD_OUT,'(A,ES10.3)') ' Newton update limited, alpha = ', alpha
+      sem % mesh % storage % Q = sem % mesh % storage % Q + alpha * x
+   end subroutine UpdateNewtonSol_Limited
+!
    subroutine UpdateNewtonSol(sem, linsolver)
 
       type(DGSem),                     intent(inout)    :: sem
@@ -621,11 +930,13 @@ contains
       
       invdt = 1._RP/dt
       
-      RHS = storage % Q * BDFCoeff(1,order)*invdt - storage % Qdot
+      RHS = storage % Q * BDFCoeff(1,order)*invdt
       
       do k=1, order
          RHS = RHS + BDFCoeff(k+1,order) * storage % PrevQ(:,storage % prevSol_index(k)) * invdt
       end do
+      if (allocated(LTS_invw)) RHS = RHS * LTS_invw     ! local time stepping
+      RHS = RHS - storage % Qdot
       
    end function BDF_GetRHS
 !
