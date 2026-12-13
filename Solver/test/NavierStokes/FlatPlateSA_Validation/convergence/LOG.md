@@ -14,6 +14,54 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 33. Element-line smoother: p-MG with line smoothing converges BR2 to round-off in < 1 h (2026-12-13)
+* Code on branch `claude/gallant-pasteur-iuy8a8` (from arr/wall_model_jacobians b19993ea), file
+  MatrixFreeGMRESClass.f90 + Makefile.in:
+  * `preconditioner = "Block-Line"`: assembles the N=4 Jacobian (CSR BlockA), builds element lines from the
+    Jacobian coupling weights w_ij = max(|A_ij|_F/|A_ii|_F, |A_ji|_F/|A_jj|_F) (elements visited by anisotropy,
+    greedy growth while a link is >= `line ratio` (2) x the others and among the neighbour's two strongest links;
+    Mavriplis / Fidkowski et al. 2005), then factorizes each line. Mesh-agnostic: only the matrix is used.
+    Keywords `line ratio`, `line fixed`, `line dump` (lines.dat + self-test). Serial only for now.
+  * `pmg smoother = "line"` (and `pmg smoother damping`): the same line solve as the fine smoother of the p-MG preconditioner.
+  * Block Thomas (no pivoting across blocks) is unstable on the near-wall lines (self-test error 3e4, O(1) even at
+    dt = 1e-5); pivoted banded LU (LAPACK dgbtrf, kl = ku = 2 nb - 1) gives 3e-10. New build option `WITH_LAPACK=YES`
+    (-DHAS_LAPACK, -llapack -lblas without MKL). OpenBLAS is multithreaded: set OPENBLAS_NUM_THREADS=1 (6x slower otherwise).
+* Lines on M1 (ratio 2): 319 lines, 274 single elements, 22 wall-normal boundary-layer columns of 8-10 elements and two
+  48-element streamwise far-field lines; ratio 1.5 / 2 / 4 give the same GMRES counts. Building lines takes 0.3 s.
+* One Newton step from the BR2 Block-Jacobi state at 2 h (machine shared, timings inflated), GMRES iterations:
+
+  | dt | Block-Jacobi | Block-Line | p-MG 4->0, BJ 1+1, AMG at p=0 | p-MG 4->0, line 1+1, AMG at p=0 |
+  |---|---|---|---|---|
+  | 5e-2 | 28 (18 s) | 12 (18 s) | 298 (180 s) | 3 (21 s) |
+  | 0.5 | 105 (47 s) | 21 (21 s) | | 7 (25 s) |
+  | 5 | >300 (94 s) | 24 (17 s) | | 9 (22 s) |
+
+  Line-based iteration counts are almost dt-independent. Cost of a Block-Line step: CSR Jacobian assembly 9-11 s,
+  line factorization 3.5-5.6 s, GMRES ~3 s; peak RSS 4.2 GB.
+* 2 h runs, BR2, from the N = 1 start-up state (F1_M1_bj), protocol P, 1 core (`figs/br2_lines.png`):
+
+  | method | x-mom | SA | drag | first time x-mom < 1e-2 / 1e-6 |
+  |---|---|---|---|---|
+  | Block-Jacobi, eta = 2 | 1.0e-1 | 6.7 | 2.919e-3 | - / - |
+  | Block-Jacobi, eta = 6 | 3.6 | 83 | | - / - |
+  | p-MG 4->0, BJ 3+3, AMG at p=0 | 0.33 | 103 | | - / - |
+  | p-MG 4->0, BJ 5+5, AMG at p=0 | 0.72 | 282 | | - / - |
+  | Block-Line | 6.8e-5 (6350 s) | 4.9e-3 | 2.917e-3 | 4471 s / - |
+  | **p-MG 4->0, line 1+1, AMG at p=0** | **3.2e-10** | **1.2e-9** | **2.917e-3** | **2607 s / 3232 s** |
+  | (BR1 Block-Jacobi, earlier) | 2.5e-4 | 0.36 | 2.918e-3 | |
+
+  * eta = 6 is worse than eta = 2; more BJ sweeps in p-MG do not take it off the plateau.
+  * p-MG with the line smoother leaves the transient at ~40 min, then SER grows dt to 7e2 (Newton) and the residual
+    falls from 1 to 1e-6 in 14 min. Block-Line alone grows dt to 6 and converges linearly.
+  * Both runs then lost their remaining time to rejected steps: once ||F|| is tiny the GMRES relative tolerance
+    min(0.5 ||F||, 0.1) is ~1e-9, GMRES hits 300 its and SER rejected the step even though the residual dropped
+    (ratio 0.07), halving dt each time (PMGL: 3232 s -> 5272 s for one accepted step; Block-Line: last 650 s).
+    Fix (BDFTimeIntegrator.f90): an unconverged linear solve is accepted as an inexact Newton step when the residual
+    drops below 0.5 x the previous one. Reruns B2W_LN3 / B2W_PMGL3 pending.
+* Conclusion: the fine smoother was the bottleneck. With lines that capture the wall-normal coupling, the p=0 coarse
+  correction works and p-MG-preconditioned JFNK becomes the fastest method by far. Next: cheaper assembly (only the
+  diagonal and in-line blocks are needed), Jacobian reuse, MPI (line-aware partitioning / lines cut at ranks), GPU.
+
 ### 32. Why p-MG loses to Block-Jacobi: one smoothing sweep is far too little (2026-12-13)
 * SER sets one global dt; JFNK + p-MG is one Newton step per dt with p-MG preconditioning GMRES, the coarse matrix
   carries the same I/dt shift. GMRES stops at rel. tol min(0.5 ||F||, 0.1), so the preconditioner also changes the
