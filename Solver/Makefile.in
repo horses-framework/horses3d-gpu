@@ -614,6 +614,7 @@ profile-help: FORCE
 	@echo "GPU profiling build:  make allclean && make ns COMPILER=nvfortran PROFILE=YES"
 	@echo "Step-by-step guide:   test/NavierStokes/TaylorGreenProfiling/README.md"
 	@echo "Run the commands below from that folder, after building its SETUP."
+	@echo "All of them in one go: ./profile_case.sh --np <ranks> TaylorGreenProfiling.control"
 	@echo "nsys and ncu record only the time loop (main.f90 calls cudaProfilerStart/Stop around it)."
 	@echo ""
 	@echo "Quick summary, no profiler:"

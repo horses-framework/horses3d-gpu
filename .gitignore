@@ -82,3 +82,7 @@ doc/doc_output
 Solver/build_profile.log
 Solver/test/NavierStokes/TaylorGreenProfiling/*.log
 Solver/test/NavierStokes/TaylorGreenProfiling/*.txt
+Solver/test/NavierStokes/TaylorGreenProfiling/profile_*/
+Solver/test/NavierStokes/TaylorGreenProfiling/TGV_P*steps.control
+Solver/test/NavierStokes/TaylorGreenProfiling/profile_job.sh
+Solver/test/NavierStokes/TaylorGreenProfiling/slurm-*.out

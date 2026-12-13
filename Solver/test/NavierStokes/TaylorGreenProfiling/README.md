@@ -233,6 +233,28 @@ which command to run.
 
 Treat the answer as a list of hypotheses. Check every number against the tables, and open the source lines it mentions. Change one thing at a time, profile again, and keep a change only if `Solver efficiency` improves and the results stay the same.
 
+## All measurements in one go
+
+`profile_case.sh` runs the steps of this guide one after the other and collects the results in one folder, with the versions, GPUs and commit they come from:
+
+```bash
+./profile_case.sh --np 2 TaylorGreenProfiling.control
+```
+
+| Mode | What it gives |
+|---|---|
+| `info` | `info.txt`: commit, compiler and profiler versions, GPUs (`nvidia-smi`), Slurm job; the build log if `Solver/build_profile.log` exists |
+| `efficiency` | `--repeats` plain runs: `Solver efficiency`, preprocessing and simulation time, and GPU memory and utilization sampled by `nvidia-smi` with the peak per GPU |
+| `acctime` | the `NVCOMPILER_ACC_TIME` summary of every rank |
+| `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies) |
+| `memory` | the run with the GPU memory graph (whole run, `NVCOMPILER_ACC_MEM_MANAGE=0`) |
+| `gpumetrics` | SM, memory bandwidth and other hardware metrics of all GPUs over time; needs counter access, like `ncu` |
+| `kernels` | Nsight Compute (`--set full`) on rank 0 for the `--top-kernels` most expensive kernels of the timeline |
+
+`--modes timeline,kernels` runs some of them; `--dry-run` prints the commands. Every run is listed in `steps.tsv` with its exit status, and a failing one does not stop the others. The logs of every rank are in `logs/`. `./profile_case.sh --help` lists all options.
+
+On nibbler, the workflow `.github/workflows/Profiling_parallel_GPU.yml` does all of this: it builds with `PROFILE=YES`, writes a control file with the requested order and number of steps (by default the performance-test configuration, order 7 on two GPUs, with 5 steps), runs `profile_case.sh` in one Slurm job and uploads the folder as a workflow artifact. Start it from the Actions page, or by pushing a branch named `profiling/<name>` while the workflow is not yet on the default branch. Download the results with `gh run download <run id>`.
+
 ## Troubleshooting
 
 - **The Nsight Systems report has no CUDA data.** Recording never started. Check that the solver was built with `COMPILER=nvfortran`, because the `cudaProfilerStart` call exists only in the GPU build. You can also remove the `--capture-range` options.
