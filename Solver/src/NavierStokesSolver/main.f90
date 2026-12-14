@@ -176,6 +176,7 @@
                               sem % maxResidual, thermodynamics, dimensionless, refValues, &
                               sem % monitors, Stopwatch % ElapsedTime("Solver"), &
                               Stopwatch % CPUTime("Solver"))
+      write(6,*) "TEMPDBG main: after UserDefinedFinalize" ; flush(6)
 #ifdef _HAS_MPI_
       if ( MPI_Process % doMPIAction ) then
          call mpi_barrier(MPI_COMM_WORLD, ierr)
@@ -197,6 +198,7 @@
          end if
       END IF
       call Stopwatch % WriteSummaryFile(getFileName(controlVariables % stringValueForKey(solutionFileNameKey,LINE_LENGTH)))
+      write(6,*) "TEMPDBG main: after SaveSolution/WriteSummaryFile" ; flush(6)
 
 !
 !     ---------
@@ -214,15 +216,21 @@
       print*, "I delete the data from the GPU"
 #endif
 
+      write(6,*) "TEMPDBG main: before destructs" ; flush(6)
       call Stopwatch % destruct
+      write(6,*) "TEMPDBG main: after Stopwatch destruct" ; flush(6)
       CALL timeIntegrator % destruct()
+      write(6,*) "TEMPDBG main: after timeIntegrator destruct" ; flush(6)
       CALL sem % destruct()
+      write(6,*) "TEMPDBG main: after sem destruct" ; flush(6)
       call DestructBoundaryConditions
+      write(6,*) "TEMPDBG main: after DestructBoundaryConditions" ; flush(6)
       call Finalize_SpaceAndTimeMethods
       call Finalize_InterpolationMatrices
       call DestructGlobalNodalStorage()
       CALL destructSharedBCModule
 
+      write(6,*) "TEMPDBG main: before UserDefinedTermination" ; flush(6)
       CALL UserDefinedTermination
 
 #ifdef HAS_HDF5

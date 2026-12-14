@@ -653,6 +653,7 @@ end module ProblemFileFunctions
             real(kind=RP)                      :: errRho, errReyMean(NDIM), errReyFluc(6)
             real(kind=RP)                      :: errFavMean(NDIM), errFavFluc(6), errFavStress(6)
 
+            write(6,*) "TEMPDBG Finalize: start" ; flush(6)
             call favreTestCase(isSine, expectReynolds)
             call getSamples(isSine, rho, u, v, w)
             nSamples = size(rho)
@@ -677,6 +678,7 @@ end module ProblemFileFunctions
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
+            write(6,*) "TEMPDBG Finalize: assertions manager ready" ; flush(6)
 !
 !           Number of samples: initial condition (t=0) + one per time step
 !           --------------------------------------------------------------
@@ -735,6 +737,9 @@ end module ProblemFileFunctions
                end do                ; end do                ; end do
                end associate
             end do
+            write(6,*) "TEMPDBG errRho", errRho, " errReyMean", errReyMean, " errReyFluc", errReyFluc
+            write(6,*) "TEMPDBG errFavMean", errFavMean, " errFavFluc", errFavFluc, " errFavStress", errFavStress
+            flush(6)
 !
 !           Only the maximum error over all nodes is asserted for each quantity
 !           -------------------------------------------------------------------
@@ -755,7 +760,9 @@ end module ProblemFileFunctions
                end do
             end if
 
+            write(6,*) "TEMPDBG Finalize: before summarize" ; flush(6)
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
+            flush(6)
    
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
@@ -765,8 +772,11 @@ end module ProblemFileFunctions
             END IF 
             WRITE(6,*)
             
+            write(6,*) "TEMPDBG Finalize: before finalizeSharedAssertionsManager" ; flush(6)
             CALL finalizeSharedAssertionsManager
+            write(6,*) "TEMPDBG Finalize: before detach" ; flush(6)
             CALL detachSharedAssertionsManager
+            write(6,*) "TEMPDBG Finalize: end" ; flush(6)
 #endif
 
          END SUBROUTINE UserDefinedFinalize
