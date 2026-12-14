@@ -17,11 +17,11 @@
 #
 #  Every variable found in FILE.tec is compared with the maximum absolute
 #  difference scaled with the maximum absolute value of the variable.
+#  Only the Python standard library is used (no numpy in the CI runners).
 #
+import math
 import struct
 import sys
-
-import numpy as np
 
 SIZEOF_INT, SIZEOF_RP = 4, 8
 HEADER_SIZE = 128 + 4 * SIZEOF_INT + SIZEOF_RP + 6 * SIZEOF_RP + SIZEOF_INT   # POS_INIT_DATA - 1
@@ -53,15 +53,17 @@ def read_elements(fileName):
 
 def blocks(data, elements, sizes):
     """Per array of each element (sizes: its number of variables), the values of all the points,
-    in the order horses2plt writes them."""
-    out = [[] for _ in sizes]
-    for start, npts, (n1, n2, n3) in elements:
+    in the order horses2plt writes them: blocks[array][variable][point]."""
+    out = [[[] for _ in range(rows)] for rows in sizes]
+    for start, npts, _ in elements:
         offset = start
         for b, rows in enumerate(sizes):
-            a = np.frombuffer(data, "<f8", rows * npts, offset).reshape((n3, n2, n1, rows))
-            out[b].append(a.reshape(npts, rows))          # point index: i fastest, then j, k
+            # Fortran order (variable, i, j, k): the variable runs fastest, then the point (i, j, k)
+            values = struct.unpack_from(f"<{rows * npts}d", data, offset)
+            for r in range(rows):
+                out[b][r].extend(values[r::rows])
             offset += rows * npts * SIZEOF_RP
-    return [np.concatenate(o).T for o in out]            # (rows, points)
+    return out
 
 
 def read_tec(fileName):
@@ -76,7 +78,7 @@ def read_tec(fileName):
                 values = line.split()
                 if names and len(values) == len(names):
                     rows.append([float(v) for v in values])
-    return names, np.array(rows)
+    return names, rows
 
 
 def compare(tecFile, reference, tol):
@@ -86,14 +88,16 @@ def compare(tecFile, reference, tol):
         if var not in names:
             continue
         checked += 1
-        res = tec[:, names.index(var)]
-        if res.shape != ref.shape:
-            sys.exit(f"FAILED: {tecFile} has {res.size} points, expected {ref.size}")
-        scale = np.abs(ref).max()
-        relDiff = np.abs(res - ref).max() / scale if scale > 0.0 else np.abs(res).max()
-        ok = relDiff <= tol and np.isfinite(res).all()
+        col = names.index(var)
+        res = [row[col] for row in tec]
+        if len(res) != len(ref):
+            sys.exit(f"FAILED: {tecFile} has {len(res)} points, expected {len(ref)}")
+        scale = max(abs(v) for v in ref)
+        diff = max(abs(a - b) for a, b in zip(res, ref))
+        relDiff = diff / scale if scale > 0.0 else max(abs(v) for v in res)
+        ok = relDiff <= tol and all(math.isfinite(v) for v in res)
         failed = failed or not ok
-        print(f"{var:>10s}: max rel diff = {relDiff:.3e}  range [{ref.min():.4e}, {ref.max():.4e}]  "
+        print(f"{var:>10s}: max rel diff = {relDiff:.3e}  range [{min(ref):.4e}, {max(ref):.4e}]  "
               f"[{'OK' if ok else 'FAILED'}]")
     if checked == 0:
         sys.exit(f"FAILED: none of {list(reference)} found in {tecFile}")
@@ -115,23 +119,26 @@ def check_stats(statsFile, tecFile, tol):
     sizes = [nReynolds] * (nReynolds > 0) + [NCONS] + [NFAVRE] * (nFavre > 0) + [NCONS] * 3 * (nGrad > 0) + [NSGS]
     b = dict(zip(names, blocks(data, elements, sizes)))
     Q, S = b["Q"], b["S"]
+    n = len(Q[0])
     if nFavre:
         # Favre: kres = 1/2 <rho u_i'' u_i''>/<rho>, with <rho u_i'' u_i''> = <rho u_i u_i> - <rho u_i>^2/<rho>
         F, rho = b["F"], Q[0]
-        kres = 0.5 * sum(F[i] - Q[1 + i] ** 2 / rho for i in range(3)) / rho
-        ktot = 0.5 * (F[0] + F[1] + F[2]) / rho
-        ksgs = S[1] / rho
+        kres = [0.5 * sum(F[i][p] - Q[1 + i][p] ** 2 / rho[p] for i in range(3)) / rho[p] for p in range(n)]
+        ktot = [0.5 * (F[0][p] + F[1][p] + F[2][p]) / rho[p] for p in range(n)]
+        ksgs = [S[1][p] / rho[p] for p in range(n)]
         route = "Favre"
     else:
         # Reynolds: kres = 1/2 (<u u> - <u>^2 + ...)
         R = b["R"]
-        kres = 0.5 * sum(R[3 + i] - R[i] ** 2 for i in range(3))
-        ktot = 0.5 * (R[3] + R[4] + R[5])
-        ksgs = S[0]
+        kres = [0.5 * sum(R[3 + i][p] - R[i][p] ** 2 for i in range(3)) for p in range(n)]
+        ktot = [0.5 * (R[3][p] + R[4][p] + R[5][p]) for p in range(n)]
+        ksgs = list(S[0])
         route = "Reynolds"
-    kresPos, ksgsPos, ktot = np.maximum(kres, 0.0), np.maximum(ksgs, 0.0), np.maximum(ktot, 0.0)
-    den = kresPos + ksgsPos
-    ratio = np.where((den > 0.0) & (den > 1.0e-10 * ktot), kresPos / np.where(den > 0.0, den, 1.0), 1.0)
+    ratio = []
+    for kr, ks, kt in zip(kres, ksgs, ktot):
+        kr, ks, kt = max(kr, 0.0), max(ks, 0.0), max(kt, 0.0)
+        den = kr + ks
+        ratio.append(kr / den if (den > 0.0 and den > 1.0e-10 * kt) else 1.0)
     print(f"{statsFile}: {route} averages, {len(elements)} elements")
     compare(tecFile, {"kres": kres, "ksgs": ksgs, "TKEratio": ratio, "mu_sgs": S[2]}, tol)
 
@@ -149,10 +156,10 @@ def check_solution(solutionFile, tecFile, tol):
     data, elements, sizes = solution_layout(solutionFile)
     b = blocks(data, elements, sizes)
     Q, mu, muSGS, LS = b[0], b[-3][0], b[-2][0], b[-1][0]
-    if (LS <= 0.0).any():
+    if min(LS) <= 0.0:
         sys.exit(f"FAILED: {solutionFile} has L_s <= 0")
-    ksgs = (muSGS / (Q[0] * LS)) ** 2
-    print(f"{solutionFile}: {len(elements)} elements, L_s in [{LS.min():.4e}, {LS.max():.4e}]")
+    ksgs = [(m / (r * l)) ** 2 for m, r, l in zip(muSGS, Q[0], LS)]
+    print(f"{solutionFile}: {len(elements)} elements, L_s in [{min(LS):.4e}, {max(LS):.4e}]")
     compare(tecFile, {"rho": Q[0], "mu_ns": mu, "mu_sgs": muSGS, "ksgs": ksgs}, tol)
 
 

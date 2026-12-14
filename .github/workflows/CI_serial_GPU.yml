@@ -268,7 +268,6 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
           ulimit -s unlimited
-          pip3 install --quiet --user numpy
           rm -f RESULTS/CylinderLES.stats.tec RESULTS/CylinderLES_0000000020.tec
           ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES.stats.hsol --output-variables=TKE
           ./check_tec.sh RESULTS/CylinderLES.stats.tec ORDERED kres ksgs TKEratio mu_sgs
