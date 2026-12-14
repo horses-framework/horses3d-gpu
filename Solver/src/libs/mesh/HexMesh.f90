@@ -221,6 +221,7 @@ MODULE HexMeshClass
 !        Nodes
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: nodes" ; flush(6)
          call self % nodes % destruct
          DEALLOCATE( self % nodes )
          safedeallocate (self % HOPRnodeIDs)
@@ -229,23 +230,29 @@ MODULE HexMeshClass
 !        Elements
 !        --------
 !
+         write(6,*) "TEMPDBG HexMesh: elements destruct" ; flush(6)
          call self % elements % destruct
+         write(6,*) "TEMPDBG HexMesh: deallocate elements" ; flush(6)
          DEALLOCATE( self % elements )
 !
 !        -----
 !        Faces
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: faces destruct" ; flush(6)
          do fID=1, size(self % faces)
             call self % faces(fID) % Destruct
          end do
+         write(6,*) "TEMPDBG HexMesh: deallocate faces" ; flush(6)
          DEALLOCATE( self % faces )
 !
 !        -----
 !        Zones
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: zones" ; flush(6)
          if (allocated(self % zones)) DEALLOCATE( self % zones )
+         write(6,*) "TEMPDBG HexMesh: storage" ; flush(6)
 !
 !        ----------------
 !        Solution storage
@@ -270,7 +277,9 @@ MODULE HexMeshClass
 !        MPI faces
 !        ---------
 !
+         write(6,*) "TEMPDBG HexMesh: MPIfaces" ; flush(6)
          call DestructMPIFaces(self % MPIfaces)
+         write(6,*) "TEMPDBG HexMesh: IBM" ; flush(6)
 !
 !        ----------------
 !        IBM storage

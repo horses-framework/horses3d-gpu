@@ -499,15 +499,17 @@ Module DGSEMClass
       CLASS(DGSem) :: self
       INTEGER      :: k      !Counter
 
+      write(6,*) "TEMPDBG DGSem: mesh destruct" ; flush(6)
       CALL self % mesh % destruct
-
+      write(6,*) "TEMPDBG DGSem: monitors destruct" ; flush(6)
       call self % monitors % destruct
-
+      write(6,*) "TEMPDBG DGSem: fwh destruct" ; flush(6)
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
       IF (flowIsNavierStokes) call self % fwh % destruct
 #endif
-
+      write(6,*) "TEMPDBG DGSem: surfacesMesh destruct" ; flush(6)
       call surfacesMesh % destruct
+      write(6,*) "TEMPDBG DGSem: end" ; flush(6)
 
       END SUBROUTINE DestructDGSem
 !

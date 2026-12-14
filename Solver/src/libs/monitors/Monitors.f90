@@ -902,8 +902,9 @@ module MonitorsClass
          deallocate (self % TotalSimuTime)
          deallocate (self % SolverSimuTime)
          
+         write(6,*) "TEMPDBG Monitors: residuals" ; flush(6)
          call self % residuals % destruct
-         
+         write(6,*) "TEMPDBG Monitors: volumeMonitors" ; flush(6)
          call self % volumeMonitors % destruct
          safedeallocate(self % volumeMonitors)
 
@@ -916,8 +917,10 @@ module MonitorsClass
                if ( self % probes(i) % fileUnit >= 0 ) close( self % probes(i) % fileUnit )
             end do
          end if
+         write(6,*) "TEMPDBG Monitors: probes" ; flush(6)
          call self % probes % destruct
          safedeallocate (self % probes)
+         write(6,*) "TEMPDBG Monitors: after probes" ; flush(6)
 
          ! fp_fileUnit is now used only as a header-written flag (0 = written, -1 = not yet);
          ! files are opened/closed per-call in Monitor_WriteFileProbesASCII, so nothing to close here.
@@ -955,8 +958,10 @@ module MonitorsClass
 #endif
          
 #if defined(NAVIERSTOKES) || defined(INCNS)
+         write(6,*) "TEMPDBG Monitors: surfaceMonitors" ; flush(6)
          call self % surfaceMonitors % destruct
          safedeallocate (self % surfaceMonitors)
+         write(6,*) "TEMPDBG Monitors: end" ; flush(6)
          
          !call self % stats % destruct
 #endif         
