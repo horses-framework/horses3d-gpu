@@ -14,6 +14,35 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
+### 34. Frozen lines with masked Jacobian assembly (2026-12-14)
+* Code (8fea1444, branch arr/line_jacobi_preconditioner): `line fixed = .true.` builds the lines from the first, full
+  Jacobian and then assembles only the diagonal and the in-line neighbour blocks (face mask in AnJacobian_t, per
+  instance, so the p-MG coarse Jacobian is untouched; M1: 353 of 1282 interior faces); `line rebuild interval = n`
+  rebuilds them every n Jacobians. CSR_Search now uses a binary search (linear fallback): the linear search over
+  ~1500 entries per row cost 2.5 s per Jacobian.
+* One Jacobian on M1, N=4 (phase timers, 2 runs sharing the machine): diagonal blocks 7.2 s into CSR (5.0 s into the
+  block-diagonal matrix), all neighbour blocks 3.3 s, masked 0.8 s; with the binary search the diagonal blocks take 6.1 s.
+  Sequential, late state: full 10.5 s (linear search) / 9.7 s (binary) / masked 6.7 s. GMRES iterations and linear
+  residuals are identical with frozen lines (Block-Line and p-MG line smoother).
+* 2 h reruns (B2W_LN5, B2W_PMGL5) vs the runs with lines rebuilt at every Jacobian (B2W_LN3, B2W_PMGL3):
+
+  | run | x-mom < 1 / 1e-2 / 1e-4 / 1e-6 at [s] | mean step [s] | median N=4 Jacobian [s] | final x-mom |
+  |---|---|---|---|---|
+  | Block-Line, rebuilt | 2315 / 2820 / 3888 / - | 26.8 | 8.0 | 2.6e-6 |
+  | Block-Line, frozen | 2632 / 3565 / 4572 / - | 24.5 | 7.7 | 1.2e-6 |
+  | p-MG line, rebuilt | 2056 / 2235 / 2538 / 2848 | 33.2 | - | 3.2e-10 |
+  | p-MG line, frozen | 2820 / 3011 / 3489 / 3550 | 29.8 | - | 3.1e-10 |
+
+  Steps are 7-10 % cheaper, but the frozen runs left the start-up transient 5-13 min later (34 more steps for p-MG),
+  so the time to convergence is longer in this pair. The transient varies by ~10 min between otherwise equivalent runs
+  (cf. B2W_PMGL vs B2W_PMGL3), and the machine was ~8 % slower during the second pair (median line factorization
+  3.7 s vs 3.45 s), so one run each does not resolve the effect of freezing. The lines change little during a run
+  (318-335 lines, 274-290 single elements; frozen 320-321). After round-off (SER residual 7e-11 at 4000 s) PMGL5 spent
+  the rest of the budget on rejected steps (residual ratio 0.99, GMRES cannot reduce it further); a stop at round-off
+  is still missing.
+* The in-run assembly gain is smaller than the one-step tests suggest; remaining costs per step: diagonal blocks
+  ~6 s, line factorization ~3.5 s.
+
 ### 33. Element-line smoother: p-MG with line smoothing converges BR2 to round-off in 52 min (2026-12-13)
 * Code on branch `claude/gallant-pasteur-iuy8a8` (from arr/wall_model_jacobians b19993ea), file
   MatrixFreeGMRESClass.f90 + Makefile.in:
