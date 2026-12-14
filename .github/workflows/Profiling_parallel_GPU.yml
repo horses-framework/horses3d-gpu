@@ -157,35 +157,81 @@ jobs:
       - name: Fix workspace ownership
         run: sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
 
-      # One SLURM job for all measurements, on a node of our own so the
-      # timings are not disturbed. profile_case.sh records the exit status of
-      # every run in steps.tsv and carries on after a failing one.
+      # One SLURM job for all measurements. It asks for its own GPUs but not for
+      # a whole node: an --exclusive job waited 8 hours in the queue without
+      # starting (run 49152030397). The jobs sharing the node are recorded in
+      # <out>/slurm_node.txt.
+      # profile_case.sh records the exit status of every run in steps.tsv and
+      # carries on after a failing one.
       - name: Profile on the GPU nodes
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
+
+          # A profiling job left over from a cancelled run would still start
+          # later in this workspace: cancel it first.
+          squeue -u "$CI_USER" -h -n TGVProfiling -o '%i %T (%r), submitted %V' 2>/dev/null || true
+          scancel -u "$CI_USER" -n TGVProfiling 2>/dev/null || true
+
+          echo "GPU partition now:"
+          sinfo -p gpu -N -o '%N %T %G %C %e' 2>/dev/null || true
+
           cat > profile_job.sh << SBATCH_EOF
           #!/bin/bash -l
           #SBATCH --job-name=TGVProfiling
           #SBATCH --ntasks=${MPI_RANKS}
-          #SBATCH --mem=0
+          #SBATCH --cpus-per-task=4
+          #SBATCH --mem=64G
           #SBATCH --partition=gpu
           #SBATCH --gres=gpu:${MPI_RANKS}
-          #SBATCH --time=05:00:00
-          #SBATCH --exclusive
+          #SBATCH --time=04:00:00
 
           source "$GITHUB_WORKSPACE/ci_env.sh"
           cd "$PWD"
+          mkdir -p "${PROFILE_OUT}"
+          {
+            echo "node: \$SLURM_JOB_NODELIST, job \$SLURM_JOB_ID, GPUs \$CUDA_VISIBLE_DEVICES, started \$(date -Is)"
+            echo "jobs on the node:"
+            squeue -w "\$SLURM_JOB_NODELIST" -o '%i %u %j %b %C %T %M' 2>/dev/null
+            scontrol show job "\$SLURM_JOB_ID" 2>/dev/null
+          } > "${PROFILE_OUT}/slurm_node.txt"
           ./profile_case.sh --np ${MPI_RANKS} --modes ${PROFILE_MODES} --top-kernels ${TOP_KERNELS} \
                             --step-timeout 30m --mpirun-args "--bind-to none" --out ${PROFILE_OUT} ${PROFILE_CONTROL}
           SBATCH_EOF
 
           job_id=$(sbatch --uid=$CI_USER --parsable profile_job.sh)
           echo "[$(date +%T)] Submitted SLURM job $job_id"
-          while squeue -j $job_id 2>/dev/null | grep -q $job_id; do sleep 30; done
-          cat slurm-${job_id}.out
+          if [ -z "$job_id" ]; then
+            echo "sbatch did not return a job id"
+            exit 1
+          fi
+
+          # Cancelling a GitHub run does not cancel the SLURM job: do it here,
+          # also on time-out ("wait" so that the trap runs at once).
+          trap 'scancel "$job_id" 2>/dev/null || true' EXIT INT TERM
+
+          max_wait=25200   # 7 h in the queue plus running: ends before the 8 h job limit
+          waited=0
+          while squeue -j "$job_id" -h 2>/dev/null | grep -q .; do
+            if [ $((waited % 300)) -eq 0 ]; then
+              echo "[$(date +%T)] job ${job_id}: $(squeue -j "$job_id" -h -o '%T (%r) on %N, running time %M' 2>/dev/null)," \
+                   "$(squeue -p gpu -h -t R 2>/dev/null | wc -l) job(s) running in the gpu partition"
+            fi
+            if [ $waited -ge $max_wait ]; then
+              echo "Time-out: job ${job_id} did not finish in ${max_wait} s"
+              scontrol show job "$job_id" 2>/dev/null || true
+              squeue -p gpu -o '%i %u %j %b %T %M %l %R' 2>/dev/null || true
+              exit 1
+            fi
+            sleep 30 &
+            wait $!
+            waited=$((waited + 30))
+          done
+          echo "[$(date +%T)] job ${job_id} is no longer in the queue"
+
+          cat slurm-${job_id}.out || echo "slurm-${job_id}.out was not created"
           cp slurm-${job_id}.out "${PROFILE_OUT}/" 2>/dev/null || true
-          sacct -j $job_id --format=JobID,State,ExitCode,Elapsed,MaxRSS
+          sacct -j $job_id --format=JobID,State,ExitCode,Elapsed,MaxRSS,NodeList || true
 
           test -f "${PROFILE_OUT}/steps.tsv"
 
@@ -193,6 +239,7 @@ jobs:
         if: always()
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
+          set +e
           {
             echo "## Taylor-Green profiling: order ${POLY_ORDER}, ${TIME_STEPS} steps, ${MPI_RANKS} ranks"
             echo '```'
