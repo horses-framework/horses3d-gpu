@@ -129,8 +129,10 @@ if len(sys.argv) > 5:
          ('p-MG 4→0, BJ smoother 1+1, LU at p = 0', '#f47230', ['B2W_PMG0lu'], '-'),
          ('p-MG 4→0, BJ smoother 3+3, AMG at p = 0', '#f2a600', ['B2W_PMG0s3'], '-'),
          ('p-MG 4→0, BJ smoother 5+5, AMG at p = 0', '#ee7fac', ['B2W_PMG0s5'], '-'),
-         ('Block-Line (element lines)', '#6a4ce2', ['B2W_LN'], '-'),
-         ('p-MG 4→0, line smoother 1+1, AMG at p = 0', '#ec4647', ['B2W_PMGL'], '-')]
+         ('Block-Line (element lines), before the SER fix', '#6a4ce2', ['B2W_LN'], '--'),
+         ('p-MG 4→0, line smoother 1+1, AMG at p = 0, before the SER fix', '#ec4647', ['B2W_PMGL'], '--'),
+         ('Block-Line (element lines)', '#6a4ce2', ['B2W_LN3'], '-'),
+         ('p-MG 4→0, line smoother 1+1, AMG at p = 0', '#ec4647', ['B2W_PMGL3'], '-')]
     fig, axs = plt.subplots(1, 2, figsize=(13, 4.8), sharex=True)
     for lab, col, dirs, ls in L:
         T, XM, TU = chain(dirs)

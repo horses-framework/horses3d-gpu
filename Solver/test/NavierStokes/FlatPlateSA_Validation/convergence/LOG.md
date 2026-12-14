@@ -14,7 +14,7 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
 ## Summary of findings (latest first)
 
-### 33. Element-line smoother: p-MG with line smoothing converges BR2 to round-off in < 1 h (2026-12-13)
+### 33. Element-line smoother: p-MG with line smoothing converges BR2 to round-off in 52 min (2026-12-13)
 * Code on branch `claude/gallant-pasteur-iuy8a8` (from arr/wall_model_jacobians b19993ea), file
   MatrixFreeGMRESClass.f90 + Makefile.in:
   * `preconditioner = "Block-Line"`: assembles the N=4 Jacobian (CSR BlockA), builds element lines from the
@@ -57,7 +57,16 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
     min(0.5 ||F||, 0.1) is ~1e-9, GMRES hits 300 its and SER rejected the step even though the residual dropped
     (ratio 0.07), halving dt each time (PMGL: 3232 s -> 5272 s for one accepted step; Block-Line: last 650 s).
     Fix (BDFTimeIntegrator.f90): an unconverged linear solve is accepted as an inexact Newton step when the residual
-    drops below 0.5 x the previous one. Reruns B2W_LN3 / B2W_PMGL3 pending.
+    drops below 0.5 x the previous one (4ce153cd). Reruns with the fix (dashed in the figure: before the fix):
+
+    | run | x-mom < 1 / 1e-2 / 1e-4 / 1e-6 / 1e-9 at [s] | final x-mom, SA |
+    |---|---|---|
+    | Block-Line (B2W_LN3) | 2315 / 2820 / 3888 / - / - | 2.6e-6, 6.8e-4 (6876 s) |
+    | p-MG line 1+1 (B2W_PMGL3) | 2056 / 2235 / 2538 / 2848 / 3139 | 3.2e-10, 6.2e-10 |
+
+    p-MG with lines now reaches round-off in 52 min (was 90 min) and 1e-6 in 47 min. The start-up phase also differs
+    (some early inexact steps are now kept), so part of the gain is a different transient. Block-Line still slows down
+    below 1e-4: its dt stays at ~6 (no Newton phase), and GMRES needs >100 its per step at tight tolerances.
 * Conclusion: the fine smoother was the bottleneck. With lines that capture the wall-normal coupling, the p=0 coarse
   correction works and p-MG-preconditioned JFNK becomes the fastest method by far. Next: cheaper assembly (only the
   diagonal and in-line blocks are needed), Jacobian reuse, MPI (line-aware partitioning / lines cut at ranks), GPU.

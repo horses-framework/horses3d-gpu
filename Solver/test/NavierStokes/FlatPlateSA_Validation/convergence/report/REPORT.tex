@@ -1144,8 +1144,10 @@ Block-Jacobi, $\eta=2$ & 0.10 & 6.7 & 2.919 & -- / --\\
 Block-Jacobi, $\eta=6$ & 3.6 & 83 & & -- / --\\
 $p$-MG $4\to0$, BJ 3+3, AMG at $p=0$ & 0.33 & 103 & & -- / --\\
 $p$-MG $4\to0$, BJ 5+5, AMG at $p=0$ & 0.72 & 282 & & -- / --\\
-Block-Line & $6.8\times10^{-5}$ & $4.9\times10^{-3}$ & 2.917 & 4471\,s / --\\
-\textbf{$p$-MG $4\to0$, line 1+1, AMG at $p=0$} & $\mathbf{3.2\times10^{-10}}$ & $\mathbf{1.2\times10^{-9}}$ & \textbf{2.917} & \textbf{2607\,s / 3232\,s}\\
+Block-Line, before the SER fix & $6.8\times10^{-5}$ & $4.9\times10^{-3}$ & 2.917 & 4471\,s / --\\
+$p$-MG $4\to0$, line 1+1, before the SER fix & $3.2\times10^{-10}$ & $1.2\times10^{-9}$ & 2.917 & 2607\,s / 3232\,s\\
+Block-Line & $2.6\times10^{-6}$ & $6.8\times10^{-4}$ & 2.917 & 2820\,s / --\\
+\textbf{$p$-MG $4\to0$, line 1+1, AMG at $p=0$} & $\mathbf{3.2\times10^{-10}}$ & $\mathbf{6.2\times10^{-10}}$ & \textbf{2.917} & \textbf{2235\,s / 2848\,s}\\
 (BR1, Block-Jacobi) & $2.5\times10^{-4}$ & 0.36 & 2.918 & \\
 \bottomrule
 \end{tabular}\label{tab:lines}
@@ -1155,7 +1157,9 @@ to $7\times10^2$ (effectively Newton), and the residual falls from 1 to $10^{-6}
 $\Delta t\approx6$ and converges linearly. Both runs then wasted their remaining time: with $\|F\|$ tiny, the relative GMRES
 tolerance $\min(0.5\|F\|,0.1)$ is about $10^{-9}$, GMRES stops at 300 iterations, and SER rejected the step although the residual
 had dropped by a factor 0.07. Such steps are now accepted as inexact Newton steps when the residual falls below half its
-previous value. With matching discretizations and a smoother that captures the wall-normal coupling, the $p=0$ coarse correction
+previous value. With this fix (solid lines in Fig.~\ref{fig:lines}) line-smoothed $p$-multigrid reaches $10^{-6}$ after 47\,min and
+round-off ($10^{-9}$) after 52\,min, instead of 90\,min; Block-Line reaches $2.6\times10^{-6}$ at 2\,h. Part of the gain comes from a
+different start-up transient, since some early inexact steps are now kept as well. With matching discretizations and a smoother that captures the wall-normal coupling, the $p=0$ coarse correction
 finally works, and line-smoothed $p$-multigrid JFNK is the best method by a wide margin. The remaining work is cost and
 parallelism: assemble only the diagonal and in-line blocks, reuse the Jacobian, cut lines at partition boundaries (or partition
 along lines), and port the banded solves to the GPU.
