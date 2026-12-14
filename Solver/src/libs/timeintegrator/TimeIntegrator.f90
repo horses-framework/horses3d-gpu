@@ -606,7 +606,15 @@
 #if defined(NAVIERSTOKES)
       call SC_UpdateHostArtificialDiss(sem % mesh)   ! SVV dissipation to the host, for the monitors
 #endif
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG init:before UpdateValues surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
       call Monitors % UpdateValues( sem % mesh, t, sem % numberOfTimeSteps, maxResidual, .false., dt )
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG init:after UpdateValues surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
       call self % Display(sem % mesh, monitors, sem  % numberOfTimeSteps)
 
       if (self % pAdaptator % adaptation_mode    == ADAPT_DYNAMIC_TIME .and. &
@@ -708,7 +716,15 @@
 !
 !        User defined periodic operation
 !        -------------------------------
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG step:before PeriodicOperation surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
          CALL UserDefinedPeriodicOperation(sem % mesh, t, dt, monitors, FLUID_DATA_VARS)
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG step:after PeriodicOperation surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
 !
 !        The problem file is compiled without OpenACC and must not call solver
 !        procedures (on NVFORTRAN GPU builds that segfaults): if it changed Q on
@@ -801,6 +817,10 @@
          call SC_UpdateHostArtificialDiss(sem % mesh)   ! SVV dissipation to the host, for the monitors
 #endif
          call Monitors % UpdateValues( sem % mesh, t, k+1, maxResidual, self% autosave% Autosave(k+1), dt )
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG step:after UpdateValues surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
 !
 !        Exit if the target is reached
 !        -----------------------------
@@ -894,6 +914,10 @@
          call Stopwatch % Pause("Solver") ! We dont want to measure the time of the statistics dump
          call monitors % WriteToFile(sem % mesh)
          call Stopwatch % Start("Solver") ! We dont want to measure the time of the statistics dump
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG step:after WriteToFile surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
 
          sem % numberOfTimeSteps = k + 1
       END DO
@@ -903,6 +927,10 @@
       if ( k .ne. 0 ) then
          call Stopwatch % Pause("Solver") ! We dont want to measure the time of the statistics dump
          call Monitors % writeToFile(sem % mesh, force = .true. )
+#if defined(NAVIERSTOKES)
+      write(6,*) "TEMPDBG end:after forced WriteToFile surfMon alloc/size", allocated(monitors % surfaceMonitors), size(monitors % surfaceMonitors), &
+                 " samples", monitors % stats % no_of_samples ; flush(6)
+#endif
          call Stopwatch % Start("Solver") ! We dont want to measure the time of the statistics dump
          
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))

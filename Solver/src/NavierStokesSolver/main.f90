@@ -176,7 +176,7 @@
                               sem % maxResidual, thermodynamics, dimensionless, refValues, &
                               sem % monitors, Stopwatch % ElapsedTime("Solver"), &
                               Stopwatch % CPUTime("Solver"))
-      write(6,*) "TEMPDBG main: after UserDefinedFinalize" ; flush(6)
+      write(6,*) "TEMPDBG main: after UserDefinedFinalize surfMon", allocated(sem % monitors % surfaceMonitors), size(sem % monitors % surfaceMonitors) ; flush(6)
 #ifdef _HAS_MPI_
       if ( MPI_Process % doMPIAction ) then
          call mpi_barrier(MPI_COMM_WORLD, ierr)
@@ -216,11 +216,11 @@
       print*, "I delete the data from the GPU"
 #endif
 
-      write(6,*) "TEMPDBG main: before destructs" ; flush(6)
+      write(6,*) "TEMPDBG main: before destructs surfMon", allocated(sem % monitors % surfaceMonitors), size(sem % monitors % surfaceMonitors) ; flush(6)
       call Stopwatch % destruct
       write(6,*) "TEMPDBG main: after Stopwatch destruct" ; flush(6)
       CALL timeIntegrator % destruct()
-      write(6,*) "TEMPDBG main: after timeIntegrator destruct" ; flush(6)
+      write(6,*) "TEMPDBG main: after timeIntegrator destruct surfMon", allocated(sem % monitors % surfaceMonitors), size(sem % monitors % surfaceMonitors) ; flush(6)
       CALL sem % destruct()
       write(6,*) "TEMPDBG main: after sem destruct" ; flush(6)
       call DestructBoundaryConditions
