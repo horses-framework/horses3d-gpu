@@ -113,6 +113,9 @@ module MatrixFreeGMRESClass
       real(kind=RP)                          :: lineRatio = 2.0_RP   ! a link joins a line if it is lineRatio x stronger than the competitors
       logical                                :: lineFixed = .FALSE.  ! build the lines once (first Jacobian) and keep them
       logical                                :: lineDump  = .FALSE.
+      integer                                :: lineRebuild = 0      ! with lineFixed: rebuild the lines every n Jacobians (0: never)
+      integer                                :: lnJacCount = 0       ! Jacobian evaluations seen by the line preconditioner
+      logical                                :: lnBuildNow = .TRUE.  ! the next LineSetup after a new Jacobian builds the lines
       type(LineBlock_t), allocatable         :: lnSinv(:), lnL(:), lnG(:)   ! block Thomas (no LAPACK)
       type(LineBlock_t), allocatable         :: lnAB(:)                     ! banded LU per line (LAPACK dgbtrf)
       ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
@@ -156,6 +159,7 @@ module MatrixFreeGMRESClass
          procedure                           :: SetRHSValues
          procedure                           :: SetOperatorDt
          procedure                           :: LineSetup
+         procedure                           :: LinePrepareJacobian
          procedure                           :: ReSetOperatorDt
          procedure                           :: GetXValue
          procedure                           :: GetX
@@ -342,6 +346,8 @@ contains
                      this % lineRatio = controlVariables % doublePrecisionValueForKey("line ratio")
                   if ( controlVariables % containsKey("line fixed") ) &
                      this % lineFixed = controlVariables % logicalValueForKey("line fixed")
+                  if ( controlVariables % containsKey("line rebuild interval") ) &
+                     this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
                   if ( controlVariables % containsKey("line dump") ) &
                      this % lineDump = controlVariables % logicalValueForKey("line dump")
                   this % Preconditioner = PC_BlockLine
@@ -399,6 +405,8 @@ contains
                         this % lineRatio = controlVariables % doublePrecisionValueForKey("line ratio")
                      if ( controlVariables % containsKey("line fixed") ) &
                         this % lineFixed = controlVariables % logicalValueForKey("line fixed")
+                     if ( controlVariables % containsKey("line rebuild interval") ) &
+                        this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
                      if ( controlVariables % containsKey("line dump") ) &
                         this % lineDump = controlVariables % logicalValueForKey("line dump")
                   else
@@ -723,7 +731,7 @@ contains
          else if (this % Preconditioner == PC_BlockLine) then
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
-            call this % LineSetup(buildLines = (.not. this % lineFixed) .or. (this % nLines == 0))
+            call this % LineSetup(buildLines = this % lnBuildNow .or. (this % nLines == 0))
             this % Ashift      = shift
             this % BlockAReady = .TRUE.
          else if (this % Preconditioner == PC_PETSc) then
@@ -736,7 +744,7 @@ contains
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
             if ( this % pmgLine ) then
-               call this % LineSetup(buildLines = (.not. this % lineFixed) .or. (this % nLines == 0))
+               call this % LineSetup(buildLines = this % lnBuildNow .or. (this % nLines == 0))
             else
                call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
             end if
@@ -1050,6 +1058,7 @@ contains
             case (PC_PMG)
                if ( present(ComputeA) ) then
                   if (ComputeA) then
+                     if ( this % pmgLine ) call this % LinePrepareJacobian
                      call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = (.not. this % pmgLine))
                      call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
                      call this % SetOperatorDt(dt)
@@ -1058,6 +1067,7 @@ contains
                      call this % ReSetOperatorDt(dt)
                   end if
                else
+                  if ( this % pmgLine ) call this % LinePrepareJacobian
                   call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = (.not. this % pmgLine))
                   call PMG_ComputeCoarseJacobian(this, nEqn, time, ComputeTimeDerivative)
                   call this % SetOperatorDt(dt)
@@ -1093,6 +1103,7 @@ contains
                if ( present(ComputeA) ) then
                   if (ComputeA) then
                      call system_clock(tj0, trate)
+                     if ( this % Preconditioner == PC_BlockLine ) call this % LinePrepareJacobian
                      call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
                      call system_clock(tj1)
                      if ( this % Preconditioner == PC_BlockLine ) &
@@ -1103,6 +1114,7 @@ contains
                      call this % ReSetOperatorDt(dt)
                   end if
                else
+                  if ( this % Preconditioner == PC_BlockLine ) call this % LinePrepareJacobian
                   call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .FALSE.)
                   call this % SetOperatorDt(dt)
                end if
@@ -1304,6 +1316,55 @@ contains
 !        S_1 = D_1,  S_k = D_k - L_k S_{k-1}^{-1} U_{k-1},  G_k = S_k^{-1} U_k
 !     Couplings to elements outside the line are dropped (line-Jacobi).
 !     ------------------------------------------------------------------------------------------------
+      subroutine LinePrepareJacobian(this)
+!        Called before every new Jacobian of the line preconditioner. Decides whether the lines are
+!        built from it (full assembly) or kept ("line fixed"): then only the diagonal blocks and the
+!        neighbour blocks inside the lines are assembled (face mask of the analytical Jacobian).
+         use MeshTypes, only: HMESH_INTERIOR
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         !---------------------------------------------------------
+         integer :: nel, l, k, fID, e1, e2, nInt
+         integer, allocatable :: lineOf(:), posOf(:)
+         !---------------------------------------------------------
+         this % lnJacCount = this % lnJacCount + 1
+         this % lnBuildNow = (.not. this % lineFixed) .or. (this % nLines == 0)
+         if ( (.not. this % lnBuildNow) .and. (this % lineRebuild > 0) ) &
+            this % lnBuildNow = ( mod(this % lnJacCount - 1, this % lineRebuild) == 0 )
+
+         select type (J => this % Jacobian)
+         type is (AnJacobian_t)
+            if ( this % lnBuildNow ) then
+               if ( allocated(J % faceMask) ) deallocate(J % faceMask)
+            else if ( .not. allocated(J % faceMask) ) then
+               nel = this % p_sem % mesh % no_of_elements
+               allocate( lineOf(nel), posOf(nel) )
+               do l = 1, this % nLines
+                  do k = this % lnPtr(l), this % lnPtr(l+1) - 1
+                     lineOf(this % lnElem(k)) = l ; posOf(this % lnElem(k)) = k
+                  end do
+               end do
+               allocate( J % faceMask(size(this % p_sem % mesh % faces)) )
+               J % faceMask = .FALSE. ; nInt = 0
+               do fID = 1, size(this % p_sem % mesh % faces)
+                  associate( f => this % p_sem % mesh % faces(fID) )
+                  if ( f % faceType /= HMESH_INTERIOR ) cycle
+                  nInt = nInt + 1
+                  e1 = f % elementIDs(1) ; e2 = f % elementIDs(2)
+                  J % faceMask(fID) = ( lineOf(e1) == lineOf(e2) ) .and. ( abs(posOf(e1) - posOf(e2)) == 1 )
+                  end associate
+               end do
+               write(STD_OUT,'(A,I0,A,I0,A)') '   Block-Line: lines frozen, assembling ', count(J % faceMask), ' of ', &
+                  nInt, ' interior neighbour couplings'
+               deallocate( lineOf, posOf )
+            end if
+         class default
+            this % lnBuildNow = .TRUE.   ! other Jacobians: no mask, the lines are always rebuilt
+         end select
+      end subroutine LinePrepareJacobian
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
       subroutine LineSetup(this, buildLines)
          use DenseMatUtilities, only: ComputeLU, SolveLU
          implicit none
