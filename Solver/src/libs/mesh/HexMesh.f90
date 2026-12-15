@@ -4838,11 +4838,13 @@ slavecoord:             DO l = 1, 4
 !        ---------------------------------------------------------------------
          if (rotationParams % periodicEnabled) call HexMesh_AddRotaryWallImages(self, no_of_wallDOFS, Xwall)
 !
-!        A node on the edge of a wall image (a wall that ends at the periodic boundary of the
-!        neighbouring sector) is at a round-off distance from it, while in the full geometry it
-!        is a wall node with a zero distance (the SA source terms are only computed for dWall > 0).
-!        Snap the distances at round-off level to zero.
-!        ------------------------------------------------------------------------------------------
+!        Snap wall distances at round-off level to zero. Example: a wall that touches the periodic
+!        boundary sidea. Its copy in the neighbouring sector (one of the images added above) touches
+!        sideb, so the sideb nodes on that line are at zero distance from a wall. In the full 360 deg
+!        mesh they are wall nodes and get dWall = 0 exactly; here they get the round-off error of the
+!        rotation (~1e-13). The SA source terms are skipped only for dWall == 0, and the destruction
+!        term ~ (nu_tilde/dWall)^2 blows up otherwise.
+!        ---------------------------------------------------------------------------------------------
          snapTol = 0.0_RP
          if (rotationParams % periodicEnabled .and. no_of_wallDOFS > 0) then
             snapTol = 1.0e-9_RP * maxval(maxval(Xwall(:,1:no_of_wallDOFS), dim=2) - minval(Xwall(:,1:no_of_wallDOFS), dim=2))
