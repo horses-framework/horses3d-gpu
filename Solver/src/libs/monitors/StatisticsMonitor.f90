@@ -13,8 +13,8 @@ module StatisticsMonitor
 
    private
    public     StatisticsMonitor_t, U, V, W, UU, VV, WW, UV, UW, VW
-   public     NO_OF_VARIABLES_Sij, NO_OF_VARIABLES, NO_OF_FAVRE_VARS
-   public     stats_doReynolds, stats_doFavre
+   public     NO_OF_VARIABLES_Sij, NO_OF_VARIABLES, NO_OF_FAVRE_VARS, NO_OF_SGS_VARS
+   public     stats_doReynolds, stats_doFavre, stats_doSGS
 !
 !  Commands for the parameter file
 !  -------------------------------
@@ -36,6 +36,11 @@ module StatisticsMonitor
    integer            :: NO_OF_VARIABLES
    integer, parameter :: NO_OF_VARIABLES_Sij = 9
    integer, parameter :: NO_OF_FAVRE_VARS    = 6
+!  LES SGS block (stored last): <k_sgs>, <rho k_sgs>, <mu_sgs>, with k_sgs = (mu_sgs / (rho L_s))^2
+   integer, parameter :: NO_OF_SGS_VARS      = 3
+   integer, parameter :: SGS_K    = 1
+   integer, parameter :: SGS_RHOK = 2
+   integer, parameter :: SGS_MU   = 3
    integer, parameter ::  U  = 1
    integer, parameter ::  V  = 2
    integer, parameter ::  W  = 3
@@ -47,6 +52,8 @@ module StatisticsMonitor
    integer, parameter ::  VW = 9
    logical, save      :: stats_doReynolds = .true.
    logical, save      :: stats_doFavre    = .false.
+   logical, save      :: stats_doSGS      = .false.
+   logical, save      :: sgsChecked       = .false.
 
    type StatisticsMonitor_t
       integer        :: state
@@ -76,7 +83,7 @@ module StatisticsMonitor
       subroutine StatisticsMonitor_Construct(self, mesh, saveGradients)
          use ParamfileRegions
          use PhysicsStorage, only: NCONS, NGRAD
-         use HexMeshClass,   only: no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables
+         use HexMeshClass,   only: no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables, no_of_sgs_variables
          implicit none
          class(StatisticsMonitor_t)    :: self
          class(HexMesh)                :: mesh
@@ -97,20 +104,25 @@ module StatisticsMonitor
 !        ------------------------------------------------------------
          stats_doReynolds = .true.
          stats_doFavre    = .false.
+         stats_doSGS      = .false.
          averaging        = ""
          call readValueInRegion(trim(paramFile), "averaging", averaging, "#define statistics", "#end")
          call toLower(averaging)
          if (len_trim(averaging) > 0) then
             stats_doReynolds = (index(averaging, "reynolds") > 0)
             stats_doFavre    = (index(averaging, "favre")    > 0)
+            stats_doSGS      = (index(averaging, "sgs")      > 0)   ! LES: modelled (SGS) kinetic energy
             if (.not. stats_doReynolds .and. .not. stats_doFavre) stats_doReynolds = .true.
          end if
 
          no_of_reynolds_variables = merge(NO_OF_VARIABLES_Sij, 0, stats_doReynolds)
          no_of_favre_variables    = merge(NO_OF_FAVRE_VARS,    0, stats_doFavre)
+         no_of_sgs_variables      = merge(NO_OF_SGS_VARS,      0, stats_doSGS)
 
+!        Layout of stats % data: [Reynolds] Q [Favre] [gradients] [SGS]
          NO_OF_VARIABLES = no_of_reynolds_variables + NCONS + no_of_favre_variables
          if (saveGradients) NO_OF_VARIABLES = NO_OF_VARIABLES + NGRAD * NDIM
+         NO_OF_VARIABLES = NO_OF_VARIABLES + no_of_sgs_variables
          no_of_stats_variables = NO_OF_VARIABLES
 !
 !        Search if the #define statistics section is defined
@@ -251,7 +263,10 @@ module StatisticsMonitor
 
       subroutine StatisticsMonitor_UpdateValues(self, mesh)
          use PhysicsStorage
-         use HexMeshClass, only: no_of_reynolds_variables, no_of_favre_variables
+         use HexMeshClass, only: no_of_reynolds_variables, no_of_favre_variables, no_of_stats_variables
+#if !defined(SPALARTALMARAS)
+         use LESModels,    only: LESModel
+#endif
          implicit none
          class(StatisticsMonitor_t)    :: self
          class(HexMesh)              :: mesh
@@ -264,8 +279,23 @@ module StatisticsMonitor
          integer  :: i, j, k, eq
          real(RP) :: ratio, inv_nsamples_plus_1
          real(RP) :: rfactor1, rfactor2
-         integer  :: nR, nF
+         real(RP) :: rho, mu_sgs, LS, k_sgs
+         integer  :: nR, nF, nS
          integer, dimension(5) :: limits
+
+#if !defined(SPALARTALMARAS)
+!        LESModels is not built for the Spalart-Allmaras solver
+         if ( stats_doSGS .and. (.not. sgsChecked) ) then
+            sgsChecked = .true.
+            if ( .not. allocated(LESModel) ) then
+               if ( MPI_Process % isRoot ) write(STD_OUT,'(A)') &
+                  "   *** WARNING: statistics 'averaging = sgs' requested without an LES model: the SGS averages will be zero."
+            else if ( .not. LESModel % active ) then
+               if ( MPI_Process % isRoot ) write(STD_OUT,'(A)') &
+                  "   *** WARNING: statistics 'averaging = sgs' requested without an LES model: the SGS averages will be zero."
+            end if
+         end if
+#endif
 
 #ifdef NAVIERSTOKES
             nR = no_of_reynolds_variables
@@ -400,6 +430,30 @@ module StatisticsMonitor
 
             end if
 
+            if (stats_doSGS) then
+            nS = no_of_stats_variables - NO_OF_SGS_VARS   ! SGS block is stored last
+            !$acc parallel loop gang vector_length(128) present(mesh) firstprivate(inv_nsamples_plus_1, ratio, nS) async(8)
+            do eID = 1, size(mesh % elements)
+               !$acc loop vector collapse(3) private(rho, mu_sgs, LS, k_sgs)
+               do k = 0, mesh % elements(eID) % Nxyz(3)   ; do j = 0, mesh % elements(eID) % Nxyz(2)    ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                  rho    = mesh % elements(eID) % storage % Q(IRHO,i,j,k)
+                  mu_sgs = mesh % elements(eID) % storage % mu_turb_NS(i,j,k)
+                  LS     = mesh % elements(eID) % storage % LS_NS(i,j,k)
+!                 k_sgs = (nu_sgs / L_s)^2; L_s = 0 only where there is no eddy viscosity
+                  k_sgs  = 0.0_RP
+                  if ( LS > 0.0_RP ) k_sgs = POW2( mu_sgs / (rho * LS) )
+
+                  mesh % elements(eID) % storage % stats % data(nS+SGS_K,i,j,k)    = mesh % elements(eID) % storage % stats % data(nS+SGS_K,i,j,k) * ratio &
+                                                                                   + k_sgs * inv_nsamples_plus_1
+                  mesh % elements(eID) % storage % stats % data(nS+SGS_RHOK,i,j,k) = mesh % elements(eID) % storage % stats % data(nS+SGS_RHOK,i,j,k) * ratio &
+                                                                                   + rho * k_sgs * inv_nsamples_plus_1
+                  mesh % elements(eID) % storage % stats % data(nS+SGS_MU,i,j,k)   = mesh % elements(eID) % storage % stats % data(nS+SGS_MU,i,j,k) * ratio &
+                                                                                   + mu_sgs * inv_nsamples_plus_1
+               end do                  ; end do                   ; end do
+            end do
+            !$acc end parallel loop
+            end if ! stats_doSGS
+
             !$acc wait
 #endif
 
@@ -441,6 +495,17 @@ module StatisticsMonitor
                       data(nR+NCONS+nF+1:nR+NCONS+nF+NGRAD,i,j,k)           = data(nR+NCONS+nF+1:nR+NCONS+nF+NGRAD,i,j,k)           * ratio + e % storage % U_x(:,i,j,k) * inv_nsamples_plus_1
                       data(nR+NCONS+nF+NGRAD+1:nR+NCONS+nF+2*NGRAD,i,j,k)   = data(nR+NCONS+nF+NGRAD+1:nR+NCONS+nF+2*NGRAD,i,j,k)   * ratio + e % storage % U_y(:,i,j,k) * inv_nsamples_plus_1
                       data(nR+NCONS+nF+2*NGRAD+1:nR+NCONS+nF+3*NGRAD,i,j,k) = data(nR+NCONS+nF+2*NGRAD+1:nR+NCONS+nF+3*NGRAD,i,j,k) * ratio + e % storage % U_z(:,i,j,k) * inv_nsamples_plus_1
+                  end if
+                  if (stats_doSGS) then
+                     nS     = no_of_stats_variables - NO_OF_SGS_VARS   ! SGS block is stored last
+                     rho    = e % storage % Q(INSRHO,i,j,k)
+                     mu_sgs = e % storage % mu_turb_NS(i,j,k)
+                     LS     = e % storage % LS_NS(i,j,k)
+                     k_sgs  = 0.0_RP
+                     if ( LS > 0.0_RP ) k_sgs = POW2( mu_sgs / (rho * LS) )
+                     data(nS+SGS_K,i,j,k)    = data(nS+SGS_K,i,j,k)    * ratio + k_sgs       * inv_nsamples_plus_1
+                     data(nS+SGS_RHOK,i,j,k) = data(nS+SGS_RHOK,i,j,k) * ratio + rho * k_sgs * inv_nsamples_plus_1
+                     data(nS+SGS_MU,i,j,k)   = data(nS+SGS_MU,i,j,k)   * ratio + mu_sgs      * inv_nsamples_plus_1
                   end if
                end do                  ; end do                   ; end do
 
