@@ -1,7 +1,7 @@
 module StatsAveragingModule
    use SMConstants
    use SolutionFile
-   use StatisticsMonitor, only: NO_OF_VARIABLES_Sij, NO_OF_FAVRE_VARS
+   use StatisticsMonitor, only: NO_OF_VARIABLES_Sij, NO_OF_FAVRE_VARS, NO_OF_SGS_VARS
    use PhysicsStorage_NS, only: NCONS, NGRAD
    implicit none
    
@@ -13,6 +13,7 @@ module StatsAveragingModule
       integer                    :: Nsol(NDIM)
       real(kind=RP), pointer     :: stats(:,:,:,:)
       real(kind=RP), pointer     :: favre(:,:,:,:)
+      real(kind=RP), pointer     :: sgs(:,:,:,:)
       real(kind=RP), pointer     :: Q(:,:,:,:)
       real(kind=RP), pointer     :: Q_x(:,:,:,:)
       real(kind=RP), pointer     :: Q_y(:,:,:,:)
@@ -41,9 +42,9 @@ module StatsAveragingModule
    type(Mesh_t)   :: AveragedSol, CurrentSol
 
    logical        :: hasGradients
-!  Blocks stored in the statistics files (all files must share the layout): [Reynolds] Q [Favre] [gradients]
-   logical        :: hasReynolds = .true., hasFavre = .false.
-   integer        :: nStatRows = NO_OF_VARIABLES_Sij, nFavreRows = 0
+!  Blocks stored in the statistics files (all files must share the layout): [Reynolds] Q [Favre] [gradients] [SGS]
+   logical        :: hasReynolds = .true., hasFavre = .false., hasSGS = .false.
+   integer        :: nStatRows = NO_OF_VARIABLES_Sij, nFavreRows = 0, nSGSRows = 0
    
 !  ========
    contains
@@ -78,16 +79,17 @@ module StatsAveragingModule
 !
 !        Get the file layout (the gradients flag is taken from the file)
 !        ---------------------------------------------------------------
-         call getStatsFileLayout(solutionName, NO_OF_VARIABLES_Sij, NCONS, NO_OF_FAVRE_VARS, NCONS, &
-                                 hasReynolds, hasFavre, layoutHasGradients)
+         call getStatsFileLayout(solutionName, NO_OF_VARIABLES_Sij, NCONS, NO_OF_FAVRE_VARS, NCONS, NO_OF_SGS_VARS, &
+                                 hasReynolds, hasFavre, layoutHasGradients, hasSGS)
          if ( layoutHasGradients .neqv. hasGradients ) then
             write(STD_OUT,'(A,L1,A)') "WARNING: gradients flag ignored, the statistics files have gradients = ", layoutHasGradients, "."
          end if
          hasGradients = layoutHasGradients
          nStatRows  = merge(NO_OF_VARIABLES_Sij, 0, hasReynolds)
          nFavreRows = merge(NO_OF_FAVRE_VARS,    0, hasFavre)
-         write(STD_OUT,'(A,L1,A,L1,A,L1)') "Statistics layout -> Reynolds: ", hasReynolds, ", Favre: ", hasFavre, &
-                                          ", gradients: ", hasGradients
+         nSGSRows   = merge(NO_OF_SGS_VARS,      0, hasSGS)
+         write(STD_OUT,'(A,L1,A,L1,A,L1,A,L1)') "Statistics layout -> Reynolds: ", hasReynolds, ", Favre: ", hasFavre, &
+                                          ", gradients: ", hasGradients, ", SGS: ", hasSGS
 
          fid = putSolutionFileInReadDataMode(solutionName)
          do eID = 1, num_of_elements
@@ -104,6 +106,9 @@ module StatsAveragingModule
                 read(fid) tempQStats
                 read(fid) tempQStats
             end if 
+            deallocate (tempStats)
+            allocate (tempStats (1:nSGSRows,0:Nsol(1,eID),0:Nsol(2,eID),0:Nsol(3,eID)))
+            read(fid) tempStats
             deallocate (tempQStats,tempStats)
          end do
          close(fid)
@@ -187,8 +192,10 @@ module StatsAveragingModule
             associate (e => this % elements(eID) )
             allocate( e % Q(1:NCONS,0:Nsol(1,eID), 0:Nsol(2,eID), 0:Nsol(3,eID)) , e % stats(1:nStatRows,0:Nsol(1,eID), 0:Nsol(2,eID), 0:Nsol(3,eID)) )
             allocate( e % favre(1:nFavreRows,0:Nsol(1,eID), 0:Nsol(2,eID), 0:Nsol(3,eID)) )
+            allocate( e % sgs(1:nSGSRows,0:Nsol(1,eID), 0:Nsol(2,eID), 0:Nsol(3,eID)) )
             e % stats = 0._RP
             e % favre = 0._RP
+            e % sgs   = 0._RP
             e % Q = 0._RP
             if (hasGradients) then
                 allocate( e % Q_x(1:NCONS,0:Nsol(1,eID), 0:Nsol(2,eID), 0:Nsol(3,eID)), &
@@ -232,6 +239,7 @@ module StatsAveragingModule
             this % elements(eID) % stats = this % elements(eID) % stats + weight * contribution % elements(eID) % stats            
             this % elements(eID) % Q = this % elements(eID) % Q + weight * contribution % elements(eID) % Q            
             this % elements(eID) % favre = this % elements(eID) % favre + weight * contribution % elements(eID) % favre
+            this % elements(eID) % sgs   = this % elements(eID) % sgs   + weight * contribution % elements(eID) % sgs
             if (hasGradients) then
                 this % elements(eID) % Q_x = this % elements(eID) % Q_x + weight * contribution % elements(eID) % Q_x            
                 this % elements(eID) % Q_y = this % elements(eID) % Q_y + weight * contribution % elements(eID) % Q_y            
@@ -252,14 +260,14 @@ module StatsAveragingModule
          !-local-variables---------------------------------------------
          integer       :: arrayDimensions(4)
          integer       :: fid, eID         
-         logical       :: fileHasReynolds, fileHasFavre, fileHasGradients
+         logical       :: fileHasReynolds, fileHasFavre, fileHasGradients, fileHasSGS
          !-------------------------------------------------------------
          
 !~         self % solutionName = trim(solutionName)
-         call getStatsFileLayout(solutionName, NO_OF_VARIABLES_Sij, NCONS, NO_OF_FAVRE_VARS, NCONS, &
-                                 fileHasReynolds, fileHasFavre, fileHasGradients)
+         call getStatsFileLayout(solutionName, NO_OF_VARIABLES_Sij, NCONS, NO_OF_FAVRE_VARS, NCONS, NO_OF_SGS_VARS, &
+                                 fileHasReynolds, fileHasFavre, fileHasGradients, fileHasSGS)
          if ( (fileHasReynolds .neqv. hasReynolds) .or. (fileHasFavre .neqv. hasFavre) .or. &
-              (fileHasGradients .neqv. hasGradients) ) then
+              (fileHasGradients .neqv. hasGradients) .or. (fileHasSGS .neqv. hasSGS) ) then
             write(STD_OUT,'(A,A,A)') 'The statistics file "', trim(solutionName), '" stores different variables than the other files.'
             write(STD_OUT,'(A)') "ERROR: statistics files with different layouts cannot be merged."
             error stop
@@ -280,6 +288,7 @@ module StatsAveragingModule
                 read(fid) e % Q_y
                 read(fid) e % Q_z
             end if 
+            if (hasSGS) read(fid) e % sgs
             end associate
          end do
 !
@@ -303,9 +312,9 @@ module StatsAveragingModule
          !-------------------------------------------------------------
 
          if (hasGradients) then
-             no_of_stats_variables = nStatRows + NCONS + nFavreRows + NGRAD*NDIM
+             no_of_stats_variables = nStatRows + NCONS + nFavreRows + NGRAD*NDIM + nSGSRows
          else
-             no_of_stats_variables = nStatRows + NCONS + nFavreRows
+             no_of_stats_variables = nStatRows + NCONS + nFavreRows + nSGSRows
          end if
 !
 !        Create new file
@@ -330,6 +339,7 @@ module StatsAveragingModule
                     write(fid) e % Q_y
                     write(fid) e % Q_z
                 end if 
+                if (hasSGS) write(fid) e % sgs
             end associate
          end do
          close(fid)

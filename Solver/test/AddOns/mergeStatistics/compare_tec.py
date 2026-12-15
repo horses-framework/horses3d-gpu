@@ -5,7 +5,9 @@
 #  is scaled with the maximum absolute value of that variable in the reference.
 #  Variable names are compared ignoring case.
 #
-#  Usage: ./compare_tec.py REFERENCE.tec RESULT.tec [TOLERANCE]
+#  Usage: ./compare_tec.py REFERENCE.tec RESULT.tec [TOLERANCE] [VARIABLE=TOLERANCE ...]
+#
+#  VARIABLE=TOLERANCE sets the tolerance of a single variable (e.g. TKEratio=1.0e-4).
 #
 import math
 import sys
@@ -26,6 +28,7 @@ def load(fileName):
 
 refFile, resFile = sys.argv[1], sys.argv[2]
 tol = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0e-10
+varTol = {k.lower(): float(v) for k, v in (arg.split("=", 1) for arg in sys.argv[4:])}
 
 refVars, ref = load(refFile)
 resVars, res = load(resFile)
@@ -44,7 +47,7 @@ for i, var in enumerate(refVars):
     scale = max(abs(r[i]) for r in ref)
     diff = max(abs(a[i] - b[i]) for a, b in zip(ref, res))
     relDiff = diff / scale if scale > 0.0 else diff
-    ok = relDiff <= tol
+    ok = relDiff <= varTol.get(var.lower(), tol)
     status = "OK" if ok else "FAILED"
     failed = failed or not ok
     print(f"{var:>10s}: max rel diff = {relDiff:.3e}  [{status}]")

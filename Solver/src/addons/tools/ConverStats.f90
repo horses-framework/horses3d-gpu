@@ -23,8 +23,9 @@ Module ConverStats  !
         integer                                                 :: iter
         integer, dimension(:),  allocatable                     :: arrayDimensions
         real(kind=RP)                                           :: time
-        logical                                                 :: hasGradients, hasReynolds, hasFavre, layoutHasGradients
+        logical                                                 :: hasGradients, hasReynolds, hasFavre, layoutHasGradients, hasSGS
         integer, parameter                                      :: NFAVRE = 6
+        integer, parameter                                      :: NSGS   = 3   ! LES SGS block
         real(kind=RP)                                           :: refs(NO_OF_SAVED_REFS)
 
         fileName = controlVariables % stringValueForKey("stats file", LINE_LENGTH)
@@ -55,9 +56,9 @@ Module ConverStats  !
          refs = getSolutionFileReferenceValues(trim(fileName))
          nodeType = getSolutionFileNodeType(fileName)
 
-!        Blocks stored for each element: [Reynolds] Q [Favre] [gradients]
-!        ----------------------------------------------------------------
-         call getStatsFileLayout(fileName, NSTAT, NVARS, NFAVRE, NVARS, hasReynolds, hasFavre, layoutHasGradients)
+!        Blocks stored for each element: [Reynolds] Q [Favre] [gradients] [SGS]
+!        ----------------------------------------------------------------------
+         call getStatsFileLayout(fileName, NSTAT, NVARS, NFAVRE, NVARS, NSGS, hasReynolds, hasFavre, layoutHasGradients, hasSGS)
          if ( layoutHasGradients .neqv. hasGradients ) then
             write(STD_OUT,'(A,L1,A)') "WARNING: 'has gradients' ignored, the statistics file has gradients = ", layoutHasGradients, "."
          end if
@@ -106,6 +107,15 @@ Module ConverStats  !
                read(fid) Q_x
                read(fid) Q_x
                read(fid) Q_x
+               deallocate( Q_x )
+            end if
+!
+!           Skip the LES SGS statistics
+!           ---------------------------
+            if ( hasSGS ) then
+               allocate( Q_x(1:NSGS,0:Nsol(1),0:Nsol(2),0:Nsol(3)) )
+               read(fid) Q_x
+               deallocate( Q_x )
             end if
 
             ! pos = POS_INIT_DATA + (e % globID-1)*5_AddrInt*SIZEOF_INT + padding*e % offsetIO * SIZEOF_RP
