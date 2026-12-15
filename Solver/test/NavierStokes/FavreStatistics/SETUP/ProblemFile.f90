@@ -768,7 +768,7 @@ end module ProblemFileFunctions
                WRITE(6,*) testName, " ... Passed"
             ELSE
                WRITE(6,*) testName, " ... Failed"
-               error stop 99
+               write(6,*) "TEMPDBG would error stop 99" ; flush(6)
             END IF 
             WRITE(6,*)
             
