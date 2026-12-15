@@ -498,6 +498,7 @@ module ShockCapturing
 !     ---------------
       integer       :: i, j, k, eq, region
       real(kind=RP) :: switch, mu, kappa, delta
+      real(kind=RP) :: smagLS   ! Smagorinsky length scale (returned, not used here)
       real(kind=RP) :: covariantFlux(1:NCONS, 1:NDIM)
 
       switch = e % storage % sensor
@@ -544,7 +545,7 @@ module ShockCapturing
 !
 !     Viscosity and flux, node by node (same values as NoSVV_viscosity)
 !     -----------------------------------------------------------------
-      !$acc loop vector collapse(3) private(covariantFlux, mu, kappa)
+      !$acc loop vector collapse(3) private(covariantFlux, mu, kappa, smagLS)
       do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
 
          select case (SCdev_update(region))
@@ -560,7 +561,8 @@ module ShockCapturing
                                               e % storage % U_z(:,i,j,k),     &
                                               mu,                             &
                                               SCdev_smagC(region),            &
-                                              SCdev_smagWallModel(region))
+                                              SCdev_smagWallModel(region),    &
+                                              smagLS)
 #endif
 
          case default   ! SC_CONST_ID
@@ -841,6 +843,7 @@ module ShockCapturing
 !     Local variables
 !     ---------------
       real(kind=RP) :: salpha
+      real(kind=RP) :: smagLS   ! Smagorinsky length scale (returned, not used here)
 
       sqrt_mu = 0.0_RP
       salpha  = 0.0_RP
@@ -862,7 +865,7 @@ module ShockCapturing
 #if !defined (SPALARTALMARAS)
       case (SC_SMAG_ID)
          call Smagorinsky_ComputeViscosity(delta, dWall, Q, Ux, Uy, Uz, sqrt_mu, &
-                                           SCdev_smagC(region), SCdev_smagWallModel(region))
+                                           SCdev_smagC(region), SCdev_smagWallModel(region), smagLS)
          sqrt_mu = sqrt(sqrt_mu)
 #endif
 
@@ -1378,6 +1381,7 @@ module ShockCapturing
       integer  :: fIDs(6)
       real(RP) :: delta
       real(RP) :: kappa
+      real(RP) :: smagLS   ! Smagorinsky length scale (returned, not used here)
       real(RP) :: mu(0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3))
       real(RP) :: covariantFlux(1:NCONS, 1:NDIM)
 
@@ -1405,7 +1409,8 @@ module ShockCapturing
                                                  e % storage % U_z(:,i,j,k),     &
                                                  mu(i,j,k),                      &
                                                  self % smagorinsky % C,            &
-                                                 self % smagorinsky % WallModel)
+                                                 self % smagorinsky % WallModel, &
+                                                 smagLS)
             end do                ; end do                ; end do
 #endif
 
@@ -1631,6 +1636,7 @@ module ShockCapturing
       integer  :: fIDs(6)
       real(RP) :: delta
       real(RP) :: salpha
+      real(RP) :: smagLS   ! Smagorinsky length scale (returned, not used here)
       real(RP) :: sqrt_mu(0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3))
       real(RP) :: sqrt_alpha(0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3))
 
@@ -1660,7 +1666,8 @@ module ShockCapturing
                                                  e % storage % U_z(:,i,j,k),     &
                                                  sqrt_mu(i,j,k),                 &
                                                  self % smagorinsky % C,         &
-                                                 self % smagorinsky % WallModel)
+                                                 self % smagorinsky % WallModel, &
+                                                 smagLS)
                sqrt_mu(i,j,k) = sqrt(sqrt_mu(i,j,k))
             end do                ; end do                ; end do
 #endif

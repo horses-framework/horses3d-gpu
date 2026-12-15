@@ -480,6 +480,8 @@ LES model					& \textit{CHARACTER(*)}: Options are:
 
 Wall model					& \textit{CHARACTER}:  & linear \\ \hline
 
+save les with solution		& \textit{LOGICAL}: Also save the LES data in the solution files (\textit{.hsol}): the viscosity $\mu+\mu_{sgs}$, the eddy viscosity $\mu_{sgs}$ and the SGS length scale $L_s$ of the model, used by horses2plt for \textit{mu\_ns}, \textit{mu\_sgs} and \textit{ksgs} (see Section~\ref{PostProc:lesdata}). The files can still be used to restart. & .false. \\ \hline
+
 \end{tabular}
 \label{tab:compressibleFlowkey}
 \end{table}
@@ -1666,9 +1668,12 @@ The \texttt{averaging} keyword (optional) selects which second-order moments are
 \item \textbf{Reynolds} (default): uu, vv, ww, uv, uw, vw (Reynolds averages).
 \item \textbf{Favre}: $(\rho u)^2/\rho$, $(\rho v)^2/\rho$, $(\rho w)^2/\rho$, $(\rho u)(\rho v)/\rho$, $(\rho u)(\rho w)/\rho$, $(\rho v)(\rho w)/\rho$ (density-weighted).
 \item \textbf{Reynolds, Favre}: both sets.
+\item \textbf{sgs} (added to the above): LES only, $k_{sgs}$, $\rho\,k_{sgs}$ and $\mu_{sgs}$, the modelled (subgrid-scale) kinetic energy and eddy viscosity.
 \end{itemize}
 
 The mean conservative variables are always stored. From the Favre moments, horses2plt computes the Favre stresses $\overline{\rho u_i'' u_j''} = \overline{(\rho u_i)(\rho u_j)/\rho} - \overline{\rho u_i}\,\overline{\rho u_j}/\overline{\rho}$, exported as \texttt{Fxx}, \texttt{Fyy}, \texttt{Fzz}, \texttt{Fxy}, \texttt{Fxz}, \texttt{Fyz}. The keyword is case-insensitive; an unrecognized value falls back to \texttt{Reynolds}.
+
+With an LES model, adding \texttt{sgs} (e.g. \texttt{averaging = Reynolds, Favre, sgs}) also averages the modelled kinetic energy of the subgrid scales, used by horses2plt to compute the TKE ratio, a quality indicator of the LES (see the statistics files in the post-processing section). It is estimated from the eddy viscosity of the model, $\nu_{sgs} = L_s\,u_s$, as $k_{sgs} = (\nu_{sgs}/L_s)^2 = \left(\mu_{sgs}/(\rho L_s)\right)^2$, with the length scale $L_s$ of each model and its constant (\textit{LES model intensity}): $L_s = C\Delta$ for Smagorinsky (limited by the wall model, if any) and WALE, and $L_s = \sqrt{C}\,\Delta$ for Vreman, with $\Delta$ the filter width of the element. The average of $k_{sgs}$ itself is taken, not $k_{sgs}$ of the mean eddy viscosity. Without an LES model the solver warns and these averages are zero.
 
 A keyword preceded by @ is used in real-time to signalize the solver what it must do with the statistics computation:
 
@@ -2115,6 +2120,14 @@ The options comprise following flags:
 -{}-gradient-variables= 	&
             \textit{CHARACTER}: Gradient variables of the gradients saved in the solution file (see the solver keyword \textit{gradient variables}): \textit{state}, \textit{entropy} or \textit{energy}. Used to compute the velocity gradients. &
                             \textit{state}  \\ \hline
+
+-{}-les-model= 	&
+            \textit{CHARACTER}: LES model of the simulation, \textit{smagorinsky}, \textit{wale} or \textit{vreman}. Only needed for \textit{ksgs} with solution files that do not store $L_s$ (see Section~\ref{PostProc:lesdata}). Given with \textit{-{}-les-constant}. &
+                            Not Present  \\ \hline
+
+-{}-les-constant= 	&
+            \textit{REAL}: Constant of the LES model (\textit{LES model intensity} of the simulation). Given with \textit{-{}-les-model}. &
+                            Not Present  \\ \hline
 \multicolumn{3}{p{16.4cm}}{*  \textit{Homogeneous} when \textit{-{}-output-order} is specified} \\
 
 \end{longtable}
@@ -2181,6 +2194,28 @@ The options are:
 \end{itemize}
 \end{multicols}
 
+\subsubsection{LES data} \label{PostProc:lesdata}
+
+If the simulation was run with an LES model and \textit{save les with solution = .true.}, the solution files also store the viscosity $\mu+\mu_{sgs}$, the eddy viscosity $\mu_{sgs}$ and the SGS length scale $L_s$ of the model. horses2plt detects them from the file, and the following variables are available:
+\begin{itemize}
+\item \textbf{mu\_ns}: viscosity, $\mu+\mu_{sgs}$.
+\item \textbf{mu\_sgs}: eddy viscosity of the LES model, $\mu_{sgs}$.
+\item \textbf{ksgs}: instantaneous modelled (subgrid-scale) kinetic energy, $k_{sgs} = \left(\mu_{sgs}/(\rho L_s)\right)^2$, as in the Statistics Monitor.
+\end{itemize}
+
+\begin{lstlisting}[language=bash]
+output variables = V, mu_sgs, ksgs
+\end{lstlisting}
+
+Solution files written by older versions store $\mu+\mu_{sgs}$ and $\mu_{sgs}$ but not $L_s$. For them, \textit{ksgs} needs the LES model and its constant of the simulation, \textit{-{}-les-model=} and \textit{-{}-les-constant=} (or \textit{les model} and \textit{les constant} in the \textit{.h2t} control file), and $L_s$ is rebuilt as in the solver, $L_s = C\Delta$ for Smagorinsky and WALE and $L_s = \sqrt{C}\,\Delta$ for Vreman, with $\Delta = (V/\prod(N_i+1))^{1/3}$ from the element volume $V$. The wall model of Smagorinsky is not applied (the wall distance is not available), so with \textit{wall model = linear} the rebuilt $k_{sgs}$ is too small next to the walls, where the solver limits $L_s$ to $\kappa d_{wall}$.
+
+\begin{lstlisting}[language=bash]
+horses2plt MESH/Cylinder.hmesh RESULTS/Cylinder.hsol --output-variables=ksgs \
+           --les-model=smagorinsky --les-constant=0.2
+\end{lstlisting}
+
+The LES data is not recorded in the file type, so horses2plt finds it from the size of the element data. The \textit{les} token of \textit{additional variables} is no longer needed, but it is still accepted.
+
 \subsection{Surface Solution Files (*.surf.hsol)} \label{PostProc:surfhsol}
 
 HORSES3D can save the solution restricted to a set of boundaries (instead of the full volume) at a fixed time interval, while the simulation is running. These \textit{surface solution files} are the recommended way of postprocessing wall quantities such as the friction velocity, the wall shear stress, the skin friction coefficient $C_f$ or $y^+$, since they are much smaller than full volume snapshots and can be saved much more frequently.
@@ -2244,7 +2279,7 @@ u\_tau\_vector 	& Friction-velocity vector (Cartesian components) & surface save
 
 turb 	& Wall viscosity + wall distance (needed for $y^+$) & surface save turbulent = .true. \\ \hline
 
-les 	& Sub-grid viscosity (\textit{mu\_sgs}) & (LES/SGS output, volume files) \\ \hline
+les 	& Viscosity and sub-grid viscosity (\textit{mu\_ns}, \textit{mu\_sgs}) & Not needed: volume files are detected automatically (Section~\ref{PostProc:lesdata}) \\ \hline
 \end{longtable}
 
 \begin{lstlisting}[language=bash]
@@ -2336,6 +2371,19 @@ If the simulation was run with \textit{save gradients with solution = .true.}, t
 
 They are computed from the mean conservative variables and the mean gradients of the gradient variables, so \textit{-{}-gradient-variables} must match the \textit{gradient variables} of the simulation. With \textit{state} (the default) the result is exact, and it is the gradient of the density-weighted mean velocity $\overline{\rho u_i}/\overline{\rho}$; with \textit{entropy} or \textit{energy} it is an approximation, since those variables depend non-linearly on the solution.
 
+If the simulation was run with an LES model and \textit{averaging = ..., sgs} (see the Statistics Monitor), the following LES quality variables are also available:
+
+\begin{itemize}
+\item \textbf{kres}: resolved turbulent kinetic energy, $\tfrac{1}{2}\overline{\rho u_i'' u_i''}/\overline{\rho}$ with Favre averages, $\tfrac{1}{2}R_{ii}$ otherwise.
+\item \textbf{ksgs}: modelled (subgrid-scale) kinetic energy, $\overline{\rho k_{sgs}}/\overline{\rho}$ with Favre averages, $\overline{k_{sgs}}$ otherwise.
+\item \textbf{TKEratio}: ratio of resolved to total turbulent kinetic energy, $k_{res}/(k_{res}+k_{sgs})$, in $[0,1]$.
+\item \textbf{mu\_sgs}: mean eddy viscosity $\overline{\mu_{sgs}}$.
+\end{itemize}
+
+The Favre definitions are used when the statistics file stores the Favre averages, and the Reynolds ones otherwise (horses2plt prints which). Where $k_{res}+k_{sgs}$ is negligible (below $10^{-10}$ of the total kinetic energy $\tfrac{1}{2}\overline{u_i u_i}$), there are no fluctuations to resolve or model and \textit{TKEratio} is set to 1.
+
+The TKE ratio is a common a-posteriori check of the resolution of an LES, a value above about 0.8 being usually considered well resolved. It is only a simple indicator: it accounts for the explicit SGS model only, not for the numerical dissipation of the discretization (which also acts as an implicit SGS model, so the ratio overestimates the resolution), and it tends to 1 near walls with models whose eddy viscosity vanishes there (WALE, Vreman), even on coarse meshes. It is most useful to compare meshes, polynomial orders or model constants.
+
 As with standard solution files, the variables to export can be restricted with \textit{output variables}. The following shorthands are also accepted:
 
 \begin{itemize}
@@ -2343,7 +2391,8 @@ As with standard solution files, the variables to export can be restricted with 
 \item \textbf{Rij}: expands to \textit{Rxx, Ryy, Rzz, Rxy, Rxz, Ryz}.
 \item \textbf{Fij}: expands to \textit{Fxx, Fyy, Fzz, Fxy, Fxz, Fyz}.
 \item \textbf{gradV}: expands to \textit{u\_x, v\_x, w\_x, u\_y, v\_y, w\_y, u\_z, v\_z, w\_z}.
-\item \textbf{all}: every Reynolds and (if available) Favre variable and mean velocity gradient, plus \textit{rho} and \textit{rhoe}.
+\item \textbf{TKE}: expands to \textit{kres, ksgs, TKEratio, mu\_sgs}.
+\item \textbf{all}: every Reynolds and (if available) Favre variable, mean velocity gradient and LES quality variable, plus \textit{rho} and \textit{rhoe}.
 \end{itemize}
 
 The mean density \textit{rho} and mean total energy \textit{rhoe} (from the averaged conservative variables) are exported by default and can also be selected by name.
