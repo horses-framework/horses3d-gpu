@@ -22,13 +22,14 @@ program TestNaNResiduals
    use HexMeshClass,     only: HexMesh
    use DGSEMClass,       only: ComputeMaxResiduals
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, &
-                                            ieee_set_halting_mode, ieee_set_flag, ieee_invalid
+                                            ieee_get_halting_mode, ieee_set_halting_mode, ieee_set_flag, ieee_invalid
    implicit none
 
    integer, parameter :: nElem = 2, N = 2
    type(HexMesh)      :: mesh
    real(RP)           :: res(NCONS), nan, inf
    integer            :: nfail, i, id
+   logical            :: oldHalting   ! Original trap mode for invalid operations
 
    call MPI_Process % Init
 
@@ -55,7 +56,14 @@ program TestNaNResiduals
    call expect(.not. ContainsNaN(res), "A6. Infinity is not NaN")
 
 !  ---- B. ComputeMaxResiduals ----
-!  DEBUG builds trap invalid operations (-ffpe-trap=invalid): do not halt on the NaNs created on purpose
+!  ComputeMaxResiduals has an OpenACC kernel with present(mesh): this mesh only exists on the host,
+!  so in GPU builds B is skipped (the GPU path is covered by the CI runs of the solver).
+#ifdef _OPENACC
+   print '(A)', "  SKIP  B. ComputeMaxResiduals (OpenACC build: the test mesh is not on the device)"
+#else
+!  DEBUG builds trap invalid operations (-ffpe-trap=invalid): do not halt on the NaNs created on purpose,
+!  and restore the original mode afterwards (RELEASE builds do not trap)
+   call ieee_get_halting_mode(ieee_invalid, oldHalting)
    call ieee_set_halting_mode(ieee_invalid, .false.)
    allocate(mesh % elements(nElem))
    do id = 1, nElem
@@ -87,7 +95,8 @@ program TestNaNResiduals
 
 !  Clear the invalid flag raised by the NaNs and restore the trap, so that nothing after this point halts
    call ieee_set_flag(ieee_invalid, .false.)
-   call ieee_set_halting_mode(ieee_invalid, .true.)
+   call ieee_set_halting_mode(ieee_invalid, oldHalting)
+#endif
 
    call MPI_Process % Close
 
