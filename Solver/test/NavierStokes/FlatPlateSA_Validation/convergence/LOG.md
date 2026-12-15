@@ -12,6 +12,14 @@ goes idle, killing every run (happened 2026-12-05 at ~18:45 and ~20:53 UTC). Lon
 Branch: `arr/wall_model_jacobians`. Times are wall-clock on 1 core (sequential build, 4 runs
 sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
+## Open items (line preconditioner)
+* Repeat the frozen vs rebuilt line runs 2-3 times each: the start-up transient varies by ~10 min between equivalent runs.
+* Stop the SER loop at round-off (the residual ratio stays ~0.99 and steps are rejected until the budget ends).
+* Block Thomas along the lines: it failed the self-test even at dt = 1e-5, where it must be stable -> likely a bug;
+  fix it (pivoted LU of each Schur complement) and compare with the banded LU (cost ~3.5 s per factorization).
+* Why the in-run masked assembly gain (8.0 -> 7.7 s) is smaller than in one-step tests (9.7 -> 6.7 s).
+* Parallel / unstructured meshes: line-aware partitioning, see the discussion of 2026-12-15.
+
 ## Summary of findings (latest first)
 
 ### 34. Frozen lines with masked Jacobian assembly (2026-12-14)
