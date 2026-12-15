@@ -551,6 +551,10 @@ end module ProblemFileFunctions
 !           ------------------------------------------------
 !
 #if defined(NAVIERSTOKES)
+!           NOTE: these values intentionally differ from the ones of the CylinderBR2 test of horses3d.
+!           This mesh has rotated faces, and horses3d adds the BR2 face gradient correction of side 2
+!           at the wrong (unrotated) face nodes there; this repository has the fix. Do not change them
+!           back to the horses3d values; see https://github.com/horses-framework/horses3d/issues/451
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
             real(kind=RP), parameter :: residuals(5) = [ 8.9493542900052585_RP, &
                                                          18.066303490780502_RP, &
