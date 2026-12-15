@@ -203,6 +203,7 @@ module Solution2PltModule
          if (hasMu_NS) e % mu_NSout(1:,0:,0:,0:) => e % mu_NS
          if (hasWallY) e % wallYout(1:,0:,0:,0:) => e % wallY
          if (hasMu_sgs) e % mu_sgsout(1:,0:,0:,0:) => e % mu_sgs
+         if (hasKsgs) e % ksgsout(1:,0:,0:,0:) => e % ksgs
 
       end subroutine ProjectStorageGaussPoints
 !
@@ -376,6 +377,7 @@ module Solution2PltModule
             if (hasMu_NS) e % mu_NSout(1:,0:,0:,0:) => e % mu_NS
             if (hasWallY) e % wallYout(1:,0:,0:,0:) => e % wallY
             if (hasMu_sgs) e % mu_sgsout(1:,0:,0:,0:) => e % mu_sgs
+            if (hasKsgs) e % ksgsout(1:,0:,0:,0:) => e % ksgs
 
          else
             allocate( e % Qout(1:NVARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
@@ -418,6 +420,11 @@ module Solution2PltModule
             if (hasMu_sgs) then
                 allocate( e % mu_sgsout(1,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
                 call prolongSolutionToGaussPoints(1, e % Nsol, e % mu_sgs, e % Nout, e % mu_sgsout, Tx, Ty, Tz)            
+            end if
+
+            if (hasKsgs) then
+                allocate( e % ksgsout(1,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
+                call prolongSolutionToGaussPoints(1, e % Nsol, e % ksgs, e % Nout, e % ksgsout, Tx, Ty, Tz)
             end if
 
             ! QDot is not read from the solution files: only prolong it if it exists
@@ -694,6 +701,16 @@ module Solution2PltModule
                   e % mu_sgsout(:,i,j,k) = e % mu_sgsout(:,i,j,k) + e % mu_sgs(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
                end do            ; end do            ; end do
             end do            ; end do            ; end do  
+         end if
+
+         if (hasKsgs) then
+            allocate( e % ksgsout(1,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
+            e % ksgsout = 0.0_RP
+            do n = 0, e % Nsol(3) ; do m = 0, e % Nsol(2) ; do l = 0, e % Nsol(1)
+               do k = 0, e % Nout(3) ; do j = 0, e % Nout(2) ; do i = 0, e % Nout(1)
+                  e % ksgsout(:,i,j,k) = e % ksgsout(:,i,j,k) + e % ksgs(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
+               end do            ; end do            ; end do
+            end do            ; end do            ; end do
          end if
 
       end subroutine ProjectStorageHomogeneousPoints

@@ -2016,7 +2016,7 @@ end subroutine getNoOfMonitors
                select case (self % fp_cpu_varCodes(v))
 #ifdef NAVIERSTOKES
                case(FPVAR_PRESSURE)
-                  acc(v) = acc(v) + w * Pressure([q_rho,q_rhou,q_rhov,q_rhow,q_rhoE])
+                  acc(v) = acc(v) + w * Pressure(Qe(:,ii,jj,kk))   ! full state: NCONS = 6 with Spalart-Allmaras
                case(FPVAR_VELOCITY)
                   acc(v) = acc(v) + w * sqrt(POW2(q_rhou)+POW2(q_rhov)+POW2(q_rhow)) / q_rho
                case(FPVAR_U)
