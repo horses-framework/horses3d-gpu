@@ -118,6 +118,8 @@ module MatrixFreeGMRESClass
       logical                                :: lnBuildNow = .TRUE.  ! the next LineSetup after a new Jacobian builds the lines
       type(LineBlock_t), allocatable         :: lnSinv(:), lnL(:), lnG(:)   ! block Thomas (no LAPACK)
       type(LineBlock_t), allocatable         :: lnAB(:)                     ! banded LU per line (LAPACK dgbtrf)
+      type(LineBlock_t), allocatable         :: lnS(:)                      ! block Thomas: LU (dgetrf) of S_k, per line position
+      logical                                :: lineThomas = .TRUE.         ! "line solver" = "thomas" (default) or "banded"
       ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
       ! with the options given in "petsc options", default "-ksp_type preonly -pc_type ilu"):
       type(PetscPC_t)                        :: petscPC
@@ -348,6 +350,8 @@ contains
                      this % lineFixed = controlVariables % logicalValueForKey("line fixed")
                   if ( controlVariables % containsKey("line rebuild interval") ) &
                      this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
+                  if ( controlVariables % containsKey("line solver") ) &
+                     this % lineThomas = ( trim(controlVariables % stringValueForKey("line solver", LINE_LENGTH)) /= "banded" )
                   if ( controlVariables % containsKey("line dump") ) &
                      this % lineDump = controlVariables % logicalValueForKey("line dump")
                   this % Preconditioner = PC_BlockLine
@@ -407,6 +411,8 @@ contains
                         this % lineFixed = controlVariables % logicalValueForKey("line fixed")
                      if ( controlVariables % containsKey("line rebuild interval") ) &
                         this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
+                     if ( controlVariables % containsKey("line solver") ) &
+                        this % lineThomas = ( trim(controlVariables % stringValueForKey("line solver", LINE_LENGTH)) /= "banded" )
                      if ( controlVariables % containsKey("line dump") ) &
                         this % lineDump = controlVariables % logicalValueForKey("line dump")
                   else
@@ -677,7 +683,9 @@ contains
                call this % BlockPreco % destruct
             case (PC_BlockLine)
                call this % BlockA % destruct
-               if (allocated(this % lnSinv)) deallocate(this % lnSinv, this % lnL, this % lnG)
+               if (allocated(this % lnSinv)) deallocate(this % lnSinv)
+               if (allocated(this % lnS))    deallocate(this % lnS)
+               if (allocated(this % lnL))    deallocate(this % lnL, this % lnG)
                if (allocated(this % lnAB))   deallocate(this % lnAB)
             case (PC_BlockSGS)
                call this % BlockA % destruct
@@ -689,7 +697,9 @@ contains
             case (PC_PMG)
                call this % BlockA % destruct
                if ( this % pmgLine ) then
-                  if (allocated(this % lnSinv)) deallocate(this % lnSinv, this % lnL, this % lnG)
+                  if (allocated(this % lnSinv)) deallocate(this % lnSinv)
+               if (allocated(this % lnS))    deallocate(this % lnS)
+               if (allocated(this % lnL))    deallocate(this % lnL, this % lnG)
                   if (allocated(this % lnAB))   deallocate(this % lnAB)
                else
                   call this % BlockPreco % destruct
@@ -1480,10 +1490,15 @@ contains
          end if
          call system_clock(t1)
 !
-!        Factorization of every line: banded LU with partial pivoting (LAPACK). Block Thomas without
-!        pivoting across blocks is unstable for the near-wall lines (|S^{-1} U| >> 1 even at small dt)
+!        Factorization of every line (LAPACK): block Thomas with partial pivoting inside each Schur
+!        complement ("line solver" = "thomas", default), or banded LU of the whole line ("banded").
+!        (Without LAPACK the block Thomas below uses the built-in LuDecomp, which chooses each pivot
+!        from the not-yet-updated column, and it failed the self-test; with dgetrf it passes.)
 !        ------------------------------------------------------------------------------------------------
 #ifdef HAS_LAPACK
+         if ( this % lineThomas ) then
+            call FactorThomas(A)
+         else
          if ( allocated(this % lnAB) ) deallocate(this % lnAB)
          allocate( this % lnAB(this % nLines) )
          do l = 1, this % nLines
@@ -1541,6 +1556,7 @@ contains
                error stop
             end if
          end do
+         end if
 #else
 !        Without LAPACK: block Thomas with explicit inverses (unstable for strongly coupled lines)
          if ( .not. allocated(this % lnSinv) ) allocate( this % lnSinv(nel), this % lnL(nel), this % lnG(nel) )
@@ -1582,6 +1598,53 @@ contains
          end select
 
       contains
+
+#ifdef HAS_LAPACK
+         subroutine FactorThomas(A)
+!           Block LU along every line (block Thomas), with partial pivoting inside each Schur complement:
+!              S_1 = D_1,  S_k = D_k - L_k G_{k-1},  G_k = S_k^{-1} U_k
+!           (D_k diagonal block, L_k = A(e_k,e_{k-1}), U_k = A(e_k,e_{k+1})). No pivoting across blocks.
+            type(csrMat_t), intent(in) :: A
+            integer :: ll, pp, ee, eprev, enext, nn, np, nx, inf
+            real(kind=RP), allocatable :: Uk(:,:)
+            external :: dgemm, dgetrf, dgetrs
+            if ( .not. allocated(this % lnS) ) allocate( this % lnS(nel), this % lnL(nel), this % lnG(nel) )
+            do ll = 1, this % nLines
+               do pp = this % lnPtr(ll), this % lnPtr(ll+1) - 1
+                  ee = this % lnElem(pp)
+                  nn = A % BlockIdx(ee+1) - A % BlockIdx(ee)
+                  if ( allocated(this % lnS(pp) % M) ) then
+                     if ( size(this % lnS(pp) % M,1) /= nn ) deallocate( this % lnS(pp) % M, this % lnS(pp) % piv )
+                  end if
+                  if ( .not. allocated(this % lnS(pp) % M) ) allocate( this % lnS(pp) % M(nn,nn), this % lnS(pp) % piv(nn) )
+                  this % lnS(pp) % n = nn
+                  call GetBlock(A, ee, ee, this % lnS(pp) % M)
+                  if ( pp > this % lnPtr(ll) ) then
+                     eprev = this % lnElem(pp-1) ; np = A % BlockIdx(eprev+1) - A % BlockIdx(eprev)
+                     if ( allocated(this % lnL(pp) % M) ) deallocate(this % lnL(pp) % M)
+                     allocate( this % lnL(pp) % M(nn,np) )
+                     call GetBlock(A, ee, eprev, this % lnL(pp) % M)
+!                    S_k = D_k - L_k G_{k-1}
+                     call dgemm('N', 'N', nn, nn, np, -1.0_RP, this % lnL(pp) % M, nn, this % lnG(pp-1) % M, np, &
+                                1.0_RP, this % lnS(pp) % M, nn)
+                  end if
+                  call dgetrf(nn, nn, this % lnS(pp) % M, nn, this % lnS(pp) % piv, inf)
+                  if ( inf /= 0 ) then
+                     write(STD_OUT,'(A,I0,A,I0,A,I0)') 'LineSetup: dgetrf failed on line ', ll, ', element ', ee, ', info = ', inf
+                     error stop
+                  end if
+                  if ( pp < this % lnPtr(ll+1) - 1 ) then
+!                    G_k = S_k^{-1} U_k
+                     enext = this % lnElem(pp+1) ; nx = A % BlockIdx(enext+1) - A % BlockIdx(enext)
+                     if ( allocated(this % lnG(pp) % M) ) deallocate(this % lnG(pp) % M)
+                     allocate( this % lnG(pp) % M(nn,nx) )
+                     call GetBlock(A, ee, enext, this % lnG(pp) % M)
+                     call dgetrs('N', nn, nx, this % lnS(pp) % M, nn, this % lnS(pp) % piv, this % lnG(pp) % M, nn, inf)
+                  end if
+               end do
+            end do
+         end subroutine FactorThomas
+#endif
 
          subroutine LineCheck(A)
 !           Self-test: y = T x with T the line block-tridiagonal part of A, then x' = P^{-1} y must equal x
@@ -1717,11 +1780,31 @@ contains
 #ifdef HAS_LAPACK
          integer :: ro, info
          real(kind=RP), allocatable :: b(:)
-         external :: dgbtrs, dgetrs
+         external :: dgbtrs, dgetrs, dgemv
 #endif
          select type (A => this % BlockA)
          type is (csrMat_t)
 #ifdef HAS_LAPACK
+         if ( this % lineThomas ) then
+         do l = 1, this % nLines
+!           forward: y_k = S_k^{-1} (v_k - L_k y_{k-1})
+            do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
+               e = this % lnElem(pos) ; r0 = A % BlockIdx(e) ; r1 = A % BlockIdx(e+1) - 1
+               Pv(r0:r1) = v(r0:r1)
+               if ( pos > this % lnPtr(l) ) then
+                  ep = this % lnElem(pos-1) ; p0 = A % BlockIdx(ep) ; p1 = A % BlockIdx(ep+1) - 1
+                  call dgemv('N', r1-r0+1, p1-p0+1, -1.0_RP, this % lnL(pos) % M, r1-r0+1, Pv(p0:p1), 1, 1.0_RP, Pv(r0:r1), 1)
+               end if
+               call dgetrs('N', r1-r0+1, 1, this % lnS(pos) % M, r1-r0+1, this % lnS(pos) % piv, Pv(r0:r1), r1-r0+1, info)
+            end do
+!           backward: x_k = y_k - G_k x_{k+1}
+            do pos = this % lnPtr(l+1) - 2, this % lnPtr(l), -1
+               e  = this % lnElem(pos)   ; r0 = A % BlockIdx(e)  ; r1 = A % BlockIdx(e+1) - 1
+               en = this % lnElem(pos+1) ; p0 = A % BlockIdx(en) ; p1 = A % BlockIdx(en+1) - 1
+               call dgemv('N', r1-r0+1, p1-p0+1, -1.0_RP, this % lnG(pos) % M, r1-r0+1, Pv(p0:p1), 1, 1.0_RP, Pv(r0:r1), 1)
+            end do
+         end do
+         else
          do l = 1, this % nLines
             allocate( b(this % lnAB(l) % n) )
             ro = 0
@@ -1743,6 +1826,7 @@ contains
             end do
             deallocate( b )
          end do
+         end if
 #else
          do l = 1, this % nLines
 !           forward elimination: y_k = S_k^{-1} (v_k - L_k y_{k-1})

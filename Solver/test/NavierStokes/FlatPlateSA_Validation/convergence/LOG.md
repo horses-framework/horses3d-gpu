@@ -15,12 +15,35 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 ## Open items (line preconditioner)
 * Repeat the frozen vs rebuilt line runs 2-3 times each: the start-up transient varies by ~10 min between equivalent runs.
 * Stop the SER loop at round-off (the residual ratio stays ~0.99 and steps are rejected until the budget ends).
-* Block Thomas along the lines: it failed the self-test even at dt = 1e-5, where it must be stable -> likely a bug;
-  fix it (pivoted LU of each Schur complement) and compare with the banded LU (cost ~3.5 s per factorization).
 * Why the in-run masked assembly gain (8.0 -> 7.7 s) is smaller than in one-step tests (9.7 -> 6.7 s).
-* Parallel / unstructured meshes: line-aware partitioning, see the discussion of 2026-12-15.
+* Parallel / unstructured meshes (plan of 2026-12-15): (1) block Thomas [done, item 35]; (2) lines from mesh geometry
+  (face area / centroid distance, exit through the opposite face) + rank-local lines, cut at rank boundaries as fallback;
+  (3) parallel p=0 coarse level (PETSc MPIAIJ, GAMG block size 6); (4) line-aware METIS partitioning (lines contracted
+  to weighted vertices, METIS_PartGraphKway); (5) serial vs 2/4 ranks verification; (6) batched GPU line solves.
+* The non-LAPACK LuDecomp (DenseMatUtilities) picks pivots from not-yet-updated columns: check whether it affects
+  Block-Jacobi in builds without LAPACK.
 
 ## Summary of findings (latest first)
+
+### 35. Block Thomas line solver (2026-12-15)
+* `line solver = "thomas"` (default) / `"banded"`. Block LU along each line with partial pivoting inside each Schur
+  complement (LAPACK dgetrf/dgetrs, dgemm): S_1 = D_1, S_k = D_k - L_k G_{k-1}, G_k = S_k^{-1} U_k; apply = forward
+  solves with S_k + back substitution with G_k. No pivoting across blocks; rank-local by construction.
+* The first block Thomas (no LAPACK) failed its self-test even at dt = 1e-5. It used the built-in LuDecomp, which
+  chooses each pivot from the not-yet-updated column (Doolittle by rows); with dgetrf the same algorithm passes.
+* M1, N=4, BR2 state of B2W_P, one Newton step, sequential runs:
+
+  | dt | solver | self-test error | factorization | GMRES its |
+  |---|---|---|---|---|
+  | 5e-2 | Thomas | 1.2e-10 | 3.00 s | 12 |
+  | 5e-2 | banded | 2.8e-10 | 4.42 s | 12 |
+  | 5 | Thomas | 2.2e-10 | 2.71 s | 27 |
+  | 5 | banded | 7.2e-10 | 4.49 s | 27 |
+  | 5e-2, p-MG line smoother | Thomas / banded | | 2.33 / 4.05 s | 5 / 5 |
+
+  Identical iterations and residuals, slightly smaller self-test error, 1.5-1.7x faster factorization.
+* The in-line off-diagonal blocks are dense at N=4 (U_k: 260 of 300 rows, all 300 columns nonzero: BR2 couples the
+  neighbour's whole gradient), so the cost is dense LU + products: ~1.3e8 flop per line element.
 
 ### 34. Frozen lines with masked Jacobian assembly (2026-12-14)
 * Code (8fea1444, branch arr/line_jacobi_preconditioner): `line fixed = .true.` builds the lines from the first, full
