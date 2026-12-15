@@ -8,6 +8,8 @@ name: CI HORSES2PLT
 #   * volumetric statistics               -> RESULTS/Cylinder.stats.hsol
 #   * surface solution on the cylinder    -> RESULTS/surfaces/*.surf.hsol
 #     (with u_tau, u_tau vector, mu_NS and wall distance: "surface save utau/utau vector/turbulent")
+# and a Vreman LES of the cylinder (CylinderLES*.control) the LES data: solutions with
+# mu, mu_sgs and L_s ("save les with solution") and statistics with the SGS averages.
 # which are then converted to Tecplot with several horses2plt options.
 # Every conversion is checked with check_tec.sh (and the wall shear stress variables with
 # check_wall_shear.py), since horses2plt can exit
@@ -259,6 +261,100 @@ jobs:
           # Polynomial order 3 and AOA theta = 0, AOA phi = 90 as in CylinderSign.control
           python3 check_wall_shear.py RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec 1.0e-4 \
                                       --signed --order 3 --aoa 0 90
+        if: '!cancelled()'
+
+########################################################################
+#######              4) LES DATA (TKE ratio, ksgs)              ########
+########################################################################
+
+      # Vreman LES of the cylinder, saving the LES data (mu, mu_sgs, L_s) with the solution
+      # ("save les with solution") and the SGS averages in the statistics (averaging = ..., sgs).
+      # check_les.py recomputes the variables from the files and compares them with horses2plt.
+      - name: Run NS Cylinder - LES (solution with LES data + statistics with SGS averages)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          ./horses3d.ns CylinderLES.control
+          for f in RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLES.stats.hsol; do
+            [ -s "$f" ] || { echo "Missing $f"; exit 1; }
+          done
+        if: '!cancelled()'
+
+      - name: LES - statistics kres, ksgs, TKEratio, mu_sgs (Favre averages)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          rm -f RESULTS/CylinderLES.stats.tec
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES.stats.hsol --output-variables=TKE
+          ./check_tec.sh RESULTS/CylinderLES.stats.tec ORDERED kres ksgs TKEratio mu_sgs
+          # The statistics are written with 5 significant digits, hence the tolerance
+          python3 check_les.py stats RESULTS/CylinderLES.stats.hsol RESULTS/CylinderLES.stats.tec 1.0e-4
+        if: '!cancelled()'
+
+      - name: LES - instantaneous ksgs, mu_sgs, mu_ns from the solution
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          rm -f RESULTS/CylinderLES_0000000020.tec
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES_0000000020.hsol \
+                       --dimensionless --output-variables=rho,mu_ns,mu_sgs,ksgs
+          ./check_tec.sh RESULTS/CylinderLES_0000000020.tec ORDERED +rho +mu_ns mu_sgs ksgs
+          python3 check_les.py solution RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLES_0000000020.tec 1.0e-8
+        if: '!cancelled()'
+
+      - name: LES - statistics of a single sample must match the solution (Reynolds averages)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          # One time step with a single sample: <k_sgs> and <mu_sgs> = ksgs and mu_sgs of iteration 1
+          ./horses3d.ns CylinderLESOneSample.control
+          rm -f RESULTS/CylinderLESOneSample_0000000001.tec RESULTS/CylinderLESOneSample.stats.tec
+          ./horses2plt MESH/CylinderLESOneSample_0000000000.hmesh RESULTS/CylinderLESOneSample_0000000001.hsol \
+                       --dimensionless --output-variables=ksgs,mu_sgs
+          ./horses2plt MESH/CylinderLESOneSample_0000000000.hmesh RESULTS/CylinderLESOneSample.stats.hsol \
+                       --output-variables=ksgs,mu_sgs
+          python3 check_les.py stats RESULTS/CylinderLESOneSample.stats.hsol RESULTS/CylinderLESOneSample.stats.tec 1.0e-4
+          ../mergeStatistics/compare_tec.py RESULTS/CylinderLESOneSample_0000000001.tec RESULTS/CylinderLESOneSample.stats.tec 1.0e-4
+        if: '!cancelled()'
+
+      - name: LES - older solution files without L_s (--les-model, --les-constant)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          # Older files store only mu and mu_sgs: build one, and rebuild L_s from the model (Vreman, C = 0.07)
+          rm -f RESULTS/CylinderLESOld_0000000020.hsol RESULTS/CylinderLESOld_0000000020.tec RESULTS/CylinderLES_0000000020.tec
+          python3 check_les.py strip RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLESOld_0000000020.hsol
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES_0000000020.hsol \
+                       --dimensionless --output-variables=rho,mu_ns,mu_sgs,ksgs
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLESOld_0000000020.hsol \
+                       --dimensionless --output-variables=rho,mu_ns,mu_sgs,ksgs --les-model=vreman --les-constant=0.07
+          # L_s rebuilt from the element volume computed by horses2plt
+          ../mergeStatistics/compare_tec.py RESULTS/CylinderLES_0000000020.tec RESULTS/CylinderLESOld_0000000020.tec 1.0e-5
+        if: '!cancelled()'
+
+      - name: LES - ksgs without the LES data must stop with an error
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          # Older file without the LES model, and file without LES data
+          for args in "MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLESOld_0000000020.hsol" \
+                      "MESH/Cylinder_0000000000.hmesh RESULTS/Cylinder_0000000020.hsol"; do
+            if ./horses2plt $args --output-variables=ksgs > h2p_error.log 2>&1; then
+              echo "FAILED: horses2plt $args --output-variables=ksgs did not stop"; exit 1
+            fi
+            grep -q "ksgs needs the LES data" h2p_error.log || { cat h2p_error.log; echo "FAILED: no error message"; exit 1; }
+          done
+          rm -f h2p_error.log
+        if: '!cancelled()'
+
+      # The LES block is not recorded in the file type: the restart must find it to read the
+      # elements. Restarting from the current and the older file must give the same residuals.
+      - name: LES - restart from solution files with the LES data (with and without L_s)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          cp RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLESRestartFrom.hsol
+          ./horses3d.ns CylinderLESRestart.control
+          awk '!/^#/ {print $1, $2, $5, $6, $7, $8, $9}' RESULTS/CylinderLESRestart.residuals > RESULTS/restart_new.txt
+          cp RESULTS/CylinderLESOld_0000000020.hsol RESULTS/CylinderLESRestartFrom.hsol
+          ./horses3d.ns CylinderLESRestart.control
+          awk '!/^#/ {print $1, $2, $5, $6, $7, $8, $9}' RESULTS/CylinderLESRestart.residuals > RESULTS/restart_old.txt
+          cat RESULTS/restart_new.txt
+          [ $(wc -l < RESULTS/restart_new.txt) -ge 2 ] || { echo "FAILED: no residuals after the restart"; exit 1; }
+          diff RESULTS/restart_new.txt RESULTS/restart_old.txt || { echo "FAILED: restarts differ"; exit 1; }
         if: '!cancelled()'
 
       # TODO: known failures, enable once fixed

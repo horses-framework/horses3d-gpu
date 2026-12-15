@@ -468,7 +468,8 @@ module SpatialDiscretization
                                                           mesh % elements(eID) % storage % U_x(:,i,j,k), &
                                                           mesh % elements(eID) % storage % U_y(:,i,j,k), &
                                                           mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                                          mesh % elements(eID) % storage % mu_turb_NS(i,j,k) )
+                                                          mesh % elements(eID) % storage % mu_turb_NS(i,j,k), &
+                                                          mesh % elements(eID) % storage % LS_NS(i,j,k) )
 
                   mesh % elements(eID) % storage % mu_NS(1,i,j,k) = mesh % elements(eID) % storage % mu_NS(1,i,j,k) + &
                                                                     mesh % elements(eID) % storage % mu_turb_NS(i,j,k)
@@ -834,7 +835,8 @@ module SpatialDiscretization
                                                                       mesh % elements(eID) % storage % U_x(:,i,j,k), &
                                                                       mesh % elements(eID) % storage % U_y(:,i,j,k), &
                                                                       mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                                                      mesh % elements(eID) % storage % mu_turb_NS(i,j,k) )
+                                                                      mesh % elements(eID) % storage % mu_turb_NS(i,j,k), &
+                                                                      mesh % elements(eID) % storage % LS_NS(i,j,k) )
                                                                                                ! mu_smag)
                               ! e % storage % mu_NS(1,i,j,k) = e % storage % mu_NS(1,i,j,k) + mu_smag
                               ! e % storage % mu_NS(2,i,j,k) = e % storage % mu_NS(2,i,j,k) + mu_smag * dimensionless % mu_to_kappa
@@ -1125,7 +1127,7 @@ module SpatialDiscretization
 !        ---------------
 !
          integer       :: iFace, i, j, side, fID
-         real(kind=RP) :: delta, mu_smag
+         real(kind=RP) :: delta, mu_smag, LS_smag
 
          if (flowIsNavierStokes) then
 !$omp do schedule(runtime) private(i,j)
@@ -1146,7 +1148,7 @@ module SpatialDiscretization
          end if
 
          if ( LESModel % Active ) then
-!$omp do schedule(runtime) private(i,j,delta,mu_smag)
+!$omp do schedule(runtime) private(i,j,delta,mu_smag,LS_smag)
             !$acc parallel loop gang present(mesh, LESModel, face_ids) async(1)
             do iFace = 1, no_of_faces
                delta = sqrt(mesh % faces(face_ids(iFace)) % geom % surface / product(mesh % faces(face_ids(iFace)) % Nf + 1))
@@ -1158,7 +1160,7 @@ module SpatialDiscretization
                                                              mesh % faces(face_ids(iFace)) % storage(side) % U_x(:,i,j), &
                                                              mesh % faces(face_ids(iFace)) % storage(side) % U_y(:,i,j), &
                                                              mesh % faces(face_ids(iFace)) % storage(side) % U_z(:,i,j), &
-                                                                                    mu_smag)
+                                                                                    mu_smag, LS_smag)
                      mesh % faces(face_ids(iFace)) % storage(side) % mu_NS(1,i,j) = mesh % faces(face_ids(iFace)) % storage(side) % mu_NS(1,i,j) + mu_smag
                      mesh % faces(face_ids(iFace)) % storage(side) % mu_NS(2,i,j) = mesh % faces(face_ids(iFace)) % storage(side) % mu_NS(2,i,j) + mu_smag * dimensionless % mu_to_kappa
                   end do
