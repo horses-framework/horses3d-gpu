@@ -26,11 +26,17 @@ module Stats2PltModule
    integer, parameter :: NGRAD_OUTVARS  = 9
    character(len=3), parameter :: GRAD_OUT_NAMES(NGRAD_OUTVARS) = &
       ["u_x","v_x","w_x","u_y","v_y","w_y","u_z","v_z","w_z"]
+   ! LES quality: resolved and modelled (SGS) TKE, their ratio and the mean eddy viscosity
+   ! (only when the statistics file stores the SGS block, "averaging = sgs")
+   integer, parameter :: NSGS_OUTVARS = 4
+   integer, parameter :: KRES_O = 1, KSGS_O = 2, TKERATIO_O = 3, MUSGS_O = 4
+   character(len=8), parameter :: SGS_OUT_NAMES(NSGS_OUTVARS) = ["kres    ","ksgs    ","TKEratio","mu_sgs  "]
    ! Per-run output filter; set by buildStatsFilter() before each file write
    logical :: statsVarInclude(NSTATS_OUTVARS) = .true.
    logical :: favreVarInclude(NFAVRE_OUTVARS) = .true.
    logical :: meanVarInclude(NMEAN_OUTVARS)   = .true.
    logical :: gradVarInclude(NGRAD_OUTVARS)   = .true.
+   logical :: sgsVarInclude(NSGS_OUTVARS)     = .true.
 
    contains
       subroutine Stats2Plt(meshName, solutionName, fixedOrder, basis, Nout, mode)
@@ -210,6 +216,7 @@ module Stats2PltModule
 
          if (NSTAT .gt. 0) e % statsout(1:,0:,0:,0:) => e % stats
          if (statsHasFavre) e % favreout(1:,0:,0:,0:) => e % favre
+         if (statsHasSGS)   e % sgsout(1:,0:,0:,0:)   => e % sgs
          if (.not. isOldStats) e % Qout(1:,0:,0:,0:) => e % Q      ! mean conservative variables (rho, rhoe, Favre)
          if (statsHasGrads) then                                    ! mean velocity gradients
             e % U_xout(1:,0:,0:,0:) => e % U_x
@@ -374,6 +381,7 @@ module Stats2PltModule
          if ( all( e % Nsol .eq. e % Nout ) ) then
             if (NSTAT .gt. 0) e % statsout(1:,0:,0:,0:) => e % stats
             if (statsHasFavre) e % favreout(1:,0:,0:,0:) => e % favre
+            if (statsHasSGS)   e % sgsout(1:,0:,0:,0:)   => e % sgs
             if (.not. isOldStats) e % Qout(1:,0:,0:,0:) => e % Q   ! mean conservative variables (rho, rhoe, Favre)
             if (statsHasGrads) then                                 ! mean velocity gradients
                e % U_xout(1:,0:,0:,0:) => e % U_x
@@ -389,6 +397,10 @@ module Stats2PltModule
             if (statsHasFavre) then
                allocate( e % favreout(1:NFAVRE_VARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
                call prolongSolutionToGaussPoints(NFAVRE_VARS, e % Nsol, e % favre, e % Nout, e % favreout, Tx, Ty, Tz)
+            end if
+            if (statsHasSGS) then
+               allocate( e % sgsout(1:NSGS_VARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
+               call prolongSolutionToGaussPoints(NSGS_VARS, e % Nsol, e % sgs, e % Nout, e % sgsout, Tx, Ty, Tz)
             end if
             if (.not. isOldStats) then
                allocate( e % Qout(1:NVARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
@@ -589,6 +601,15 @@ module Stats2PltModule
                end do            ; end do            ; end do
             end do            ; end do            ; end do
          end if
+         if (statsHasSGS) then
+            allocate( e % sgsout(1:NSGS_VARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
+            e % sgsout = 0.0_RP
+            do n = 0, e % Nsol(3) ; do m = 0, e % Nsol(2) ; do l = 0, e % Nsol(1)
+               do k = 0, e % Nout(3) ; do j = 0, e % Nout(2) ; do i = 0, e % Nout(1)
+                  e % sgsout(:,i,j,k) = e % sgsout(:,i,j,k) + e % sgs(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
+               end do            ; end do            ; end do
+            end do            ; end do            ; end do
+         end if
 
          if (.not. isOldStats) then
             allocate( e % Qout(1:NVARS,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
@@ -626,7 +647,7 @@ module Stats2PltModule
 !/////////////////////////////////////////////////////////////////////////////
 !
       integer function countStatsOutputVars() result(nout_vars)
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre, statsHasGrads, statsHasSGS
          implicit none
          integer :: var, vi
 
@@ -642,6 +663,9 @@ module Stats2PltModule
          end do
          do var = 1, NGRAD_OUTVARS
             if (statsHasGrads .and. gradVarInclude(var)) vi = vi + 1
+         end do
+         do var = 1, NSGS_OUTVARS
+            if (statsHasSGS .and. sgsVarInclude(var)) vi = vi + 1
          end do
          nout_vars = vi
 
@@ -661,7 +685,12 @@ module Stats2PltModule
 !
          integer                    :: i, j, k, var, vi
          integer                    :: statsIdx(NSTATS_OUTVARS), favreIdx(NFAVRE_OUTVARS), meanIdx(NMEAN_OUTVARS)
-         integer                    :: gradIdx(NGRAD_OUTVARS)
+         integer                    :: gradIdx(NGRAD_OUTVARS), sgsIdx(NSGS_OUTVARS)
+         real(kind=RP)              :: sgs4(NSGS_OUTVARS), kres_pos, ksgs_pos, ktot
+!        Relative tolerance on kres + ksgs, w.r.t. the total kinetic energy 1/2 <u_i u_i> (mean flow
+!        included): below it there are neither resolved nor modelled fluctuations, only round-off
+!        (R_ii is a difference of averages, ~ eps * <u_i u_i>), and the TKE ratio is set to 1.
+         real(kind=RP), parameter   :: TKE_RATIO_TOL = 1.0e-10_RP
          real(kind=RP)              :: grad9(NGRAD_OUTVARS)
          real(kind=RP)              :: stats9(NSTATS_OUTVARS)
          real(kind=RP)              :: favre6(NFAVRE_OUTVARS)
@@ -696,6 +725,13 @@ module Stats2PltModule
                vi = vi + 1 ; gradIdx(var) = vi
             else
                gradIdx(var) = 0
+            end if
+         end do
+         do var = 1, NSGS_OUTVARS
+            if (statsHasSGS .and. sgsVarInclude(var)) then
+               vi = vi + 1 ; sgsIdx(var) = vi
+            else
+               sgsIdx(var) = 0
             end if
          end do
          nout_vars = vi
@@ -757,6 +793,39 @@ module Stats2PltModule
                do var = 1, NGRAD_OUTVARS
                   if (gradIdx(var) .gt. 0) &
                      e % outputVars(gradIdx(var), i,j,k) = grad9(var)
+               end do
+            end if
+!
+!           LES quality: resolved and modelled TKE (per unit mass) and the TKE ratio
+!           kres / (kres + ksgs). Favre averages when stored, Reynolds averages otherwise:
+!              Favre   : kres = 1/2 tr <rho u''u''> / <rho>,  ksgs = <rho k_sgs> / <rho>
+!              Reynolds: kres = 1/2 tr R_ij,                  ksgs = <k_sgs>
+!           ---------------------------------------------------------------------------
+            if (statsHasSGS) then
+               if (statsHasFavre) then
+                  sgs4(KRES_O) = 0.5_RP * (favre6(1) + favre6(2) + favre6(3)) / e % Qout(IRHO,i,j,k)
+                  sgs4(KSGS_O) = e % sgsout(2,i,j,k) / e % Qout(IRHO,i,j,k)
+                  ktot         = 0.5_RP * (e % favreout(1,i,j,k) + e % favreout(2,i,j,k) + e % favreout(3,i,j,k)) &
+                                        / e % Qout(IRHO,i,j,k)
+               else
+                  sgs4(KRES_O) = 0.5_RP * (stats9(4) + stats9(5) + stats9(6))
+                  sgs4(KSGS_O) = e % sgsout(1,i,j,k)
+                  ktot         = 0.5_RP * (e % statsout(UU,i,j,k) + e % statsout(VV,i,j,k) + e % statsout(WW,i,j,k))
+               end if
+!              All are >= 0, but round-off (kres) and the interpolation to other output
+!              points (all) may leave them negative: clip, so that TKEratio is in [0,1]
+               kres_pos = max(sgs4(KRES_O), 0.0_RP)
+               ksgs_pos = max(sgs4(KSGS_O), 0.0_RP)
+               ktot     = max(ktot, 0.0_RP)
+               if ( (kres_pos + ksgs_pos > 0.0_RP) .and. (kres_pos + ksgs_pos > TKE_RATIO_TOL * ktot) ) then
+                  sgs4(TKERATIO_O) = kres_pos / (kres_pos + ksgs_pos)
+               else
+                  sgs4(TKERATIO_O) = 1.0_RP                   ! no resolved nor modelled fluctuations
+               end if
+               sgs4(MUSGS_O) = e % sgsout(3,i,j,k)
+               do var = 1, NSGS_OUTVARS
+                  if (sgsIdx(var) .gt. 0) &
+                     e % outputVars(sgsIdx(var), i,j,k) = sgs4(var)
                end do
             end if
 
@@ -1125,7 +1194,7 @@ module Stats2PltModule
 !
       subroutine buildStatsFilter()
          use OutputVariables, only: hasVariablesFlag, askedVariables, getNoOfCommas
-         use Storage,         only: NSTAT, statsHasFavre, statsHasGrads, isOldStats
+         use Storage,         only: NSTAT, statsHasFavre, statsHasGrads, statsHasSGS, isOldStats
          implicit none
          integer            :: n, pos, pos2, i
          character(len=16)  :: tok
@@ -1136,6 +1205,7 @@ module Stats2PltModule
          ! Legacy files only hold the 9 statistics, so there are no mean conservative variables
          meanVarInclude  = .not. isOldStats
          gradVarInclude  = statsHasGrads
+         sgsVarInclude   = statsHasSGS
 
          if (.not. hasVariablesFlag) return
 
@@ -1144,6 +1214,7 @@ module Stats2PltModule
          favreVarInclude = .false.
          meanVarInclude  = .false.
          gradVarInclude  = .false.
+         sgsVarInclude   = .false.
 
          n = getNoOfCommas(trim(askedVariables)) + 1
          pos = 0
@@ -1163,6 +1234,7 @@ module Stats2PltModule
 
          if (isOldStats) meanVarInclude = .false.
          if (.not. statsHasGrads) gradVarInclude = .false.
+         if (.not. statsHasSGS)   sgsVarInclude  = .false.
 
       end subroutine buildStatsFilter
 
@@ -1209,6 +1281,14 @@ module Stats2PltModule
             end if
          end do
 
+         ! Check against the LES quality variables (kres, ksgs, TKEratio, mu_sgs)
+         do i = 1, NSGS_OUTVARS
+            if (trim(tok) .eq. trim(SGS_OUT_NAMES(i))) then
+               sgsVarInclude(i) = .true.
+               return
+            end if
+         end do
+
          ! Shorthands
          select case (trim(tok))
          case ("Vmean", "V")         ! mean velocity vector
@@ -1219,18 +1299,21 @@ module Stats2PltModule
             favreVarInclude = .true.
          case ("gradV")              ! all mean velocity gradients
             gradVarInclude = .true.
+         case ("TKE")                ! LES quality: kres, ksgs, TKEratio, mu_sgs
+            sgsVarInclude = .true.
          case ("all")                ! everything
             statsVarInclude = .true.
             favreVarInclude = .true.
             meanVarInclude  = .true.
             gradVarInclude  = .true.
+            sgsVarInclude   = .true.
          end select
          ! Variables not meaningful for stats files (p, Mach, etc.) are silently ignored
 
       end subroutine applyStatsToken
 
       subroutine printStatsOutputVariables()
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre, statsHasGrads, statsHasSGS
          implicit none
          integer :: i
 
@@ -1261,10 +1344,23 @@ module Stats2PltModule
             end do
          end if
 
+         if (statsHasSGS) then
+            do i = 1, NSGS_OUTVARS
+               if (sgsVarInclude(i)) write(STD_OUT,'(30X,A,A)') "* ", trim(SGS_OUT_NAMES(i))
+            end do
+            if (any(sgsVarInclude(KRES_O:TKERATIO_O))) then
+               if (statsHasFavre) then
+                  write(STD_OUT,'(30X,A)') "(kres, ksgs and TKEratio from Favre averages)"
+               else
+                  write(STD_OUT,'(30X,A)') "(kres, ksgs and TKEratio from Reynolds averages)"
+               end if
+            end if
+         end if
+
       end subroutine printStatsOutputVariables
 
       character(len=512) function buildVarsHeader()
-         use Storage, only: NSTAT, statsHasFavre, statsHasGrads
+         use Storage, only: NSTAT, statsHasFavre, statsHasGrads, statsHasSGS
          implicit none
          integer :: i
 
@@ -1292,6 +1388,13 @@ module Stats2PltModule
             do i = 1, NGRAD_OUTVARS
                if (gradVarInclude(i)) then
                   buildVarsHeader = trim(buildVarsHeader) // ',"' // trim(GRAD_OUT_NAMES(i)) // '"'
+               end if
+            end do
+         end if
+         if (statsHasSGS) then
+            do i = 1, NSGS_OUTVARS
+               if (sgsVarInclude(i)) then
+                  buildVarsHeader = trim(buildVarsHeader) // ',"' // trim(SGS_OUT_NAMES(i)) // '"'
                end if
             end do
          end if
