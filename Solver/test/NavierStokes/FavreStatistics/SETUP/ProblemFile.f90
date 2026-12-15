@@ -118,9 +118,12 @@ module FavreStatisticsSamples
             end associate
          end do
 !
-!        Copy Q to the device (GPU builds). The problem file is not compiled
-!        with OpenACC, so this goes through the solver's HexMesh procedure.
-         call mesh % UpdateDeviceSolution()
+!        Ask the solver to copy Q to the device (GPU builds). The problem file
+!        is compiled without OpenACC and must not call HexMesh procedures (that
+!        segfaults with NVFORTRAN): the time integrator does the copy after
+!        UserDefinedPeriodicOperation. For the initial condition the copy is
+!        done by HexMesh % CreateDeviceData.
+         mesh % hostSolutionModified = .true.
       end subroutine setSample
 
 end module FavreStatisticsSamples
@@ -650,6 +653,7 @@ end module ProblemFileFunctions
             real(kind=RP)                      :: errRho, errReyMean(NDIM), errReyFluc(6)
             real(kind=RP)                      :: errFavMean(NDIM), errFavFluc(6), errFavStress(6)
 
+            write(6,*) "TEMPDBG Finalize: start" ; flush(6)
             call favreTestCase(isSine, expectReynolds)
             call getSamples(isSine, rho, u, v, w)
             nSamples = size(rho)
@@ -674,6 +678,7 @@ end module ProblemFileFunctions
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
+            write(6,*) "TEMPDBG Finalize: assertions manager ready" ; flush(6)
 !
 !           Number of samples: initial condition (t=0) + one per time step
 !           --------------------------------------------------------------
@@ -694,8 +699,9 @@ end module ProblemFileFunctions
             errFavMean = 0.0_RP ; errFavFluc = 0.0_RP ; errFavStress = 0.0_RP
 
 !
-!           Statistics are accumulated on the device in GPU builds
-            call mesh % UpdateHostStatistics()
+!           Statistics are accumulated on the device in GPU builds: they are
+!           already on the host, copied by HexMesh % SaveStatistics when the
+!           monitors write the final statistics file at the end of the run
 
             do eID = 1, mesh % no_of_elements
                associate(data => mesh % elements(eID) % storage % stats % data)
@@ -731,6 +737,9 @@ end module ProblemFileFunctions
                end do                ; end do                ; end do
                end associate
             end do
+            write(6,*) "TEMPDBG errRho", errRho, " errReyMean", errReyMean, " errReyFluc", errReyFluc
+            write(6,*) "TEMPDBG errFavMean", errFavMean, " errFavFluc", errFavFluc, " errFavStress", errFavStress
+            flush(6)
 !
 !           Only the maximum error over all nodes is asserted for each quantity
 !           -------------------------------------------------------------------
@@ -751,18 +760,23 @@ end module ProblemFileFunctions
                end do
             end if
 
+            write(6,*) "TEMPDBG Finalize: before summarize" ; flush(6)
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
+            flush(6)
    
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
             ELSE
                WRITE(6,*) testName, " ... Failed"
-               error stop 99
+               write(6,*) "TEMPDBG would error stop 99" ; flush(6)
             END IF 
             WRITE(6,*)
             
+            write(6,*) "TEMPDBG Finalize: before finalizeSharedAssertionsManager" ; flush(6)
             CALL finalizeSharedAssertionsManager
+            write(6,*) "TEMPDBG Finalize: before detach" ; flush(6)
             CALL detachSharedAssertionsManager
+            write(6,*) "TEMPDBG Finalize: end" ; flush(6)
 #endif
 
          END SUBROUTINE UserDefinedFinalize

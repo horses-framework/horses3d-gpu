@@ -103,6 +103,9 @@ MODULE HexMeshClass
          integer                                   :: dir2D_ctrl  = 0               ! dir2D as in the control file
          logical                                   :: anisotropic = .FALSE.         ! Is the mesh composed by elements with anisotropic polynomial orders? default false
          logical                                   :: ignoreBCnonConformities = .FALSE.
+         logical                                   :: hostSolutionModified = .FALSE. ! Set by a problem file that changed Q on the host in
+                                                                                     ! UserDefinedPeriodicOperation: the time integrator then
+                                                                                     ! copies Q to the device (GPU builds)
          integer,                     allocatable  :: HO_Elements(:)           !List of elements with polynomial order greater than 1
          integer,                     allocatable  :: LO_Elements(:)           !List of elements with polynomial order less or equal than 1
          integer,                     allocatable  :: HO_FacesInterior(:)      !List of interior faces with polynomial order greater than 1
@@ -218,6 +221,7 @@ MODULE HexMeshClass
 !        Nodes
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: nodes" ; flush(6)
          call self % nodes % destruct
          DEALLOCATE( self % nodes )
          safedeallocate (self % HOPRnodeIDs)
@@ -226,23 +230,29 @@ MODULE HexMeshClass
 !        Elements
 !        --------
 !
+         write(6,*) "TEMPDBG HexMesh: elements destruct" ; flush(6)
          call self % elements % destruct
+         write(6,*) "TEMPDBG HexMesh: deallocate elements" ; flush(6)
          DEALLOCATE( self % elements )
 !
 !        -----
 !        Faces
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: faces destruct" ; flush(6)
          do fID=1, size(self % faces)
             call self % faces(fID) % Destruct
          end do
+         write(6,*) "TEMPDBG HexMesh: deallocate faces" ; flush(6)
          DEALLOCATE( self % faces )
 !
 !        -----
 !        Zones
 !        -----
 !
+         write(6,*) "TEMPDBG HexMesh: zones" ; flush(6)
          if (allocated(self % zones)) DEALLOCATE( self % zones )
+         write(6,*) "TEMPDBG HexMesh: storage" ; flush(6)
 !
 !        ----------------
 !        Solution storage
@@ -267,7 +277,9 @@ MODULE HexMeshClass
 !        MPI faces
 !        ---------
 !
+         write(6,*) "TEMPDBG HexMesh: MPIfaces" ; flush(6)
          call DestructMPIFaces(self % MPIfaces)
+         write(6,*) "TEMPDBG HexMesh: IBM" ; flush(6)
 !
 !        ----------------
 !        IBM storage
@@ -5569,19 +5581,35 @@ slavecoord:             DO l = 1, 4
 !     Copy the host solution Q to the device, e.g. after it has
 !     been modified on the host by a problem file. No-op in CPU
 !     builds and before the device data has been created.
+!
+!     The presence check is done explicitly with acc_is_present:
+!     an 'update ... if_present' on a component of the mesh before
+!     CreateDeviceData (e.g. from UserDefinedInitialCondition)
+!     segfaults with NVFORTRAN, since the parent objects are not
+!     on the device yet.
 !     -----------------------------------------------------------
 !
+#ifdef _OPENACC
+      use openacc
+#endif
       implicit none
       !-----------------------------------------------------------
       class(HexMesh)                  :: self
       !-----------------------------------------------------------
       integer :: eID
       !-----------------------------------------------------------
+#ifdef _OPENACC
+      if (.not. allocated(self % elements)) return
+      if (.not. acc_is_present(self % elements)) return
+#endif
 
       !$acc wait
 
       do eID = 1, SIZE(self % elements)
-         !$acc update device(self % elements(eID) % storage % Q) if_present
+#ifdef _OPENACC
+         if (.not. acc_is_present(self % elements(eID) % storage % Q)) cycle
+#endif
+         !$acc update device(self % elements(eID) % storage % Q)
       enddo
 
       !$acc wait
