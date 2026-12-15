@@ -40,7 +40,7 @@ MODULE HexMeshClass
       public      GetOriginalNumberOfFaces
       public      ConstructFaces, ConstructPeriodicFaces
       public      DeletePeriodicMinusFaces, GetElementsFaceIDs
-      public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables
+      public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables, no_of_sgs_variables
       public      HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
       public      HexMesh_UpdateMPIFacesSolution, HexMesh_UpdateMPIFacesGradients
       public      HexMesh_GatherMPIFacesSolution, HexMesh_GatherMPIFacesGradients
@@ -179,6 +179,7 @@ MODULE HexMeshClass
       integer            :: no_of_stats_variables
       integer            :: no_of_reynolds_variables = 0
       integer            :: no_of_favre_variables    = 0
+      integer            :: no_of_sgs_variables      = 0   ! LES SGS block: <rho k_sgs>, <mu_sgs>
 
       TYPE Neighbor_t         ! added to introduce colored computation of numerical Jacobian (is this the best place to define this type??) - only usable for conforming meshes
          INTEGER :: elmnt(NUM_OF_NEIGHBORS+1) ! "7" hardcoded for 3D hexahedrals in conforming meshes (the last one is itself)... This definition must change if the code is expected to be more general
@@ -3308,7 +3309,7 @@ slavecoord:             DO l = 1, 4
 !        Local variables
 !        ---------------
 !
-         integer                          :: fid, eID, padding
+         integer                          :: fid, eID, padding, nLES
          integer(kind=AddrInt)            :: pos
          real(kind=RP)                    :: refs(NO_OF_SAVED_REFS)
          real(kind=RP), allocatable       :: Q(:,:,:,:)
@@ -3383,7 +3384,14 @@ slavecoord:             DO l = 1, 4
             padding = NCONS
          end if
 
-         if (saveLES) padding = padding + 2
+!
+!        LES block (mu, mu_sgs, L_s), only written by the Navier-Stokes solver
+!        ---------------------------------------------------------------------
+         nLES = 0
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         if (saveLES) nLES = NO_OF_LES_VARS
+#endif
+         padding = padding + nLES
 !
 !        Write arrays
 !        ------------
@@ -3442,16 +3450,18 @@ slavecoord:             DO l = 1, 4
                write(fid) e % storage % sensor
             end if
 
-          if (saveLES) then
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+            if (nLES > 0) then
                allocate(Q(1,0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                Q(1,:,:,:) = e % storage % mu_NS(1,:,:,:) ! total viscosity = mu + mu_sgs
                write(fid) Q
                Q(1,:,:,:) = e % storage % mu_turb_NS(:,:,:) !mu_sgs
                write(fid) Q
+               Q(1,:,:,:) = e % storage % LS_NS(:,:,:)   ! SGS length scale L_s
+               write(fid) Q
                deallocate(Q)
+            end if
 #endif
-          end if 
 
             end associate
          end do
@@ -3907,9 +3917,13 @@ slavecoord:             DO l = 1, 4
                Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:no_stat_s+NCONS+no_of_favre_variables+3*NGRAD,:,:,:)
                write(fid) Q
                deallocate(Q)
+            end if
+!           LES SGS block, stored last in data (after the gradient slots, if allocated)
+            if (no_of_sgs_variables > 0) then
+               write(fid) e % storage % stats % data(no_of_stats_variables-no_of_sgs_variables+1:no_of_stats_variables,:,:,:)
             end if
             end associate
          end do
@@ -3996,9 +4010,13 @@ slavecoord:             DO l = 1, 4
                Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+NGRAD:no_stat_s+NCONS+no_of_favre_variables+2*NGRAD,:,:,:)
                write(fid) Q
                ! UZ
-               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:,:,:,:)
+               Q(1:NGRAD,:,:,:) = e % storage % stats % data(no_stat_s+NCONS+no_of_favre_variables+1+2*NGRAD:no_stat_s+NCONS+no_of_favre_variables+3*NGRAD,:,:,:)
                write(fid) Q
                deallocate(Q)
+            end if
+!           LES SGS block, stored last in data (after the gradient slots, if allocated)
+            if (no_of_sgs_variables > 0) then
+               write(fid) e % storage % stats % data(no_of_stats_variables-no_of_sgs_variables+1:no_of_stats_variables,:,:,:)
             end if
             end associate
          end do
@@ -4173,7 +4191,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          INTEGER                        :: fID, eID, fileType, no_of_elements, flag, nodetype
-         integer                        :: padding
+         integer                        :: padding, nLES
          integer(kind=AddrInt)          :: pos, fsize_bytes
          integer                        :: Nxp1, Nyp1, Nzp1, no_of_eqs, array_rank, expectedNoEqs
          real(kind=RP), allocatable     :: Q(:,:,:,:)
@@ -4239,6 +4257,16 @@ slavecoord:             DO l = 1, 4
                  padding = padding + 1
              end if
          end if
+!
+!        LES block ("save les with solution"), not recorded in the file type: found from the layout
+!        ------------------------------------------------------------------------------------------
+         nLES = getSolutionFileNoOfLESVars(trim(fileName), padding, merge(1, 0, has_sensor))
+         if ( nLES .lt. 0 ) then
+            write(STD_OUT,'(A,A,A)') 'Error reading restart: could not determine the layout of "', trim(fileName), '".'
+            errorMessage(STD_OUT)
+            error stop
+         end if
+         padding = padding + nLES
 !
 !        Get the node type
 !        -----------------
@@ -5170,6 +5198,7 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % elements(eID) % storage % S_NS)
          !$acc enter data copyin(self % elements(eID) % storage % mu_ns)
          !$acc enter data copyin(self % elements(eID) % storage % mu_turb_NS)
+         !$acc enter data copyin(self % elements(eID) % storage % LS_NS)
          !$acc enter data copyin(self % elements(eID) % geom)
          !$acc enter data copyin(self % elements(eID) % geom % x)
          !$acc enter data copyin(self % elements(eID) % geom % jGradXi)
@@ -5371,6 +5400,7 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % U_z)
          !$acc exit data delete(self % elements(eID) % storage % mu_ns)
          !$acc exit data delete(self % elements(eID) % storage % mu_turb_NS)
+         !$acc exit data delete(self % elements(eID) % storage % LS_NS)
          !$acc exit data delete(self % elements(eID) % storage % S_NS)
          if (allocated(self % elements(eID) % storage % stats % data)) then
             !$acc exit data delete(self % elements(eID) % storage % stats % data)
@@ -5556,6 +5586,7 @@ slavecoord:             DO l = 1, 4
          !$acc update self(self % elements(eID) % storage % U_z)
          !$acc update self(self % elements(eID) % storage % mu_ns)
          !$acc update self(self % elements(eID) % storage % mu_turb_NS)
+         !$acc update self(self % elements(eID) % storage % LS_NS)
 #ifdef CAHNHILLIARD
          !$acc update self(self % elements(eID) % storage % mu)
 #endif
