@@ -264,7 +264,9 @@ module StatisticsMonitor
       subroutine StatisticsMonitor_UpdateValues(self, mesh)
          use PhysicsStorage
          use HexMeshClass, only: no_of_reynolds_variables, no_of_favre_variables, no_of_stats_variables
+#if !defined(SPALARTALMARAS)
          use LESModels,    only: LESModel
+#endif
          implicit none
          class(StatisticsMonitor_t)    :: self
          class(HexMesh)              :: mesh
@@ -281,6 +283,8 @@ module StatisticsMonitor
          integer  :: nR, nF, nS
          integer, dimension(5) :: limits
 
+#if !defined(SPALARTALMARAS)
+!        LESModels is not built for the Spalart-Allmaras solver
          if ( stats_doSGS .and. (.not. sgsChecked) ) then
             sgsChecked = .true.
             if ( .not. allocated(LESModel) ) then
@@ -291,6 +295,7 @@ module StatisticsMonitor
                   "   *** WARNING: statistics 'averaging = sgs' requested without an LES model: the SGS averages will be zero."
             end if
          end if
+#endif
 
 #ifdef NAVIERSTOKES
             nR = no_of_reynolds_variables

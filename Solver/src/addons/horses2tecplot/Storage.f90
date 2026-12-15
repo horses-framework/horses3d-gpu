@@ -13,7 +13,7 @@ module Storage
    public gradVarsOfSolution, SetGradientVariablesOfSolution
    public NFAVRE_VARS, statsHasFavre, statsHasGrads, NSTATS_GRAD_VARS, NSGS_VARS, statsHasSGS
    public hasExtraGradients, hasMu_NS, hasUt_NS, hasUTauVec_NS, hasWallY, NSTAT, hasMu_sgs
-   public hasKsgs, lesFlagGiven, lesModelName, lesConstant, SetLESModelForSolution
+   public hasKsgs, lesFlagGiven, turbFlagGiven, lesModelName, lesConstant, SetLESModelForSolution
 
    integer                          :: NVARS, NGRADVARS
    logical                          :: hasMPIranks, hasBoundaries, isOldStats
@@ -25,6 +25,7 @@ module Storage
    logical                          :: hasMu_sgs = .false.
    logical                          :: hasKsgs   = .false.   ! k_sgs = (mu_sgs/(rho L_s))^2 can be computed
    logical                          :: lesFlagGiven = .false. ! LES block requested by "additional variables = les"
+   logical                          :: turbFlagGiven = .false. ! Block requested by "additional variables = turb"
 !  LES model of the simulation, only used with solution files that do not store L_s (older files)
    character(len=LINE_LENGTH)       :: lesModelName = ""
    real(kind=RP)                    :: lesConstant  = -1.0_RP
@@ -626,6 +627,15 @@ module Storage
 
             nLES = 0
             hasKsgs = .false.
+!           Each file of the conversion starts from "additional variables": a previous LES
+!           solution file must not leave the viscosity blocks set for the next file
+            hasMu_NS  = turbFlagGiven .or. lesFlagGiven
+            hasMu_sgs = lesFlagGiven
+            if ( self % isStatistics ) then
+!              Statistics files never store the viscosity blocks
+               hasMu_NS  = .false.
+               hasMu_sgs = .false.
+            end if
             if ( self % isStatistics .or. self % isSurface .or. self % hasTimeDeriv ) return
 
             if ( hasUt_NS .or. hasUTauVec_NS .or. hasWallY ) then

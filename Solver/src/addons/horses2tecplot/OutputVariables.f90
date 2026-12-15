@@ -319,7 +319,9 @@ module OutputVariables
                                   .or. hasKsgs
 
          do var = 1, noOutput
-            if ( hasAdditionalVariables .or. (outputVarNames(var) .le. NO_OF_INVISCID_VARIABLES ) ) then
+!           mu_ns, mu_sgs and ksgs always go through: their cases stop if the data is not available
+            if ( hasAdditionalVariables .or. (outputVarNames(var) .le. NO_OF_INVISCID_VARIABLES ) &
+                 .or. any(outputVarNames(var) .eq. [MU, MU_sgs_V, KSGS_V]) ) then
                associate ( Q   => e % Qout, &
                            QDot=> e % QDot_out, &
                            U_x => e % U_xout, &

@@ -372,6 +372,7 @@ module getTask
                         hasUTauVec_NS = .true.
                     case ("turb")
                         hasMu_NS = .true.
+                        turbFlagGiven = .true.
                         hasWallY     = .true.
                     case ("les")
                         hasMu_NS = .true.
