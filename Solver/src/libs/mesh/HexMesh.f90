@@ -4828,6 +4828,7 @@ slavecoord:             DO l = 1, 4
          integer       :: fID
          real(kind=RP) :: xP(NDIM)
          real(kind=RP), allocatable    :: Xwall(:,:)
+         real(kind=RP) :: snapTol
 !
 !        Gather all walls coordinates
 !        ----------------------------
@@ -4836,6 +4837,16 @@ slavecoord:             DO l = 1, 4
 !        Rotary periodic meshes: add the walls of the two neighbouring sectors
 !        ---------------------------------------------------------------------
          if (rotationParams % periodicEnabled) call HexMesh_AddRotaryWallImages(self, no_of_wallDOFS, Xwall)
+!
+!        A node on the edge of a wall image (a wall that ends at the periodic boundary of the
+!        neighbouring sector) is at a round-off distance from it, while in the full geometry it
+!        is a wall node with a zero distance (the SA source terms are only computed for dWall > 0).
+!        Snap the distances at round-off level to zero.
+!        ------------------------------------------------------------------------------------------
+         snapTol = 0.0_RP
+         if (rotationParams % periodicEnabled .and. no_of_wallDOFS > 0) then
+            snapTol = 1.0e-9_RP * maxval(maxval(Xwall(:,1:no_of_wallDOFS), dim=2) - minval(Xwall(:,1:no_of_wallDOFS), dim=2))
+         end if
 !
 !        Get the minimum distance to each elements nodal degree of freedom
 !        -----------------------------------------------------------------
@@ -4868,6 +4879,7 @@ slavecoord:             DO l = 1, 4
                   end do
 
                   e % geom % dWall(i,j,k) = sqrt(minimumDistance)
+                  if (e % geom % dWall(i,j,k) < snapTol) e % geom % dWall(i,j,k) = 0.0_RP
 
                end do                  ; end do                ; end do
             end if
@@ -4906,6 +4918,7 @@ slavecoord:             DO l = 1, 4
                   end do
 
                   fe % geom % dWall(i,j) = sqrt(minimumDistance)
+                  if (fe % geom % dWall(i,j) < snapTol) fe % geom % dWall(i,j) = 0.0_RP
 
                 end do                ; end do
             end if
