@@ -21,7 +21,7 @@ module RotationData
    public :: RotationParams_t, rotationParams
    public :: SetSRF, RotationAxisIndex
    public :: InitializeRotationFromControl, DescribeRotation
-   public :: SectorAngle, FrameVelocity
+   public :: SectorAngle, FrameVelocity, RotatePointAroundAxis, RotateVectorAroundRotationAxis
    public :: CompareTwoNodesRevol, CompareTwoNodesRevolRelax
 
    type RotationParams_t
@@ -147,6 +147,40 @@ module RotationData
       end if
 
    end subroutine InitializeRotationFromControl
+
+   pure function RotateVectorAroundRotationAxis(v, angle) result(vRot)
+      !$acc routine seq
+!
+!     Rotate the vector v by angle (rad) around the rotation axis (Rodrigues' formula, same
+!     sign convention as the rotary periodic faces)
+!
+      implicit none
+      real(kind=RP), intent(in) :: v(NDIM)
+      real(kind=RP), intent(in) :: angle
+      real(kind=RP)             :: vRot(NDIM)
+      real(kind=RP)             :: k(NDIM), kxv(NDIM), c, s
+
+      k   = rotationParams % axis
+      c   = cos(angle)
+      s   = sin(angle)
+      kxv = [k(2)*v(3) - k(3)*v(2), k(3)*v(1) - k(1)*v(3), k(1)*v(2) - k(2)*v(1)]
+      vRot = v*c + kxv*s + k*dot_product(k, v)*(1.0_RP - c)
+
+   end function RotateVectorAroundRotationAxis
+
+   pure function RotatePointAroundAxis(x, angle) result(xRot)
+      !$acc routine seq
+!
+!     Rotate the point x by angle (rad) around the rotation axis through the rotation center
+!
+      implicit none
+      real(kind=RP), intent(in) :: x(NDIM)
+      real(kind=RP), intent(in) :: angle
+      real(kind=RP)             :: xRot(NDIM)
+
+      xRot = rotationParams % center + RotateVectorAroundRotationAxis(x - rotationParams % center, angle)
+
+   end function RotatePointAroundAxis
 
    real(kind=RP) function SectorAngle(x1, x2)
 !

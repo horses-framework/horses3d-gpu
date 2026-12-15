@@ -4833,6 +4833,10 @@ slavecoord:             DO l = 1, 4
 !        ----------------------------
          call HexMesh_GatherAllWallCoordinates(self, no_of_wallDOFS, Xwall)
 !
+!        Rotary periodic meshes: add the walls of the two neighbouring sectors
+!        ---------------------------------------------------------------------
+         if (rotationParams % periodicEnabled) call HexMesh_AddRotaryWallImages(self, no_of_wallDOFS, Xwall)
+!
 !        Get the minimum distance to each elements nodal degree of freedom
 !        -----------------------------------------------------------------
          if ( present(elementList) ) then
@@ -4913,6 +4917,47 @@ slavecoord:             DO l = 1, 4
 
       end subroutine HexMesh_ComputeWallDistances
 
+      subroutine HexMesh_AddRotaryWallImages(self, no_of_wallDOFS, Xwall)
+!
+!        Rotary periodic sector: the nearest wall can be in a neighbouring sector, i.e. a copy
+!        of the walls of this sector rotated by +/- the sector angle. Append those two copies
+!        (one if the sector is half the circle). The sector angle is the largest |rotaryAngle|
+!        of the rotary periodic faces of all ranks (0: no rotary faces, nothing is added).
+!
+         implicit none
+         class(HexMesh),             intent(in)    :: self
+         integer,                    intent(inout) :: no_of_wallDOFS
+         real(kind=RP), allocatable, intent(inout) :: Xwall(:,:)
+         real(kind=RP)              :: localAngle, angle
+         real(kind=RP), allocatable :: XwallAll(:,:)
+         integer                    :: fID, i, nCopies, ierr
+
+         localAngle = 0.0_RP
+         do fID = 1, size(self % faces)
+            localAngle = max(localAngle, abs(self % faces(fID) % rotaryAngle))
+         end do
+         angle = localAngle
+#ifdef _HAS_MPI_
+         if (MPI_Process % doMPIAction) then
+            call mpi_allreduce(localAngle, angle, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD, ierr)
+         end if
+#endif
+         if (angle == 0.0_RP .or. no_of_wallDOFS == 0) return
+
+         nCopies = merge(1, 2, abs(angle - PI) < 1.0e-8_RP)
+         allocate(XwallAll(NDIM, no_of_wallDOFS * (1 + nCopies)))
+         XwallAll(:, 1:no_of_wallDOFS) = Xwall
+         do i = 1, no_of_wallDOFS
+            XwallAll(:, no_of_wallDOFS + i) = RotatePointAroundAxis(Xwall(:,i), angle)
+            if (nCopies == 2) XwallAll(:, 2*no_of_wallDOFS + i) = RotatePointAroundAxis(Xwall(:,i), -angle)
+         end do
+         no_of_wallDOFS = no_of_wallDOFS * (1 + nCopies)
+         call move_alloc(XwallAll, Xwall)
+
+      end subroutine HexMesh_AddRotaryWallImages
+!
+!////////////////////////////////////////////////////////////////////////
+!
       subroutine HexMesh_GatherAllWallCoordinates(self, no_of_wallDOFS, Xwall)
          implicit none
          class(HexMesh),              intent(in)  :: self

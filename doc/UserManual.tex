@@ -296,7 +296,8 @@ rotation center & \textit{REAL ARRAY(3)}: A point of the rotation axis. & [0.0, 
 \begin{itemize}
 \item The nodes of the two boundaries are matched by their radius and their axial position. The keyword `periodic relative tolerance' can also be used here.
 \item When \texttt{periodic enabled = .true.}, all the Periodic boundary pairs of the mesh are treated as periodic revolution boundaries. Translational and rotational periodicity cannot be combined in the same case.
-\item Periodic revolution boundaries are only available for the compressible Navier-Stokes solver. They can be combined with a single rotating reference frame (Section~\ref{sec:SRF}), sharing the same \texttt{rotation axis} and \texttt{rotation center}.
+\item Periodic revolution boundaries are available for the compressible Navier-Stokes solver (\texttt{horses3d.ns}) and the Spalart-Allmaras solver (\texttt{horses3d.nssa}). In the Navier-Stokes solver they can be combined with a single rotating reference frame (Section~\ref{sec:SRF}), sharing the same \texttt{rotation axis} and \texttt{rotation center}; the Spalart-Allmaras solver does not have the rotating reference frame.
+\item The wall distance (Spalart-Allmaras model, wall models) also considers the walls of the two neighbouring sectors, i.e. the walls of the mesh rotated by plus and minus the sector angle.
 \end{itemize}
 
 \vspace{0.5 in}
