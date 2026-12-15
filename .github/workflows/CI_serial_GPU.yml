@@ -251,6 +251,72 @@ jobs:
           python3 check_wall_shear.py RESULTS/surfaces/CylinderSign_bc001_0000000020.surf.tec 1.0e-4 --signed --order 3 --aoa 0 90
         if: '!cancelled()'
 
+# -----------------------------------------------------------------------------
+# LES data on the GPU: same checks as CI_horses2plt.yml (CPU), section 4.
+# CylinderLES.control (Vreman) saves the LES data with the solution (mu, mu_sgs and L_s,
+# copied from the device) and the SGS averages of the statistics (computed on the device).
+# check_les.py recomputes the horses2plt variables from the files.
+# -----------------------------------------------------------------------------
+
+      - name: Run NS Cylinder LES for horses2plt (LES data + SGS statistics)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_LES_Serial ./horses3d.ns CylinderLES.control
+        if: '!cancelled()'
+
+      - name: horses2plt - LES statistics (kres, ksgs, TKEratio, mu_sgs) and instantaneous ksgs
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          ulimit -s unlimited
+          rm -f RESULTS/CylinderLES.stats.tec RESULTS/CylinderLES_0000000020.tec
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES.stats.hsol --output-variables=TKE
+          ./check_tec.sh RESULTS/CylinderLES.stats.tec ORDERED kres ksgs TKEratio mu_sgs
+          python3 check_les.py stats RESULTS/CylinderLES.stats.hsol RESULTS/CylinderLES.stats.tec 1.0e-4
+          ./horses2plt MESH/CylinderLES_0000000000.hmesh RESULTS/CylinderLES_0000000020.hsol \
+                       --dimensionless --output-variables=rho,mu_ns,mu_sgs,ksgs
+          ./check_tec.sh RESULTS/CylinderLES_0000000020.tec ORDERED +rho +mu_ns mu_sgs ksgs
+          python3 check_les.py solution RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLES_0000000020.tec 1.0e-8
+        if: '!cancelled()'
+
+      - name: Run NS Cylinder LES, single statistics sample, for horses2plt
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_LESOneSample_Serial ./horses3d.ns CylinderLESOneSample.control
+        if: '!cancelled()'
+
+      - name: horses2plt - LES statistics of a single sample must match the solution
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          ulimit -s unlimited
+          rm -f RESULTS/CylinderLESOneSample_0000000001.tec RESULTS/CylinderLESOneSample.stats.tec
+          ./horses2plt MESH/CylinderLESOneSample_0000000000.hmesh RESULTS/CylinderLESOneSample_0000000001.hsol \
+                       --dimensionless --output-variables=ksgs,mu_sgs
+          ./horses2plt MESH/CylinderLESOneSample_0000000000.hmesh RESULTS/CylinderLESOneSample.stats.hsol \
+                       --output-variables=ksgs,mu_sgs
+          python3 check_les.py stats RESULTS/CylinderLESOneSample.stats.hsol RESULTS/CylinderLESOneSample.stats.tec 1.0e-4
+          python3 ../mergeStatistics/compare_tec.py RESULTS/CylinderLESOneSample_0000000001.tec RESULTS/CylinderLESOneSample.stats.tec 1.0e-4
+        if: '!cancelled()'
+
+      - name: Run NS Cylinder LES restarts (solution files with and without L_s)
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          # Older file (without L_s) built from the current one; the copies and the runs are done in
+          # the SLURM job, as the files it writes must belong to its user
+          rm -f RESULTS/CylinderLESOld_0000000020.hsol
+          python3 check_les.py strip RESULTS/CylinderLES_0000000020.hsol RESULTS/CylinderLESOld_0000000020.hsol
+          chmod a+r RESULTS/CylinderLESOld_0000000020.hsol
+          $GITHUB_WORKSPACE/ci_run_slurm_test.sh HORSES2PLT_LESRestart_Serial \
+            'set -e; for f in CylinderLES CylinderLESOld; do cp RESULTS/${f}_0000000020.hsol RESULTS/CylinderLESRestartFrom.hsol; ./horses3d.ns CylinderLESRestart.control; awk "!/^#/ {print \$1, \$2, \$5, \$6, \$7, \$8, \$9}" RESULTS/CylinderLESRestart.residuals > RESULTS/restart_${f}.txt; done'
+        if: '!cancelled()'
+
+      - name: LES restart - residuals must match for both files
+        working-directory: ./Solver/test/AddOns/horses2plt
+        run: |
+          cat RESULTS/restart_CylinderLES.txt
+          [ $(wc -l < RESULTS/restart_CylinderLES.txt) -ge 2 ] || { echo "FAILED: no residuals after the restart"; exit 1; }
+          diff RESULTS/restart_CylinderLES.txt RESULTS/restart_CylinderLESOld.txt || { echo "FAILED: restarts differ"; exit 1; }
+        if: '!cancelled()'
+
 ########################################################################
 #######                    NAVIER-STOKES TESTS                  ########
 ########################################################################
@@ -271,6 +337,23 @@ jobs:
       - name: Run NSCylinder
         working-directory: ./Solver/test/NavierStokes/Cylinder
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinder_Serial ./horses3d.ns Cylinder.control
+        if: '!cancelled()'
+
+#
+# 1a) CYLINDER IP (interior penalty viscous discretization)
+# ---------------------------------------------------------
+
+      - name: Build NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_Serial ./horses3d.ns CylinderIP.control
         if: '!cancelled()'
 
 #
