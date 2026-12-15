@@ -158,10 +158,13 @@
 !     Let the user perform actions on the computed solution
 !     -----------------------------------------------------
 !
-      CALL UserDefinedFinalize(sem % mesh, timeIntegrator % time, sem % numberOfTimeSteps, &
-                              sem % maxResidual, thermodynamics, dimensionless, refValues, &
-                              sem % monitors, Stopwatch % ElapsedTime("Solver"), &
-                              Stopwatch % CPUTime("Solver"))
+      !     (not with the NaN solution of a diverged run: its reference checks would fail confusingly)
+      if (.not. timeIntegrator % nanDetected) then
+         CALL UserDefinedFinalize(sem % mesh, timeIntegrator % time, sem % numberOfTimeSteps, &
+                                 sem % maxResidual, thermodynamics, dimensionless, refValues, &
+                                 sem % monitors, Stopwatch % ElapsedTime("Solver"), &
+                                 Stopwatch % CPUTime("Solver"))
+      end if
 #ifdef _HAS_MPI_
       if ( MPI_Process % doMPIAction ) then
          call mpi_barrier(MPI_COMM_WORLD, ierr)
@@ -178,7 +181,7 @@
          saveSensor       = controlVariables % logicalValueForKey(saveSensorToSolutionKey)
          if (.not. timeIntegrator % nanDetected) &
             CALL sem % mesh % SaveSolution(sem % numberOfTimeSteps, timeIntegrator % time, solutionFileName, saveGradients, saveSensor)
-         if ( sem % particles % active ) then 
+         if ( sem % particles % active .and. .not. timeIntegrator % nanDetected ) then 
             call sem % particles % ExportToVTK ( sem % numberOfTimeSteps, sem % monitors % solution_file )
          end if 
       END IF
@@ -207,7 +210,10 @@
       call MPI_Process % Close
 
       ! Non-zero exit code (after cleanup) so that scripts/CI do not take a diverged run as successful
-      if (nanStopped) error stop "HORSES3D: simulation stopped because the residuals are NaN"
+      if (nanStopped) then
+         if (MPI_Process % isRoot) print '(A)', "HORSES3D: simulation stopped because the residuals are NaN"
+         error stop 1
+      end if
       
       END PROGRAM HORSES3DMainNSSA
 !

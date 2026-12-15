@@ -29,6 +29,7 @@ Module DGSEMClass
    use FluidData
    use ProblemFileFunctions, only: UserDefinedInitialCondition_f
    use MPI_Utilities,        only: MPI_MinMax
+   use Utilities,            only: IsNaNBits
    use BoundaryConditions
 #ifdef _HAS_MPI_
    use mpi
@@ -667,7 +668,7 @@ Module DGSEMClass
       real(kind=RP) :: localR1, localR2, localR3, localR4, localR5, localR6, localc
       real(kind=RP) :: R1, R2, R3, R4, R5, R6, c
 !     NaN flag (1 = NaN found in QDot/cDot). max() and the max-reductions (compiler, OpenMP/OpenACC, MPI_MAX)
-!     do not propagate NaN reliably, so it is detected explicitly (x /= x) and imposed on the result at the end.
+!     do not propagate NaN reliably, so it is detected explicitly (IsNaNBits) and imposed on the result at the end.
       integer       :: nanFlag, localNaN
       real(kind=RP) :: nanFlagReal
       INTEGER       :: N(3), i, j, k
@@ -719,20 +720,20 @@ Module DGSEMClass
             localc    = max(localc, abs(mesh % elements(id) % storage % cDot(1,i,j,k)))
 #endif
 !
-!           NaN detection: x /= x is true only for NaN
+!           NaN detection (bits of the number: it is not removed by -Ofast / fast-math)
 !           ------------------------------------------
 #if defined(FLOW)
-            if ( mesh % elements(id) % storage % QDot(1,i,j,k) /= mesh % elements(id) % storage % QDot(1,i,j,k) ) localNaN = 1
-            if ( mesh % elements(id) % storage % QDot(2,i,j,k) /= mesh % elements(id) % storage % QDot(2,i,j,k) ) localNaN = 1
-            if ( mesh % elements(id) % storage % QDot(3,i,j,k) /= mesh % elements(id) % storage % QDot(3,i,j,k) ) localNaN = 1
-            if ( mesh % elements(id) % storage % QDot(4,i,j,k) /= mesh % elements(id) % storage % QDot(4,i,j,k) ) localNaN = 1
-            if ( mesh % elements(id) % storage % QDot(5,i,j,k) /= mesh % elements(id) % storage % QDot(5,i,j,k) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(1,i,j,k)) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(2,i,j,k)) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(3,i,j,k)) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(4,i,j,k)) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(5,i,j,k)) ) localNaN = 1
 #if defined(SPALARTALMARAS)
-            if ( mesh % elements(id) % storage % QDot(6,i,j,k) /= mesh % elements(id) % storage % QDot(6,i,j,k) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % QDot(6,i,j,k)) ) localNaN = 1
 #endif
 #endif
 #if defined(CAHNHILLIARD) && (!defined(FLOW))
-            if ( mesh % elements(id) % storage % cDot(1,i,j,k) /= mesh % elements(id) % storage % cDot(1,i,j,k) ) localNaN = 1
+            if ( IsNaNBits(mesh % elements(id) % storage % cDot(1,i,j,k)) ) localNaN = 1
 #endif
          end do ; end do ; end do
          nanFlag = max(nanFlag, localNaN)

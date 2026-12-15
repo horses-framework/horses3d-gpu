@@ -512,6 +512,7 @@
 !     ---------------
 !
       real(kind=RP)                 :: Tol                                 ! Tolerance used for STEADY_STATE computations
+      logical                       :: initialNaN                          ! NaN in the residuals before the first time step
       REAL(KIND=RP)                 :: t
       REAL(KIND=RP)                 :: maxResidual(NCONS)
       REAL(KIND=RP)                 :: dt
@@ -618,6 +619,22 @@
 #endif
       call Monitors % UpdateValues( sem % mesh, t, sem % numberOfTimeSteps, maxResidual, .false., dt )
       call self % Display(sem % mesh, monitors, sem  % numberOfTimeSteps)
+!
+!     NaN in the initial residuals (e.g. a corrupt restart file): do not even start the time loop
+!     ------------------------------------------------------------------------------------------
+      initialNaN = ContainsNaN(maxResidual)
+      if ( initialNaN ) then
+         if (present(nanStop)) nanStop = .true.
+         if (MPI_Process % isRoot) then
+            write(STD_OUT,'(/,A)') "   *** NaN detected in the initial residuals. Stopping the simulation."
+         end if
+!        (the flush after the time loop is skipped when k = 0)
+         if ( sem % numberOfTimeSteps == 0 ) then
+            call Stopwatch % Pause("Solver")
+            call Monitors % WriteToFile(sem % mesh, force = .true.)
+            call Stopwatch % Start("Solver")
+         end if
+      end if
 
       if (self % pAdaptator % adaptation_mode    == ADAPT_DYNAMIC_TIME .and. &
           self % pAdaptator % nextAdaptationTime == self % time) then
@@ -683,6 +700,7 @@
 !     ----------------
 !
       DO k = sem  % numberOfTimeSteps, self % initial_iter + self % numTimeSteps-1
+         if ( initialNaN ) exit
 
 !
 !        CFL-bounded time step

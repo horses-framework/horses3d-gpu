@@ -1,9 +1,10 @@
 !
 !  Unit test of the NaN stop of the time integrator.
 !
-!  A. ContainsNaN (Solver/src/libs/foundation/Utilities.f90), used by IntegrateInTime:
-!     finite values, a NaN in any position, all NaN, a NaN after a large finite value and
-!     +Infinity (which is not NaN).
+!  A. ContainsNaN and IsNaNBits (Solver/src/libs/foundation/Utilities.f90), used by IntegrateInTime
+!     and ComputeMaxResiduals: finite values, a NaN in any position, all NaN, a NaN after a large
+!     finite value, +Infinity (which is not NaN) and NaNs of any sign and mantissa, checked on the
+!     bits (IsNaNBits does not depend on the compiler's floating point options, e.g. -Ofast).
 !
 !  B. ComputeMaxResiduals (Solver/src/libs/discretization/DGSEMClass.f90) on a minimal mesh
 !     (two elements with only QDot allocated). max(), the OpenMP/OpenACC max-reductions and
@@ -17,10 +18,11 @@
 program TestNaNResiduals
    use SMConstants,      only: RP
    use MPI_Process_Info, only: MPI_Process
-   use Utilities,        only: ContainsNaN
+   use Utilities,        only: ContainsNaN, IsNaNBits
    use PhysicsStorage,   only: NCONS
    use HexMeshClass,     only: HexMesh
    use DGSEMClass,       only: ComputeMaxResiduals
+   use, intrinsic :: iso_fortran_env, only: int64
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, &
                                             ieee_get_halting_mode, ieee_set_halting_mode, ieee_set_flag, ieee_invalid
    implicit none
@@ -54,10 +56,16 @@ program TestNaNResiduals
    call expect(ContainsNaN(res), "A5. NaN after a large finite value")
    res = 1.0_RP ; res(2) = inf
    call expect(.not. ContainsNaN(res), "A6. Infinity is not NaN")
+   call expect(IsNaNBits(transfer(int(Z'7FF8000000000000', int64), 1.0_RP)), "A7. quiet NaN (bits)")
+   call expect(IsNaNBits(transfer(ibset(int(Z'7FF8000000000001', int64), 63), 1.0_RP)), "A8. negative NaN with payload (bits)")
+   call expect(.not. IsNaNBits(transfer(int(Z'7FF0000000000000', int64), 1.0_RP)), "A9. +Infinity (bits)")
+   call expect(.not. IsNaNBits(transfer(ibset(int(Z'7FF0000000000000', int64), 63), 1.0_RP)), "A10. -Infinity (bits)")
+   call expect(.not. IsNaNBits(huge(1.0_RP)) .and. .not. IsNaNBits(-tiny(1.0_RP)), "A11. extreme finite values (bits)")
 
 !  ---- B. ComputeMaxResiduals ----
 !  ComputeMaxResiduals has an OpenACC kernel with present(mesh): this mesh only exists on the host,
-!  so in GPU builds B is skipped (the GPU path is covered by the CI runs of the solver).
+!  so in GPU builds B is skipped. In those builds only A runs (host code): the kernel itself is NOT
+!  covered by this test.
 #ifdef _OPENACC
    print '(A)', "  SKIP  B. ComputeMaxResiduals (OpenACC build: the test mesh is not on the device)"
 #else
