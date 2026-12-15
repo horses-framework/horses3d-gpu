@@ -865,14 +865,12 @@ jobs:
       - name: Build NSCylinderIP_BDF2
         working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
         run: |
-          # source /opt/intel/oneapi/setvars.sh || true
           make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
       - name: Run NSCylinderIP_BDF2
         working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
         run: |
-          # source /opt/intel/oneapi/setvars.sh || true
           mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2.control
         if: '!cancelled()'
 
