@@ -3,7 +3,10 @@
 #  Converts a statistics file to Tecplot with horses2plt (control file mode),
 #  so that it can be compared with compare_tec.py.
 #
-#  Usage: ./stats2tec.sh MESH.hmesh FILE.stats.hsol [--has-gradients]
+#  Usage: ./stats2tec.sh MESH.hmesh FILE.stats.hsol [--has-gradients] [--sgs]
+#
+#     --sgs: also export the LES variables (kres, ksgs, TKEratio, mu_sgs) of
+#            files with the SGS averages (averaging = ..., sgs).
 #
 #  The output is FILE.stats.tec, next to the statistics file.
 #
@@ -11,10 +14,13 @@ mesh=$1
 stats=$2
 variables="Q,Vmean,Sij"
 hasGradients=.false.
-if [ "$3" == "--has-gradients" ]; then
-   variables="$variables,gradV"
-   hasGradients=.true.
-fi
+for arg in "${@:3}"; do
+   case $arg in
+      --has-gradients) variables="$variables,gradV"; hasGradients=.true. ;;
+      --sgs)           variables="$variables,TKE" ;;
+      *) echo "FAILED: unknown option $arg"; exit 1 ;;
+   esac
+done
 
 [ -s "$stats" ] || { echo "FAILED: $stats does not exist or is empty"; exit 1; }
 

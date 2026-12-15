@@ -69,8 +69,11 @@ The `averaging` keyword (optional) selects which second-order moments are accumu
 | `Reynolds` (default)| uu, vv, ww, uv, uw, vw (Reynolds averages)                                                                    |
 | `Favre`             | \((\rho u)^2/\rho\), \((\rho v)^2/\rho\), \((\rho w)^2/\rho\), \((\rho u)(\rho v)/\rho\), \((\rho u)(\rho w)/\rho\), \((\rho v)(\rho w)/\rho\) (density-weighted) |
 | `Reynolds, Favre`   | Both sets                                                                                                     |
+| `sgs` (added to the above) | LES only: \(k_{sgs}\), \(\rho\,k_{sgs}\) and \(\mu_{sgs}\), the modelled (subgrid-scale) kinetic energy and eddy viscosity |
 
 The mean conservative variables are always stored. From the Favre moments, horses2plt computes the Favre stresses \(\overline{\rho u_i'' u_j''} = \overline{(\rho u_i)(\rho u_j)/\rho} - \overline{\rho u_i}\,\overline{\rho u_j}/\overline{\rho}\), exported as `Fxx`, `Fyy`, `Fzz`, `Fxy`, `Fxz`, `Fyz` (see [Statistics Files](#statistics-files-statshsol)). The keyword is case-insensitive; an unrecognized value falls back to `Reynolds`.
+
+With an LES model, adding `sgs` (e.g. `averaging = Reynolds, Favre, sgs`) also averages the modelled kinetic energy of the subgrid scales, used by horses2plt to compute the TKE ratio, a quality indicator of the LES (see [Statistics Files](s-postprocessing.html#statistics-files-statshsol)). It is estimated from the eddy viscosity of the model, \(\nu_{sgs} = L_s\,u_s\), as \(k_{sgs} = (\nu_{sgs}/L_s)^2 = \left(\mu_{sgs}/(\rho L_s)\right)^2\), with the length scale \(L_s\) of each model and its constant (`LES model intensity`): \(L_s = C\Delta\) for Smagorinsky (limited by the wall model, if any) and WALE, and \(L_s = \sqrt{C}\,\Delta\) for Vreman, with \(\Delta\) the filter width of the element. The average of \(k_{sgs}\) itself is taken, not \(k_{sgs}\) of the mean eddy viscosity. Without an LES model the solver warns and these averages are zero.
 
 A keyword preceded by @ is used in real-time to signalize the solver what it must do with the statistics computation:
 

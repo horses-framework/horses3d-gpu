@@ -9,7 +9,8 @@ name: CI MERGE STATISTICS
 #             -> RESULTS/Reset.stats.0000000020.hsol (iterations 10-19)
 #   * Full:   statistics accumulated over iterations 0-19 without reset
 #             -> RESULTS/Full.stats.hsol (reference)
-# and the same pair saving gradients (ResetGrad / FullGrad).
+# and the same pair saving gradients (ResetGrad / FullGrad), and with an LES model and the
+# Favre and SGS averages (ResetSGS / FullSGS).
 #
 # Merging the partial files must reproduce the reference statistics. Both
 # files are converted to Tecplot with horses2plt and compared with
@@ -96,11 +97,23 @@ jobs:
           done
         if: '!cancelled()'
 
+      - name: Run NS Cylinder - LES statistics with Reynolds, Favre and SGS averages
+        working-directory: ./Solver/test/AddOns/mergeStatistics
+        run: |
+          ./horses3d.ns FullSGS.control
+          ./horses3d.ns ResetSGS.control
+          ls -l RESULTS
+          for f in RESULTS/FullSGS.stats.hsol RESULTS/ResetSGS.stats.0000000010.hsol RESULTS/ResetSGS.stats.0000000020.hsol; do
+            [ -s "$f" ] || { echo "Missing $f"; exit 1; }
+          done
+        if: '!cancelled()'
+
       - name: Convert reference statistics to Tecplot
         working-directory: ./Solver/test/AddOns/mergeStatistics
         run: |
           ./stats2tec.sh MESH/Full_0000000000.hmesh     RESULTS/Full.stats.hsol
           ./stats2tec.sh MESH/FullGrad_0000000000.hmesh RESULTS/FullGrad.stats.hsol --has-gradients
+          ./stats2tec.sh MESH/FullSGS_0000000000.hmesh  RESULTS/FullSGS.stats.hsol --sgs
         if: '!cancelled()'
 
 ########################################################################
@@ -144,6 +157,19 @@ jobs:
                               --has-gradients --file-name=RESULTS/MergedGrad.stats.hsol
           ./stats2tec.sh MESH/FullGrad_0000000000.hmesh RESULTS/MergedGrad.stats.hsol --has-gradients
           ./compare_tec.py RESULTS/FullGrad.stats.tec RESULTS/MergedGrad.stats.tec $TOL
+        if: '!cancelled()'
+
+      - name: Merge - LES statistics, Favre and SGS averages (kres, ksgs, TKEratio, mu_sgs)
+        working-directory: ./Solver/test/AddOns/mergeStatistics
+        run: |
+          rm -f RESULTS/MergedSGS.stats.hsol
+          ./horses.mergeStats RESULTS/ResetSGS.stats.0000000010.hsol RESULTS/ResetSGS.stats.0000000020.hsol \
+                              --file-name=RESULTS/MergedSGS.stats.hsol
+          ./stats2tec.sh MESH/FullSGS_0000000000.hmesh RESULTS/MergedSGS.stats.hsol --sgs
+          grep -m1 '^VARIABLES' RESULTS/MergedSGS.stats.tec | grep -q '"TKEratio"' || { echo "FAILED: no LES variables"; exit 1; }
+          # Where the fluctuations vanish, kres and ksgs are ~1e-10 and kres (a difference of averages
+          # of order 1) only keeps a few digits: TKEratio can then change in the last digit written
+          ./compare_tec.py RESULTS/FullSGS.stats.tec RESULTS/MergedSGS.stats.tec $TOL TKEratio=1.0e-4
         if: '!cancelled()'
 
       # TODO: known failure, enable once fixed
