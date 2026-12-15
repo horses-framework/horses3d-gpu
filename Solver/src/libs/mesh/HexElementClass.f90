@@ -37,7 +37,7 @@
       public   Element
       public   HexElement_ComputeLocalGradient, HexElement_ProlongSolToFaces, &
                HexElement_ProlongGradientsToFaces, HexElement_ProlongGradientsToFaces_GL, &
-               HexElement_ProlongSolToFaces_GL
+               HexElement_ProlongSolToFaces_GL, HexElement_ProlongAviscToFaces
 
       public   PrintElement, SetElementBoundaryNames, SurfInfo_t
 
@@ -807,6 +807,135 @@
          call fT   % AdaptAviscFluxToFace(nEqn, N(1), N(2), VT   , self % faceSide(ETOP   ))
 
       end subroutine HexElement_ProlongAviscFluxToFaces
+!
+!     Device version of HexElement_ProlongAviscFluxToFaces for one face (side = 1..6), with
+!     the same sums in the same order; one face per call, since SC_ProlongAviscFluxToFaces
+!     runs one gang per (element, face). Q_aux is scratch, as for the solution.
+!     The contravariant flux normal to the face (F^xi, F^eta or F^zeta) is interpolated with
+!     NodalStorage's v(:,side); the sign gives the flux along the element's outward normal:
+!     minus on FRONT, BOTTOM, LEFT (xi_i = -1), plus on BACK, TOP, RIGHT.
+!
+      subroutine HexElement_ProlongAviscToFaces(self, nEqn, f_side, AVflux, side)
+         !$acc routine vector
+         use FaceClass
+         implicit none
+         type(Element),    intent(in)     :: self
+         integer,          intent(in)     :: nEqn
+         type(Face),       intent(inout)  :: f_side
+         real(kind=RP),    intent(in)     :: AVflux(1:NCONS, 0:self % Nxyz(1), 0:self % Nxyz(2), 0:self % Nxyz(3), 1:NDIM)
+         integer,          intent(in)     :: side
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer  :: i, j, k, eq
+         real(kind=RP), dimension(1:NCONS) :: AVlocal
+!
+!        *****************************************
+!        Prolong artificial viscous flux to faces
+!        *****************************************
+!
+         select case(side)
+         case(1)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do j = 0, self % Nxyz(2)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IY) * NodalStorage(self % Nxyz(2)) % v(j,FRONT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EFRONT)) % Q_aux(1:nEqn,i,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(3), f_side % storage(self % faceSide(EFRONT)) % Q_aux, self % faceSide(EFRONT))
+
+         case(2)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do j = 0, self % Nxyz(2)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IY) * NodalStorage(self % Nxyz(2)) % v(j,BACK)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EBACK)) % Q_aux(1:nEqn,i,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(3), f_side % storage(self % faceSide(EBACK)) % Q_aux, self % faceSide(EBACK))
+
+         case(3)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do k = 0, self % Nxyz(3)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IZ) * NodalStorage(self % Nxyz(3)) % v(k,BOTTOM)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EBOTTOM)) % Q_aux(1:nEqn,i,j) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(2), f_side % storage(self % faceSide(EBOTTOM)) % Q_aux, self % faceSide(EBOTTOM))
+
+         case(4)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do i = 0, self % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IX) * NodalStorage(self % Nxyz(1)) % v(i,RIGHT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ERIGHT)) % Q_aux(1:nEqn,j,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(2), self % Nxyz(3), f_side % storage(self % faceSide(ERIGHT)) % Q_aux, self % faceSide(ERIGHT))
+
+         case(5)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do k = 0, self % Nxyz(3)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IZ) * NodalStorage(self % Nxyz(3)) % v(k,TOP)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ETOP)) % Q_aux(1:nEqn,i,j) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(2), f_side % storage(self % faceSide(ETOP)) % Q_aux, self % faceSide(ETOP))
+
+         case(6)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do i = 0, self % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IX) * NodalStorage(self % Nxyz(1)) % v(i,LEFT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ELEFT)) % Q_aux(1:nEqn,j,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(2), self % Nxyz(3), f_side % storage(self % faceSide(ELEFT)) % Q_aux, self % faceSide(ELEFT))
+
+         end select
+
+      end subroutine HexElement_ProlongAviscToFaces
 
 !
 !////////////////////////////////////////////////////////////////////////
@@ -844,7 +973,6 @@
 
          !$acc loop vector collapse(3) private(U_xi, U_eta, U_zeta, inv_jac)
          do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
-
             if ( self % Nxyz(1) > 0 ) then
                U_xi(1:nGradEqn) =  U_gradsol(1:nGradEqn,0,j,k) * NodalStorage(self % Nxyz(1)) % D(i,0)
                !$acc loop seq
@@ -1237,6 +1365,23 @@
 
          call self % storage % destruct()
          call self % storage % construct ( NNew(1), NNew(2), NNew(3), computeGradients, anJacobian, prevSol_num,0)
+!
+!        Shock-capturing sensor: construct resets it to 1 (a shock), the element keeps its value
+!        ---------------------------------------------------------------------------------------
+!        (otherwise every adapted element gets the highest AV until the next sensor
+!        update, and the sensor inertia restarts)
+         self % storage % sensor       = tempStorage % sensor
+         self % storage % prev_sensor  = tempStorage % prev_sensor
+         self % storage % first_sensed = tempStorage % first_sensed
+#ifdef NAVIERSTOKES
+!
+!        Shock capturing: reallocate the AV flux (freed by destruct) at the new order. No
+!        interpolation: every time derivative recomputes it before reading it.
+         if ( allocated(tempStorage % AviscContravariantFlux) ) then
+            allocate( self % storage % AviscContravariantFlux(1:NCONS, 0:NNew(1), 0:NNew(2), 0:NNew(3), 1:NDIM) )
+            self % storage % AviscContravariantFlux = 0.0_RP
+         end if
+#endif
 
          call tempStorage % InterpolateSolution (self % storage, nodes, saveGradients)
 

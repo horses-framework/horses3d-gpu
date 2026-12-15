@@ -47,7 +47,7 @@ All the methods implemented introduce artificial dissipation into the equations,
 | Enable shock-capturing | *LOGICAL*: Switch on/off the shock-capturing stabilization | .FALSE. |
 | Shock sensor | *CHARACTER*: Type of sensor to be used to detect discontinuous regions Options are: <ul><li>Zeros: always return 0</li><li>Ones: always return 1</li><li>Integral: integral of the sensor variable inside each element</li><li>Integral with sqrt: square root of the Integral sensor</li><li>Modal: based on the relative weight of the higher order modes</li><li>Truncation error: estimate the truncation error of the approximation</li><li>Aliasing error: estimate the aliasing error of the approximation</li><li>GMM: clustering sensor based on the divergence of the velocity and the gradient of the pressure</li></ul> | Integral |
 | Shock first method | *CHARACTER*: Method to be used in the middle region of the sensor (\(a\in[0,1]\)). Options are: <ul><li>None: Do not apply any smoothing</li><li>Non-filtered: Apply the selected viscous flux without SVV filtering</li><li>SVV: Apply an entropy-stable, SVV-filtered viscous flux</li></ul> | None |
-| Shock second method | *CHARACTER*: Method to be used in the top-most region of the sensor (\(a=1\)). Options are: <ul><li>None: Do not apply any smoothing</li><li>Non-filtered: Apply the selected viscous flux without SVV filtering</li><li>SVV: Apply an entropy-stable, SVV-filtered viscous flux</li></ul> | None |
+| Shock second method | *CHARACTER*: Method to be used in the top-most region of the sensor (\(a=1\)). Options are: <ul><li>None: Do not apply any smoothing</li><li>Non-filtered: Apply the selected viscous flux without SVV filtering</li></ul>SVV can only be the first method: the solver stops if it is selected here. | None |
 | Shock viscous flux 1 | *CHARACTER*: Viscous flux to be applied in the elements where\(a\in[0,1]\). Options are: <ul><li>Physical</li><li>Guermond-Popov (only with entropy variables gradients)</li></ul> | -- |
 | Shock viscous flux 2 | *CHARACTER*: Viscous flux to be applied in the elements where\(a=1\). Options are: <ul><li>Physical</li><li>Guermond-Popov (only with entropy variables gradients)</li></ul> | -- |
 | Shock update strategy | *CHARACTER*: Method to compute the variable parameter of the specified shock-capturing approach in the middle region of the sensor. Options are: <ul><li>Constant</li><li>Sensor</li><li>Smagorinsky: only for *non-filtered* and *SVV*</li></ul> | Constant |
@@ -66,6 +66,7 @@ All the methods implemented introduce artificial dissipation into the equations,
 | Sensor TE delta N    | Polynomial order difference between the solution mesh and its coarser representation                  | 1             |
 | Sensor TE derivative | *CHARACTER*: Whether the face terms must be considered in the estimation of the truncation error or not. Options are: <ul><li>Non-isolated</li><li>Isolated</li></ul> | Isolated      |
 | Sensor number of clusters | *INTEGER*: Maximum number of clusters to use with the GMM sensor                                       | 2             |
+| Sensor GMM seed | *INTEGER*: Seed of the initial centroids of the GMM sensor, from 1 to 2147483646. Without it, a seed is drawn from the clock and printed, so that runs differ but can be repeated | --            |
 | Sensor min. steps    | *INTEGER*: Minimum number of time steps that an element will remain detected. The last positive value will be used if the sensor "undetects" an element too early | 1             |
 
 
@@ -95,6 +96,54 @@ In addition to this, the viscosity \(\mu_1\) can be set to "Smagorinsky" to use 
     \mu = C_s^2 \Delta^2|S|^2, \quad \alpha = \alpha_1.
 \]
 
+
+### Single rotating reference frame (SRF)
+
+The compressible Navier-Stokes equations can be solved in a single reference frame rotating with a constant angular velocity \(\boldsymbol{\omega}\) around an axis through the point \(\boldsymbol{x}_0\). The absolute velocity formulation is used: 
+
+\[
+\begin{aligned}
+\partial_t \rho + \nabla \cdot (\rho \boldsymbol{u}_r) &= 0, \\[6pt]
+\partial_t (\rho \boldsymbol{u})
++ \nabla \cdot \left(\rho \boldsymbol{u}_r \boldsymbol{u} + p\boldsymbol{I}_3\right)
+&= \nabla \cdot \boldsymbol{\tau} -\rho\,(\boldsymbol{\omega}\times \boldsymbol{u}), \\[6pt]
+\partial_t (\rho E) + \nabla \cdot \left(\rho E\boldsymbol{u}_r + p\boldsymbol{u}\right)
+&= \nabla \cdot (\boldsymbol{\tau} \boldsymbol{u} ) - \nabla \cdot \boldsymbol{j}_h ,
+\end{aligned}
+\]
+
+with \(\boldsymbol{u}_r = \boldsymbol{u} - \boldsymbol{\omega}\times(\boldsymbol{x}-\boldsymbol{x}_0)\), where \(\boldsymbol{u}\) is the absolute velocity and \(\boldsymbol{u}_r\) the velocity relative to the rotating frame.
+
+```markdown
+srf enabled     = .true.
+rotation rate   = 62.83          ! rad/s
+rotation axis   = [0.0, 0.0, 1.0]
+rotation center = [0.0, 0.0, 0.0]
+
+#define boundary blade
+   type               = NoSlipWall
+   wall rotation rate = 62.83    ! rad/s, the wall rotates with the frame
+#end
+
+#define boundary casing
+   type               = NoSlipWall
+   wall rotation rate = 0.0      ! stationary wall
+#end
+```
+
+| Keyword            | Description | Default value |
+|--------------------|-------------|---------------|
+| srf enabled        | *LOGICAL*: Solve the equations in a single rotating reference frame. | .false. |
+| rotation rate      | *REAL*: Rotation rate of the reference frame around the rotation axis, in rad/s. Mandatory if `srf enabled = .true.` | -- |
+| rotation axis      | *REAL ARRAY(3)*: Rotation axis. | [0.0, 0.0, 1.0] |
+| rotation center    | *REAL ARRAY(3)*: A point of the rotation axis. | [0.0, 0.0, 0.0] |
+| wall rotation rate | *REAL*: (NoSlipWall and FreeSlipWall boundary blocks) Rotation rate of the wall around the rotation axis, in rad/s. The wall velocity is \(\omega_{wall}\,\boldsymbol{e}_{axis}\times(\boldsymbol{x}-\boldsymbol{x}_0)\). | 0.0 |
+
+Notes:
+
+- Only available for the compressible Navier-Stokes solver.
+- Riemann solvers: central, lax-friedrichs and roe. With the split-form discretization, the averaging can be standard, kennedy-gruber or chandrasekar.
+- SRF can be combined with periodic revolution boundaries (`periodic enabled = .true.`) to compute a single sector, see [boundary conditions](running-a-simulation.html).
 
 ### Acoustic
 

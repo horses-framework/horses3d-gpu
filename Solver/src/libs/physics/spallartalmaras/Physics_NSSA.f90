@@ -16,7 +16,7 @@
 
       private
       public  EulerFlux 
-      public  ViscousFlux_STATE, ViscousFlux_ENTROPY, ViscousFlux_ENERGY
+      public  ViscousFlux_STATE, ViscousFlux_ENTROPY, ViscousFlux_ENERGY, ViscousFlux_GradVars
       public  GuermondPopovFlux_ENTROPY
       public  InviscidJacobian
       public  getStressTensor, getFrictionVelocity, getFrictionVelocityWithSign
@@ -413,6 +413,36 @@
          F(IRHOE,IZ) = F(IRHOU,IZ) * u(IX) + F(IRHOV,IZ) * u(IY) + F(IRHOW,IZ) * u(IZ) + kappa  * nablaT(IZ)
 
       end subroutine ViscousFlux_ENERGY
+
+      pure subroutine ViscousFlux_GradVars(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+!
+!        ------------------------------------------------------------------
+!        Viscous flux computed from the gradients of the gradient variables
+!        selected by the user (grad_vars)
+!        ------------------------------------------------------------------
+!
+         !$acc routine seq
+         implicit none
+         integer,       intent(in)  :: nEqn, nGradEqn
+         real(kind=RP), intent(in)  :: Q   (1:nEqn     )
+         real(kind=RP), intent(in)  :: U_x (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_y (1:nGradEqn)
+         real(kind=RP), intent(in)  :: U_z (1:nGradEqn)
+         real(kind=RP), intent(in)  :: mu
+         real(kind=RP), intent(in)  :: beta
+         real(kind=RP), intent(in)  :: kappa
+         real(kind=RP), intent(out) :: F(1:nEqn, 1:NDIM)
+
+         select case (grad_vars)
+         case (GRADVARS_ENTROPY)
+            call ViscousFlux_ENTROPY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case (GRADVARS_ENERGY)
+            call ViscousFlux_ENERGY(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         case default
+            call ViscousFlux_STATE(nEqn, nGradEqn, Q, U_x, U_y, U_z, mu, beta, kappa, F)
+         end select
+
+      end subroutine ViscousFlux_GradVars
 
       pure subroutine GuermondPopovFlux_ENTROPY(nEqn, nGradEqn, Q, Q_x, Q_y, Q_z, mu, beta, kappa, F)
 !

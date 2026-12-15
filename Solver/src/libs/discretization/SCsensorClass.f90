@@ -7,7 +7,7 @@ module SCsensorClass
    use NodalStorageClass, only: NodalStorage, NodalStorage_t
    use ElementClass,      only: Element
    use Utilities,         only: toLower
-   use Clustering,        only: GMM_t, rescale
+   use Clustering,        only: GMM_t, rescale, clustering_set_seed
    use MPI_Process_Info,  only: MPI_Process
    use MPI_Utilities,     only: MPI_MinMax
 #ifdef _HAS_MPI_
@@ -45,6 +45,7 @@ module SCsensorClass
          integer  :: min_steps  !< Minimum number of steps before the sensor is deactivated
 
          type(GMM_t)           :: gmm          !< Gaussian mixture model
+         integer               :: gmm_seed = 0 !< Seed of the initial centroids
          real(RP), allocatable :: x(:,:)       !< Feature space for each point
 
          type(TruncationError_t), allocatable :: TEestim  !< Truncation error estimation
@@ -159,6 +160,16 @@ module SCsensorClass
          else
             nclusters = 2
          end if
+!
+!        Without a seed, one comes from the clock. Only the root rank's seed matters.
+         if (controlVariables % containsKey(SC_GMM_SEED_KEY)) then
+            sensor % gmm_seed = controlVariables % integerValueForKey(SC_GMM_SEED_KEY)
+            if (sensor % gmm_seed < 1 .or. sensor % gmm_seed > 2147483646) then
+               write(STD_OUT,*) "ERROR. '", SC_GMM_SEED_KEY, "' must be between 1 and 2147483646."
+               error stop
+            end if
+         end if
+         call clustering_set_seed(sensor % gmm_seed)
          call sensor % gmm % init(2, nclusters)
 
       case default
@@ -422,6 +433,7 @@ module SCsensorClass
 
       if (sensor % sens_type == SC_GMM_ID) then
          write(STD_OUT,"(30X,A,A30,I0)") "->", "Number of clusters: ", sensor % gmm % max_nclusters
+         write(STD_OUT,"(30X,A,A30,I0)") "->", "Seed of the centroids: ", sensor % gmm_seed
       else
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Minimum value: ", sensor % low
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Maximum value: ", sensor % high
@@ -1025,6 +1037,7 @@ module SCsensorClass
       integer                :: n
       integer                :: cluster
       integer                :: nclusters
+      integer                :: ip, jc, jmax
       logical                :: with_kmeans
       real(RP)               :: u2, p
       real(RP)               :: ux(3), uy(3), uz(3)
@@ -1143,7 +1156,20 @@ module SCsensorClass
             e % storage % sensor = 0.0_RP
          else
             n = product(e % Nxyz + 1)
-            cluster = maxval(maxloc(sensor % gmm % prob(cnt+1:cnt+n,1:nclusters), dim=2))
+!
+!           Highest of the most probable clusters of the nodes: a loop, because
+!           maxval(maxloc(prob(...), dim=2)) corrupts the heap with nvfortran. The strict
+!           ">" keeps maxloc's tie-breaking. Clusters are sorted by centroid distance to
+!           the origin (sort_clusters), so a higher index means a stronger shock.
+!
+            cluster = 1
+            do ip = cnt + 1, cnt + n
+               jmax = 1
+               do jc = 2, nclusters
+                  if (sensor % gmm % prob(ip,jc) > sensor % gmm % prob(ip,jmax)) jmax = jc
+               end do
+               cluster = max(cluster, jmax)
+            end do
             e % storage % sensor = real(cluster - 1, RP) / (nclusters - 1)
          end if
          cnt = cnt + n

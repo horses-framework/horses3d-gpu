@@ -329,6 +329,11 @@ module Storage
 !        ---------------------
          self % refs = getSolutionFileReferenceValues(trim(solutionName))
 !
+!        gamma and R for Pressure(Q) in the gradient-variable conversions
+!        ----------------------------------------------------------------
+!        (horses2plt does not construct the NS physics; files without gamma skip this)
+         if (self % refs(GAMMA_REF) > 1.0_RP) call SetThermodynamicsFromRefs(self % refs)
+!
 !        Read coordinates
 !        ----------------
          fid = putSolutionFileInReadDataMode(solutionName)
@@ -658,6 +663,9 @@ module Storage
 !        solution file: "state", "entropy" or "energy".
 !        **********************************************************
 !
+!        Sets both gradVarsOfSolution and the physics grad_vars, so that they cannot
+!        disagree.
+!
          use Utilities, only: toLower
          implicit none
          character(len=*), intent(in) :: gradVarsName
@@ -683,5 +691,33 @@ module Storage
             error stop
          end select
 
+         call SetGradientVariables(gradVarsOfSolution)
+
       end subroutine SetGradientVariablesOfSolution
+!
+!////////////////////////////////////////////////////////////////////////
+!
+      subroutine SetThermodynamicsFromRefs(refs)
+!        *************************************************************
+!        Thermodynamics from the reference values of a solution file,
+!        as in PhysicsStorage_NS (ThermodynamicsAir)
+!        *************************************************************
+!        Positional components: name, R, gamma, sqrtGamma, gammaMinus1, ..., cp, cv, bulk viscosity ratio
+         use FluidData, only: Thermodynamics_t, SetThermodynamics
+         implicit none
+         real(kind=RP), intent(in) :: refs(NO_OF_SAVED_REFS)
+         type(Thermodynamics_t)    :: thermo
+         real(kind=RP)             :: g, R
+
+         g = refs(GAMMA_REF)
+         R = refs(RGAS_REF)
+         thermo = Thermodynamics_t("From solution file", R, g, sqrt(g), g - 1.0_RP,  &
+                                   (g - 1.0_RP) / 2.0_RP, (g + 1.0_RP) / 2.0_RP,       &
+                                   (g - 1.0_RP) / (2.0_RP * sqrt(g)),                  &
+                                   (g - 1.0_RP) / (2.0_RP * g), 2.0_RP / (g + 1.0_RP), &
+                                   1.0_RP / (g - 1.0_RP), 1.0_RP / g, g / (g - 1.0_RP),&
+                                   R * g / (g - 1.0_RP), R / (g - 1.0_RP), 0.0_RP)
+         call SetThermodynamics(thermo)
+
+      end subroutine SetThermodynamicsFromRefs
 end module Storage

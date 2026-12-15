@@ -32,6 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Meshes repository and Gmsh (Python API), available to all the tests:
+      #   $HORSES3D_MESHES_DIR : clone of https://github.com/horses-framework/horses3d-meshes
+      #   $GMSH_PYTHON         : Python interpreter with the gmsh module, to run the mesh scripts
+      - name: Checkout horses3d-meshes
+        uses: actions/checkout@v4
+        with:
+          repository: horses-framework/horses3d-meshes
+          path: horses3d-meshes
+
+      - name: Install Gmsh
+        run: |
+          python3 -m venv "$RUNNER_TEMP/gmsh-venv"
+          "$RUNNER_TEMP/gmsh-venv/bin/pip" install -q gmsh
+          echo "HORSES3D_MESHES_DIR=$GITHUB_WORKSPACE/horses3d-meshes" >> $GITHUB_ENV
+          echo "GMSH_PYTHON=$RUNNER_TEMP/gmsh-venv/bin/python" >> $GITHUB_ENV
+
+
       # Modules and compiler paths. Sourced by the build steps on nibbler
       # and by every SLURM batch script on the compute node.
       - name: Create environment script
@@ -163,6 +180,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: GMM FIT OF THE GMM SHOCK SENSOR (cluster sort and overlap test)
+# --------------------------------------------------------------------------
+
+      - name: Build unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run unit test GMMClustering
+        working-directory: ./Solver/test/Components/GMMClustering
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestGMMClustering_Serial ./bin/TestGMMClustering
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check
@@ -238,6 +271,23 @@ jobs:
       - name: Run NSCylinder
         working-directory: ./Solver/test/NavierStokes/Cylinder
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinder_Serial ./horses3d.ns Cylinder.control
+        if: '!cancelled()'
+
+#
+# 1a) CYLINDER IP (interior penalty viscous discretization)
+# ---------------------------------------------------------
+
+      - name: Build NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP
+        working-directory: ./Solver/test/NavierStokes/CylinderIP
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_Serial ./horses3d.ns CylinderIP.control
         if: '!cancelled()'
 
 #
@@ -936,6 +986,164 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/LambVectorCube
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSLambVectorCube ./horses3d.ns LambVectorCube.control
         if: '!cancelled()'
+
+#
+# 53) Forward facing step with SVV
+# --------------------------------
+      - name: Build NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSForwardFacingStepSVV
+        working-directory: ./Solver/test/NavierStokes/ForwardFacingStepSVV
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSForwardFacingStepSVV ./horses3d.ns FFS_SVV.control
+        if: '!cancelled()'
+#
+# 54) Taylor-Green vortex with SVV-LES
+# ------------------------------------
+      - name: Build NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSTaylorGreenSVVLES
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenSVVLES
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSTaylorGreenSVVLES ./horses3d.ns TaylorGreenSVVLES.control
+        if: '!cancelled()'
+#
+# 55) Mach 2 cylinder with GMM shock capturing
+# --------------------------------------------
+      - name: Build NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSCylinderGMM
+        working-directory: ./Solver/test/NavierStokes/CylinderGMM
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderGMM ./horses3d.ns CylinderGMM.control
+        if: '!cancelled()'
+#
+# 56) Cylinder with shock-capturing AV on wall boundaries (standard DG)
+# ---------------------------------------------------------------------
+      - name: Build NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWall
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWall ./horses3d.ns CylinderSCWall.control
+        if: '!cancelled()'
+      - name: Run NSCylinderSCWallFunction
+        working-directory: ./Solver/test/NavierStokes/CylinderSCWall
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderSCWallFunction ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
+
+#
+# 57) Single rotating reference frame blade
+# -----------------------------------------
+      - name: Generate SRFBlade mesh
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/srf-blade/srf_blade.py" -o MESH/SRFBlade.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run SRFBlade
+        working-directory: ./Solver/test/NavierStokes/SRFBlade
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh SRFBlade ./horses3d.ns SRFBlade.control
+        if: '!cancelled()'
+
+#
+# 58) Single rotating reference frame with periodic revolution boundaries
+# -----------------------------------------------------------------------
+      - name: Generate SRFPeriodic mesh
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/SRFPeriodic.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run SRFPeriodic
+        working-directory: ./Solver/test/NavierStokes/SRFPeriodic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh SRFPeriodic ./horses3d.ns SRFPeriodic.control
+        if: '!cancelled()'
+
+#
+# 59) Periodic revolution boundaries
+# ----------------------------------
+      - name: Generate RotaryPeriodic mesh
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/rotary-periodic/rotary_periodic.py" -o MESH/RotaryPeriodic.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run RotaryPeriodic
+        working-directory: ./Solver/test/NavierStokes/RotaryPeriodic
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh RotaryPeriodic ./horses3d.ns RotaryPeriodic.control
+        if: '!cancelled()'
+
+#
+# 60) Isentropic vortex in a single rotating reference frame
+# ----------------------------------------------------------
+      - name: Generate IsentropicVortexSRF mesh
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: |
+          mkdir -p MESH
+          "$GMSH_PYTHON" "$HORSES3D_MESHES_DIR/isentropic-vortex/isentropic_vortex_2d.py" -o MESH/IsentropicVortexSRF.msh
+          sudo chown -R "$CI_USER:$CI_USER" MESH
+        if: '!cancelled()'
+
+      - name: Build IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run IsentropicVortexSRF
+        working-directory: ./Solver/test/Euler/IsentropicVortexSRF
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh IsentropicVortexSRF ./horses3d.ns IsentropicVortexSRF.control
+        if: '!cancelled()'
+
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################

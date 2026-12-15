@@ -17,6 +17,9 @@ module SpectralVanishingViscosity
 
    private
    public   SVV, InitializeSVV
+   public   SVVdev_filter, SVVdev_kind, SVVdev_lowPass, SVVdev_mu, SVVdev_diss
+   public   SVV_PHYS_ENERGY, SVV_PHYS_ENTROPY, SVV_GP_ENTROPY
+   public   SVV_Hflux_0D, SVV_Flux_0D
 
    integer,          parameter  :: Nmax = 20
 !
@@ -68,11 +71,35 @@ module SpectralVanishingViscosity
          procedure :: ConstructFilter    => SVV_ConstructFilter
          procedure :: ComputeInnerFluxes => SVV_ComputeInnerFluxes
          procedure :: UpdateFilters      => SVV_UpdateFilters
+         procedure :: FitDeviceData      => SVV_FitDeviceData
          procedure :: Describe           => SVV_Describe
          procedure :: destruct           => SVV_destruct
    end type SVV_t
 
    type(SVV_t), protected :: SVV
+!
+!  Device copy of SVV for SC_ComputeElementSVVFlux (ShockCapturing.f90), filled by
+!  InitializeSVV: procedure pointers and arrays of derived types cannot be used in
+!  OpenACC compute regions.
+!     SVVdev_kind           : replaces the Compute_Hflux / Compute_SVV pointers
+!     SVVdev_lowPass        : filterType == LPASS_FILTER
+!     SVVdev_filter(:,:,N)  : filters(N) % Q, as one dense array ((Nmax+1)^3 reals)
+!     SVVdev_mu             : sqrt(mu), sqrt(alpha) of each node, kept between kernel passes
+!     SVVdev_diss           : dissipation of each element, for the monitors
+!  "declare create" on the allocatables: every host allocate/deallocate also does the
+!  device copy, so the allocations need no data directives.
+!
+   integer, parameter :: SVV_PHYS_ENERGY  = 1   !< Physical dissipation, energy gradient variables
+   integer, parameter :: SVV_PHYS_ENTROPY = 2   !< Physical dissipation, entropy gradient variables
+   integer, parameter :: SVV_GP_ENTROPY   = 3   !< Guermond-Popov dissipation, entropy gradient variables
+
+   integer,  protected :: SVVdev_kind    = SVV_PHYS_ENERGY
+   logical,  protected :: SVVdev_lowPass = .false.
+   real(RP), protected :: SVVdev_filter(0:Nmax, 0:Nmax, 0:Nmax) = 0.0_RP
+   real(RP), allocatable :: SVVdev_mu(:,:,:,:,:)    !< (1:2, 0:Nx, 0:Ny, 0:Nz, eID): sqrt(mu), sqrt(alpha)
+   real(RP), allocatable :: SVVdev_diss(:)          !< (eID)
+
+   !$acc declare create(SVVdev_kind, SVVdev_lowPass, SVVdev_filter, SVVdev_mu, SVVdev_diss)
 
    abstract interface
       subroutine Compute_SVV_f(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
@@ -235,6 +262,33 @@ module SpectralVanishingViscosity
                error stop
             end select
          end select
+!
+!        Device copy
+!        -----------
+!        The same choice as the pointers above, which have already stopped for the
+!        unsupported pairs: "not entropy" below means energy.
+         select case (self % diss_type)
+         case (GUERMOND_DISS)
+            SVVdev_kind = SVV_GP_ENTROPY
+         case default
+            if (grad_vars == GRADVARS_ENTROPY) then
+               SVVdev_kind = SVV_PHYS_ENTROPY
+            else
+               SVVdev_kind = SVV_PHYS_ENERGY
+            end if
+         end select
+
+         SVVdev_lowPass = (self % filterType == LPASS_FILTER)
+         !$acc update device(SVVdev_kind, SVVdev_lowPass)
+!
+!        Sized for the start-up orders (SVV_FitDeviceData follows later changes).
+         safedeallocate(SVVdev_mu)
+         safedeallocate(SVVdev_diss)
+         allocate(SVVdev_mu(1:2, 0:maxval(mesh % Nx), 0:maxval(mesh % Ny), 0:maxval(mesh % Nz), &
+                            1:size(mesh % elements)))
+         allocate(SVVdev_diss(1:size(mesh % elements)))
+         SVVdev_diss = 0.0_RP
+         !$acc update device(SVVdev_diss)
 
       end subroutine InitializeSVV
 !
@@ -283,7 +337,7 @@ module SpectralVanishingViscosity
 !        Local variables
 !        ---------------
 !
-         integer :: eID
+         integer :: eID, N
 
 
          do eID = 1, mesh % no_of_elements
@@ -291,8 +345,79 @@ module SpectralVanishingViscosity
             call self % ConstructFilter(mesh % Ny(eID))
             call self % ConstructFilter(mesh % Nz(eID))
          end do
+!
+!        Device copy of every constructed filter
+!        ---------------------------------------
+!        Not only this mesh's: the truncation-error sensor's coarse mesh calls this again.
+         do N = 0, Nmax
+            if ( self % filters(N) % constructed ) SVVdev_filter(0:N, 0:N, N) = self % filters(N) % Q
+         end do
+         !$acc update device(SVVdev_filter)
 
       end subroutine SVV_UpdateFilters
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine SVV_FitDeviceData(self, mesh)
+!
+!        Device data for the orders of mesh: filters of new orders, and per-element
+!        scratch for the largest orders and element count so far. Called before each
+!        use (SC_FitToMesh); cheap when nothing changed. Without it, an order with no
+!        filter reads a zero matrix (SVV on all modes or none, silently), and a larger
+!        order or element count indexes SVVdev_mu out of bounds.
+!
+         use HexMeshClass, only: HexMesh
+         implicit none
+         class(SVV_t)                 :: self
+         type(HexMesh), intent(in)    :: mesh
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer :: N, nEl, Nmx(NDIM)
+         logical :: newFilter
+
+         nEl = size(mesh % elements)
+         Nmx = [maxval(mesh % Nx), maxval(mesh % Ny), maxval(mesh % Nz)]
+!
+!        Filters of every order with nodal storage (ConstructFilter needs it)
+!        --------------------------------------------------------------------
+!        The wait: kernels queued on queue 1 may still read the filters.
+         newFilter = .false.
+         do N = 0, min(maxval(Nmx), Nmax, ubound(NodalStorage, 1))
+            if ( NodalStorage(N) % Constructed .and. .not. self % filters(N) % constructed ) then
+               call self % ConstructFilter(N)
+               SVVdev_filter(0:N, 0:N, N) = self % filters(N) % Q
+               newFilter = .true.
+            end if
+         end do
+         if ( newFilter ) then
+            !$acc wait(1)
+            !$acc update device(SVVdev_filter)
+         end if
+
+         if ( .not. allocated(SVVdev_mu) ) return
+         if (       Nmx(1) <= ubound(SVVdev_mu, 2) .and. Nmx(2) <= ubound(SVVdev_mu, 3) &
+              .and. Nmx(3) <= ubound(SVVdev_mu, 4) .and. nEl    <= ubound(SVVdev_mu, 5) ) return
+!
+!        Larger scratch, whose values need not be kept
+!        ---------------------------------------------
+!        It only grows, so that alternating fine and coarse meshes does not reallocate
+!        at every call. SVVdev_diss keeps its values (the monitors read it) unless it grows.
+         Nmx = max(Nmx, [ubound(SVVdev_mu, 2), ubound(SVVdev_mu, 3), ubound(SVVdev_mu, 4)])
+         nEl = max(nEl, ubound(SVVdev_mu, 5))
+         !$acc wait(1)
+         deallocate(SVVdev_mu)
+         allocate(SVVdev_mu(1:2, 0:Nmx(1), 0:Nmx(2), 0:Nmx(3), 1:nEl))
+         if ( size(SVVdev_diss) < nEl ) then
+            deallocate(SVVdev_diss)
+            allocate(SVVdev_diss(1:nEl))
+            SVVdev_diss = 0.0_RP
+            !$acc update device(SVVdev_diss)
+         end if
+
+      end subroutine SVV_FitDeviceData
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -437,6 +562,7 @@ module SpectralVanishingViscosity
 !//////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
       subroutine Hflux_physical_dissipation_ENERGY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         !$acc routine seq
 !
 !        ***************************************************************************************
 !           For the energy variables, the SVV flux is very simple as the NS viscous matrix
@@ -463,6 +589,7 @@ module SpectralVanishingViscosity
       end subroutine Hflux_physical_dissipation_ENERGY
 
       subroutine Hflux_physical_dissipation_ENTROPY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         !$acc routine seq
 !
 !        ***************************************************************************************
 !
@@ -538,8 +665,18 @@ module SpectralVanishingViscosity
          Hz(IRHOW) = 0.0_RP
          Hz(IRHOE) = Uz(IRHOE)
 
-         Hx = Hx*[sqrt_alpha, 4.0_RP/3.0_RP*sqrt_mu_T, sqrt_mu_T, sqrt_mu_T, sqrt_mu*mu_to_kappa_gammaM2*p_div_rho]
-         Hy = Hy*[sqrt_alpha, 0.0_RP                 , sqrt_mu_T, sqrt_mu_T, sqrt_mu*mu_to_kappa_gammaM2*p_div_rho]
+!        Scale with sqrt(D), written out (no array constructors in device code)
+         Hx(IRHO)  = Hx(IRHO)  * sqrt_alpha
+         Hx(IRHOU) = Hx(IRHOU) * (4.0_RP/3.0_RP*sqrt_mu_T)
+         Hx(IRHOV) = Hx(IRHOV) * sqrt_mu_T
+         Hx(IRHOW) = Hx(IRHOW) * sqrt_mu_T
+         Hx(IRHOE) = Hx(IRHOE) * (sqrt_mu*mu_to_kappa_gammaM2*p_div_rho)
+
+         Hy(IRHO)  = Hy(IRHO)  * sqrt_alpha
+         Hy(IRHOU) = Hy(IRHOU) * 0.0_RP
+         Hy(IRHOV) = Hy(IRHOV) * sqrt_mu_T
+         Hy(IRHOW) = Hy(IRHOW) * sqrt_mu_T
+         Hy(IRHOE) = Hy(IRHOE) * (sqrt_mu*mu_to_kappa_gammaM2*p_div_rho)
 
          Hz(IRHO)  = Hz(IRHO)*sqrt_alpha
          Hz(IRHOE) = Hz(IRHOE)*sqrt_mu*mu_to_kappa_gammaM2*p_div_rho
@@ -547,6 +684,7 @@ module SpectralVanishingViscosity
       end subroutine Hflux_physical_dissipation_ENTROPY
 
       subroutine Hflux_GuermondPopov_ENTROPY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         !$acc routine seq
 !
 !        ***************************************************************************************
 !
@@ -608,20 +746,22 @@ module SpectralVanishingViscosity
 
          sqrt_alpha_rho = sqrt_alpha*sqrt(Q(IRHO))
          sqrt_mu_p      = sqrt_mu*sqrt(p_div_rho*Q(IRHO))
-
-         Hx(IRHO)  = invRho*sum(Q*Ux)
+!
+!        Q . grad(W) = grad(rho) for entropy variables W, written out for the 5 NS
+!        variables (no array temporary in device code)
+         Hx(IRHO)  = invRho*(Q(1)*Ux(1) + Q(2)*Ux(2) + Q(3)*Ux(3) + Q(4)*Ux(4) + Q(5)*Ux(5))
          Hx(IRHOU) = Ux(IRHOU) + u*Ux(IRHOE)
          Hx(IRHOV) = Ux(IRHOV) + v*Ux(IRHOE) + Uy(IRHOU) + u*Uy(IRHOE)
          Hx(IRHOW) = Ux(IRHOW) + w*Ux(IRHOE) + Uz(IRHOU) + u*Uz(IRHOE)
          Hx(IRHOE) = lambda*Ux(IRHOE)
 
-         Hy(IRHO)  = invRho*sum(Q*Uy)
+         Hy(IRHO)  = invRho*(Q(1)*Uy(1) + Q(2)*Uy(2) + Q(3)*Uy(3) + Q(4)*Uy(4) + Q(5)*Uy(5))
          Hy(IRHOU) = 0.0_RP
          Hy(IRHOV) = Uy(IRHOV) + v*Uy(IRHOE)
          Hy(IRHOW) = Uy(IRHOW) + w*Uy(IRHOE) + Uz(IRHOV) + v*Uz(IRHOE)
          Hy(IRHOE) = lambda*Uy(IRHOE)
 
-         Hz(IRHO)  = invRho*sum(Q*Uz)
+         Hz(IRHO)  = invRho*(Q(1)*Uz(1) + Q(2)*Uz(2) + Q(3)*Uz(3) + Q(4)*Uz(4) + Q(5)*Uz(5))
          Hz(IRHOU) = 0.0_RP
          Hz(IRHOV) = 0.0_RP
          Hz(IRHOW) = Uz(IRHOW) + w*Uz(IRHOE)
@@ -629,9 +769,23 @@ module SpectralVanishingViscosity
 !
 !        Scale with sqrt(D)
 !        ------------------
-         Hx = Hx*[sqrt_alpha_rho, sqrt_mu_p, 0.5_RP*sqrt_mu_p, 0.5_RP*sqrt_mu_p, sqrt_alpha_rho]
-         Hy = Hy*[sqrt_alpha_rho, 0.0_RP   , sqrt_mu_p       , 0.5_RP*sqrt_mu_p, sqrt_alpha_rho]
-         Hz = Hz*[sqrt_alpha_rho, 0.0_RP   , 0.0_RP          , sqrt_mu_p       , sqrt_alpha_rho]
+         Hx(IRHO)  = Hx(IRHO)  * sqrt_alpha_rho
+         Hx(IRHOU) = Hx(IRHOU) * sqrt_mu_p
+         Hx(IRHOV) = Hx(IRHOV) * (0.5_RP*sqrt_mu_p)
+         Hx(IRHOW) = Hx(IRHOW) * (0.5_RP*sqrt_mu_p)
+         Hx(IRHOE) = Hx(IRHOE) * sqrt_alpha_rho
+
+         Hy(IRHO)  = Hy(IRHO)  * sqrt_alpha_rho
+         Hy(IRHOU) = Hy(IRHOU) * 0.0_RP
+         Hy(IRHOV) = Hy(IRHOV) * sqrt_mu_p
+         Hy(IRHOW) = Hy(IRHOW) * (0.5_RP*sqrt_mu_p)
+         Hy(IRHOE) = Hy(IRHOE) * sqrt_alpha_rho
+
+         Hz(IRHO)  = Hz(IRHO)  * sqrt_alpha_rho
+         Hz(IRHOU) = Hz(IRHOU) * 0.0_RP
+         Hz(IRHOV) = Hz(IRHOV) * 0.0_RP
+         Hz(IRHOW) = Hz(IRHOW) * sqrt_mu_p
+         Hz(IRHOE) = Hz(IRHOE) * sqrt_alpha_rho
 
       end subroutine Hflux_GuermondPopov_ENTROPY
 
@@ -643,6 +797,7 @@ module SpectralVanishingViscosity
 !//////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
       subroutine SVV_physical_dissipation_ENERGY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         !$acc routine seq
          implicit none
          integer, intent(in)        :: NCONS, NGRAD
          real(kind=RP), intent(in)  :: Q(NCONS)
@@ -688,6 +843,7 @@ module SpectralVanishingViscosity
       end subroutine SVV_physical_dissipation_ENERGY
 
       subroutine SVV_physical_dissipation_ENTROPY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         !$acc routine seq
 !
 !        ***************************************************************************************
 !
@@ -748,8 +904,17 @@ module SpectralVanishingViscosity
          p_div_rho = thermodynamics % gammaMinus1*(invRho * Q(IRHOE)-0.5_RP*(u*u+v*v+w*w))
          sqrt_mu_T = sqrt_mu*sqrt(p_div_rho)
 
-         Hx_sqrtD = Hx*[sqrt_alpha, sqrt_mu_T, sqrt_mu_T, sqrt_mu_T, sqrt_mu*p_div_rho]
-         Hy_sqrtD = Hy*[sqrt_alpha, 0.0_RP   , sqrt_mu_T, sqrt_mu_T, sqrt_mu*p_div_rho]
+         Hx_sqrtD(IRHO)  = Hx(IRHO)  * sqrt_alpha
+         Hx_sqrtD(IRHOU) = Hx(IRHOU) * sqrt_mu_T
+         Hx_sqrtD(IRHOV) = Hx(IRHOV) * sqrt_mu_T
+         Hx_sqrtD(IRHOW) = Hx(IRHOW) * sqrt_mu_T
+         Hx_sqrtD(IRHOE) = Hx(IRHOE) * (sqrt_mu*p_div_rho)
+
+         Hy_sqrtD(IRHO)  = Hy(IRHO)  * sqrt_alpha
+         Hy_sqrtD(IRHOU) = Hy(IRHOU) * 0.0_RP
+         Hy_sqrtD(IRHOV) = Hy(IRHOV) * sqrt_mu_T
+         Hy_sqrtD(IRHOW) = Hy(IRHOW) * sqrt_mu_T
+         Hy_sqrtD(IRHOE) = Hy(IRHOE) * (sqrt_mu*p_div_rho)
 
          Hz_sqrtD(IRHO)        = Hz(IRHO)*sqrt_alpha
          Hz_sqrtD(IRHOU:IRHOW) = 0.0_RP
@@ -776,6 +941,7 @@ module SpectralVanishingViscosity
       end subroutine SVV_physical_dissipation_ENTROPY
 
       subroutine SVV_GuermondPopov_ENTROPY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         !$acc routine seq
 !
 !        ***************************************************************************************
 !
@@ -842,9 +1008,23 @@ module SpectralVanishingViscosity
          sqrt_alpha_rho = sqrt_alpha*sqrt(Q(IRHO))
          sqrt_mu_p      = sqrt_mu*sqrt(p_div_rho*Q(IRHO))
 
-         Hx_sqrtD = Hx*[sqrt_alpha_rho, sqrt_mu_p, sqrt_mu_p, sqrt_mu_p, sqrt_alpha_rho]
-         Hy_sqrtD = Hy*[sqrt_alpha_rho, 0.0_RP   , sqrt_mu_p, sqrt_mu_p, sqrt_alpha_rho]
-         Hz_sqrtD = Hz*[sqrt_alpha_rho, 0.0_RP   , 0.0_RP   , sqrt_mu_p, sqrt_alpha_rho]
+         Hx_sqrtD(IRHO)  = Hx(IRHO)  * sqrt_alpha_rho
+         Hx_sqrtD(IRHOU) = Hx(IRHOU) * sqrt_mu_p
+         Hx_sqrtD(IRHOV) = Hx(IRHOV) * sqrt_mu_p
+         Hx_sqrtD(IRHOW) = Hx(IRHOW) * sqrt_mu_p
+         Hx_sqrtD(IRHOE) = Hx(IRHOE) * sqrt_alpha_rho
+
+         Hy_sqrtD(IRHO)  = Hy(IRHO)  * sqrt_alpha_rho
+         Hy_sqrtD(IRHOU) = Hy(IRHOU) * 0.0_RP
+         Hy_sqrtD(IRHOV) = Hy(IRHOV) * sqrt_mu_p
+         Hy_sqrtD(IRHOW) = Hy(IRHOW) * sqrt_mu_p
+         Hy_sqrtD(IRHOE) = Hy(IRHOE) * sqrt_alpha_rho
+
+         Hz_sqrtD(IRHO)  = Hz(IRHO)  * sqrt_alpha_rho
+         Hz_sqrtD(IRHOU) = Hz(IRHOU) * 0.0_RP
+         Hz_sqrtD(IRHOV) = Hz(IRHOV) * 0.0_RP
+         Hz_sqrtD(IRHOW) = Hz(IRHOW) * sqrt_mu_p
+         Hz_sqrtD(IRHOE) = Hz(IRHOE) * sqrt_alpha_rho
 
          F(IRHO,IX)  = Hx_sqrtD(IRHO)
          F(IRHOU,IX) = u*Hx_sqrtD(IRHO) + Hx_sqrtD(IRHOU)
@@ -865,6 +1045,48 @@ module SpectralVanishingViscosity
          F(IRHOE,IZ) = e*Hz_sqrtD(IRHO) + u*Hx_sqrtD(IRHOW) + v*Hy_sqrtD(IRHOW) + w*Hz_sqrtD(IRHOW) + lambda*Hz_sqrtD(IRHOE)
 
       end subroutine SVV_GuermondPopov_ENTROPY
+!
+!//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!        Device versions of the Compute_Hflux and Compute_SVV pointers
+!        Same choice as the pointers, from SVVdev_kind: a procedure pointer cannot be
+!        called on the device. The isolated time derivative still uses the pointers.
+!
+      subroutine SVV_Hflux_0D(Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         !$acc routine seq
+         implicit none
+         real(kind=RP), intent(in)  :: Q(NCONS), Ux(NGRAD), Uy(NGRAD), Uz(NGRAD)
+         real(kind=RP), intent(in)  :: sqrt_mu, sqrt_alpha
+         real(kind=RP), intent(out) :: Hx(NCONS), Hy(NCONS), Hz(NCONS)
+
+         select case (SVVdev_kind)
+         case (SVV_PHYS_ENTROPY)
+            call Hflux_physical_dissipation_ENTROPY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         case (SVV_GP_ENTROPY)
+            call Hflux_GuermondPopov_ENTROPY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         case default   ! SVV_PHYS_ENERGY
+            call Hflux_physical_dissipation_ENERGY(NCONS, NGRAD, Q, Ux, Uy, Uz, sqrt_mu, sqrt_alpha, Hx, Hy, Hz)
+         end select
+
+      end subroutine SVV_Hflux_0D
+
+      subroutine SVV_Flux_0D(Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         !$acc routine seq
+         implicit none
+         real(kind=RP), intent(in)  :: Q(NCONS), Hx(NCONS), Hy(NCONS), Hz(NCONS)
+         real(kind=RP), intent(in)  :: sqrt_mu, sqrt_alpha
+         real(kind=RP), intent(out) :: F(NCONS, NDIM)
+
+         select case (SVVdev_kind)
+         case (SVV_PHYS_ENTROPY)
+            call SVV_physical_dissipation_ENTROPY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         case (SVV_GP_ENTROPY)
+            call SVV_GuermondPopov_ENTROPY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         case default   ! SVV_PHYS_ENERGY
+            call SVV_physical_dissipation_ENERGY(NCONS, NGRAD, Q, Hx, Hy, Hz, sqrt_mu, sqrt_alpha, F)
+         end select
+
+      end subroutine SVV_Flux_0D
 !
 !//////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -954,6 +1176,9 @@ module SpectralVanishingViscosity
                nullify(this % filters(i) % B)
             end if
          end do
+
+         safedeallocate(SVVdev_mu)
+         safedeallocate(SVVdev_diss)
 
       end subroutine SVV_destruct
 

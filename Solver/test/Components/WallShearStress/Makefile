@@ -15,7 +15,7 @@ HOME_DIR ?= ../../..
 include $(HOME_DIR)/Makefile
 
 PROG_UNITTEST := TestWallShearStress
-LIBS_UNITTEST := -L$(HOME_DIR)/lib -lphysicsns -lio -lspectral -lmpiutils -lfoundation -lftobject -lml
+LIBS_UNITTEST := -L$(HOME_DIR)/lib -lphysicsns -lrotation -lio -lspectral -lmpiutils -lfoundation -lftobject -lml
 # Runtime search path for shared external libraries (e.g. HDF5 when WITH_HDF5=YES)
 RPATH_UNITTEST := -Wl,-rpath,$(abspath $(HOME_DIR)/lib)
 ifdef HDF5_DIR
