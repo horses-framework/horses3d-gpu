@@ -116,10 +116,12 @@ module MatrixFreeGMRESClass
       integer                                :: lineRebuild = 0      ! with lineFixed: rebuild the lines every n Jacobians (0: never)
       integer                                :: lnJacCount = 0       ! Jacobian evaluations seen by the line preconditioner
       logical                                :: lnBuildNow = .TRUE.  ! the next LineSetup after a new Jacobian builds the lines
+      logical                                :: lnMaskFrozen = .FALSE. ! the face mask holds the in-line faces only
       type(LineBlock_t), allocatable         :: lnSinv(:), lnL(:), lnG(:)   ! block Thomas (no LAPACK)
       type(LineBlock_t), allocatable         :: lnAB(:)                     ! banded LU per line (LAPACK dgbtrf)
       type(LineBlock_t), allocatable         :: lnS(:)                      ! block Thomas: LU (dgetrf) of S_k, per line position
       logical                                :: lineThomas = .TRUE.         ! "line solver" = "thomas" (default) or "banded"
+      logical                                :: lineWall   = .TRUE.         ! "line wall seeding": lines start at the wall elements
       ! PETSc (BlockA is the full CSR Jacobian, copied into a PETSc SeqAIJ matrix; P⁻¹ = one KSPSolve
       ! with the options given in "petsc options", default "-ksp_type preonly -pc_type ilu"):
       type(PetscPC_t)                        :: petscPC
@@ -341,7 +343,8 @@ contains
 !              -----------------------------------------------------------------------------
                case('Block-Line')
                   if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "Block-Line" preconditioner'
-                  if ( this % withMPI ) error stop 'MatFreeGMRES: "Block-Line" preconditioner is not implemented with MPI'
+!                 MPI: the lines are local to each rank (they end at the MPI faces); the CSR matrix holds only
+!                 local columns (non-preallocated assembly, MPI faces masked out, see LinePrepareJacobian)
                   allocate(csrMat_t :: this % BlockA)
                   call this % BlockA % construct (num_of_Rows = DimPrb)
                   if ( controlVariables % containsKey("line ratio") ) &
@@ -352,6 +355,8 @@ contains
                      this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
                   if ( controlVariables % containsKey("line solver") ) &
                      this % lineThomas = ( trim(controlVariables % stringValueForKey("line solver", LINE_LENGTH)) /= "banded" )
+                  if ( controlVariables % containsKey("line wall seeding") ) &
+                     this % lineWall = controlVariables % logicalValueForKey("line wall seeding")
                   if ( controlVariables % containsKey("line dump") ) &
                      this % lineDump = controlVariables % logicalValueForKey("line dump")
                   this % Preconditioner = PC_BlockLine
@@ -413,6 +418,8 @@ contains
                         this % lineRebuild = controlVariables % integerValueForKey("line rebuild interval")
                      if ( controlVariables % containsKey("line solver") ) &
                         this % lineThomas = ( trim(controlVariables % stringValueForKey("line solver", LINE_LENGTH)) /= "banded" )
+                     if ( controlVariables % containsKey("line wall seeding") ) &
+                        this % lineWall = controlVariables % logicalValueForKey("line wall seeding")
                      if ( controlVariables % containsKey("line dump") ) &
                         this % lineDump = controlVariables % logicalValueForKey("line dump")
                   else
@@ -479,6 +486,7 @@ contains
          
          if ( present(sem) .and. ((this % Preconditioner == PC_BlockJacobi) .or. (this % Preconditioner == PC_BlockSGS) &
                                   .or. (this % Preconditioner == PC_BlockLine) .or. (this % Preconditioner == PC_PETSc) .or. (this % Preconditioner == PC_PMG)) ) then
+            if ( (this % Preconditioner == PC_BlockLine) .and. this % withMPI ) this % Jacobian % preAllocate = .FALSE.
             call this % Jacobian % Configure (sem % mesh, nEqn, this % BlockA)
          end if
          
@@ -1345,8 +1353,14 @@ contains
          select type (J => this % Jacobian)
          type is (AnJacobian_t)
             if ( this % lnBuildNow ) then
+!              lines built from this Jacobian: all interior faces of this rank (no MPI faces)
                if ( allocated(J % faceMask) ) deallocate(J % faceMask)
-            else if ( .not. allocated(J % faceMask) ) then
+               allocate( J % faceMask(size(this % p_sem % mesh % faces)) )
+               J % faceMask = ( this % p_sem % mesh % faces(:) % faceType == HMESH_INTERIOR )
+               this % lnMaskFrozen = .FALSE.
+            else if ( .not. this % lnMaskFrozen ) then
+               this % lnMaskFrozen = .TRUE.
+               if ( allocated(J % faceMask) ) deallocate(J % faceMask)
                nel = this % p_sem % mesh % no_of_elements
                allocate( lineOf(nel), posOf(nel) )
                do l = 1, this % nLines
@@ -1377,6 +1391,9 @@ contains
 !
       subroutine LineSetup(this, buildLines)
          use DenseMatUtilities, only: ComputeLU, SolveLU
+         use MeshTypes        , only: HMESH_INTERIOR, HMESH_BOUNDARY
+         use BoundaryConditions, only: BCs
+         use MPI_Process_Info , only: MPI_Process
          implicit none
          class(MatFreeGMRES_t), intent(inout) :: this
          logical              , intent(in)    :: buildLines
@@ -1388,6 +1405,9 @@ contains
          integer       :: nf, nbk, kd, ro, ir, jc, q, nc, cb(3), co(3), info
          real(kind=RP) :: c1, c2, wj, wcomp
          integer(kind=8) :: t0, t1, t2, rate
+         integer       :: fb, nwall, nwallLen
+         integer, parameter :: OPP(6) = [2, 1, 5, 6, 3, 4]   ! opposite element side (EFRONT/EBACK, EBOTTOM/ETOP, ERIGHT/ELEFT)
+         integer, parameter :: OTHERS(2) = [2, 1]
 #ifdef HAS_LAPACK
          external      :: dgbtrf, dgetrf
 #endif
@@ -1396,7 +1416,7 @@ contains
          call system_clock(t0, rate)
          select type (A => this % BlockA)
          type is (csrMat_t)
-         nel = size(A % BlockIdx) - 1
+         nel = this % p_sem % mesh % no_of_elements   ! (with MPI, BlockIdx spans all the global elements)
 
          if ( buildLines ) then
 !           Block norms of the couplings
@@ -1454,6 +1474,32 @@ contains
             if ( allocated(this % lnPtr) ) deallocate(this % lnPtr, this % lnElem)
             allocate( this % lnPtr(nel+1), this % lnElem(nel) )
             assigned = 0 ; this % nLines = 0 ; pos = 0
+!
+!           Pass 1: every wall element starts a line into the domain, through the face opposite its wall face,
+!           while the coupling across that face dominates the lateral ones (stops at MPI faces)
+            nwall = 0 ; nwallLen = 0
+            if ( this % lineWall ) then
+               do fb = 1, size(this % p_sem % mesh % faces)
+                  associate( fw => this % p_sem % mesh % faces(fb) )
+                  if ( fw % faceType /= HMESH_BOUNDARY ) cycle
+                  if ( .not. IsWall(fw % zone) ) cycle
+                  i = fw % elementIDs(1)
+                  if ( assigned(i) /= 0 ) cycle
+                  this % nLines = this % nLines + 1
+                  assigned(i) = this % nLines
+                  nf = 0
+                  call GrowNormal(i, fw % elementSide(1), fwd, nf)
+                  this % lnPtr(this % nLines) = pos + 1
+                  pos = pos + 1 ; this % lnElem(pos) = i
+                  do k = 1, nf
+                     pos = pos + 1 ; this % lnElem(pos) = fwd(k)
+                  end do
+                  nwall = nwall + 1 ; if ( nf > 0 ) nwallLen = nwallLen + 1
+                  end associate
+               end do
+            end if
+!
+!           Pass 2: the remaining elements, greedy by anisotropy
             do n = 1, nel
                i = order(n)
                if ( assigned(i) /= 0 ) cycle
@@ -1483,8 +1529,10 @@ contains
                if ( cnt == 1 ) nsingle = nsingle + 1
                maxlen = max(maxlen, cnt)
             end do
-            write(STD_OUT,'(A,I0,A,I0,A,F6.2,A,I0,A,I0)') '   Block-Line: ', this % nLines, ' lines for ', nel, &
-               ' elements (mean length ', real(nel,RP)/this % nLines, ', max ', maxlen, ', single elements ', nsingle, ')'
+            if ( MPI_Process % doMPIAction ) write(STD_OUT,'(A,I0,A)', advance='no') '   [rank ', MPI_Process % rank, ']'
+            write(STD_OUT,'(A,I0,A,I0,A,F6.2,A,I0,A,I0,A,I0,A,I0,A)') '   Block-Line: ', this % nLines, ' lines for ', nel, &
+               ' elements (mean length ', real(nel,RP)/this % nLines, ', max ', maxlen, ', single elements ', nsingle, &
+               '; ', nwall, ' wall elements, ', nwallLen, ' of them start lines)'
             if ( this % lineDump ) call DumpLines(this)
             deallocate( rowBlk, nNb, nbr, nrm, dnrm, w, aniso, order, assigned, fwd, bwd )
          end if
@@ -1692,6 +1740,63 @@ contains
             end do
          end subroutine LUInverse
 
+         logical function IsWall(zoneID)
+!           No-slip and wall-model boundaries (not free-slip / symmetry)
+            integer, intent(in) :: zoneID
+            IsWall = .FALSE.
+            if ( zoneID < 1 ) return
+            select case ( trim(BCs(zoneID) % bc % BCType) )
+            case ( 'noslipwall', 'wallmodel' )
+               IsWall = .TRUE.
+            end select
+         end function IsWall
+
+         subroutine GrowNormal(seed, sideIn0, list, nlist)
+!           From a wall element, across the face opposite sideIn0, then on through opposite faces; a step is taken
+!           while the coupling across that face is >= lineRatio x every lateral coupling (not counting the previous
+!           element) and the next element is local (interior face) and free
+            integer, intent(in)    :: seed, sideIn0
+            integer, intent(inout) :: list(:), nlist
+            integer :: cur, prev, sideIn, sideOut, fID, fs, nxt, nb2
+            real(kind=RP) :: wn, wl
+            cur = seed ; prev = 0 ; sideIn = sideIn0
+            do
+               sideOut = OPP(sideIn)
+               fID = this % p_sem % mesh % elements(cur) % faceIDs(sideOut)
+               if ( this % p_sem % mesh % faces(fID) % faceType /= HMESH_INTERIOR ) exit
+               fs  = this % p_sem % mesh % elements(cur) % faceSide(sideOut)
+               nxt = this % p_sem % mesh % faces(fID) % elementIDs(OTHERS(fs))
+               if ( assigned(nxt) /= 0 ) exit
+               wn = 0.0_RP ; wl = 0.0_RP
+               do nb2 = 1, nNb(cur)
+                  if ( nbr(nb2,cur) == nxt ) then
+                     wn = w(nb2,cur)
+                  else if ( nbr(nb2,cur) /= prev ) then
+                     wl = max(wl, w(nb2,cur))
+                  end if
+               end do
+               if ( wn < this % lineRatio * wl ) exit
+               nlist = nlist + 1 ; list(nlist) = nxt
+               assigned(nxt) = this % nLines
+               sideIn = this % p_sem % mesh % faces(fID) % elementSide(OTHERS(fs))
+               prev = cur ; cur = nxt
+            end do
+         end subroutine GrowNormal
+
+         integer function SideTo(el, nb)
+!           Side of element el that faces the local neighbour nb (0 if none)
+            integer, intent(in) :: el, nb
+            integer :: sd, fid2
+            SideTo = 0
+            do sd = 1, 6
+               fid2 = this % p_sem % mesh % elements(el) % faceIDs(sd)
+               if ( this % p_sem % mesh % faces(fid2) % faceType /= HMESH_INTERIOR ) cycle
+               if ( this % p_sem % mesh % faces(fid2) % elementIDs(OTHERS(this % p_sem % mesh % elements(el) % faceSide(sd))) == nb ) then
+                  SideTo = sd ; return
+               end if
+            end do
+         end function SideTo
+
          subroutine Grow(seed, avoid, list, nlist)
 !           Extends a line from seed, away from element "avoid", through dominant unassigned links
             integer, intent(in)    :: seed, avoid
@@ -1713,6 +1818,10 @@ contains
                if ( best == 0 ) exit
                jj = nbr(best,cur)
                if ( assigned(jj) /= 0 ) exit
+!              straight lines: leave through the face opposite the one towards the previous element
+               if ( prev /= 0 ) then
+                  if ( SideTo(cur, jj) /= OPP(max(1, SideTo(cur, prev))) ) exit
+               end if
                if ( wbest < this % lineRatio * wother ) exit
 !              the link must be one of the two strongest of jj (no branching into jj)
                w1 = 0.0_RP ; w2 = 0.0_RP
@@ -1750,12 +1859,19 @@ contains
       end subroutine LineSetup
 
       subroutine DumpLines(this)
-!        lines.dat: one line per element: line number, position, element, centroid x y z
+!        lines.dat (lines_<rank>.dat with MPI): one line per element: line, position, global element ID, centroid x y z
+         use MPI_Process_Info, only: MPI_Process
          implicit none
          class(MatFreeGMRES_t), intent(in) :: this
          integer :: l, pos, e, fid
          real(kind=RP) :: xc(3)
-         open(newunit = fid, file = 'lines.dat', status = 'replace')
+         character(len=64) :: fname
+         if ( this % withMPI ) then
+            write(fname,'(A,I0,A)') 'lines_', MPI_Process % rank, '.dat'
+         else
+            fname = 'lines.dat'
+         end if
+         open(newunit = fid, file = trim(fname), status = 'replace')
          do l = 1, this % nLines
             do pos = this % lnPtr(l), this % lnPtr(l+1) - 1
                e = this % lnElem(pos)
@@ -1764,7 +1880,7 @@ contains
                xc(2) = sum(x(2,:,:,:)) / size(x(2,:,:,:))
                xc(3) = sum(x(3,:,:,:)) / size(x(3,:,:,:))
                end associate
-               write(fid,'(3(I0,1X),3(ES14.6,1X))') l, pos - this % lnPtr(l) + 1, e, xc
+               write(fid,'(3(I0,1X),3(ES14.6,1X))') l, pos - this % lnPtr(l) + 1, this % p_sem % mesh % elements(e) % globID, xc
             end do
          end do
          close(fid)

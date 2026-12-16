@@ -1337,6 +1337,7 @@ contains
 !  -----------------------------------------------------------------------------------------------
    subroutine AddWallModelBlocks(mesh, Matrix, lumped)
       use WallFunctionConnectivity, only: wallFaceID, wallFaceOppositeID, wallSideID
+      use PartitionedMeshClass    , only: mpi_partition
       implicit none
       type(HexMesh)  , intent(in)    :: mesh
       class(Matrix_t), intent(inout) :: Matrix
@@ -1381,6 +1382,7 @@ contains
          else
             sideC     = sideN
             colGlobID = eW % Connection(elSideWo) % globID
+            if ( mpi_partition % global2localeID(colGlobID) == 0 ) cycle   ! neighbour on another rank: not assembled
             NC        = eW % Connection(elSideWo) % Nxyz
          end if
 

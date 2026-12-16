@@ -16,14 +16,46 @@ sharing a 4-core machine), so they are comparable only roughly (±20 %).
 * Repeat the frozen vs rebuilt line runs 2-3 times each: the start-up transient varies by ~10 min between equivalent runs.
 * Stop the SER loop at round-off (the residual ratio stays ~0.99 and steps are rejected until the budget ends).
 * Why the in-run masked assembly gain (8.0 -> 7.7 s) is smaller than in one-step tests (9.7 -> 6.7 s).
-* Parallel / unstructured meshes (plan of 2026-12-15): (1) block Thomas [done, item 35]; (2) lines from mesh geometry
-  (face area / centroid distance, exit through the opposite face) + rank-local lines, cut at rank boundaries as fallback;
-  (3) parallel p=0 coarse level (PETSc MPIAIJ, GAMG block size 6); (4) line-aware METIS partitioning (lines contracted
-  to weighted vertices, METIS_PartGraphKway); (5) serial vs 2/4 ranks verification; (6) batched GPU line solves.
-* The non-LAPACK LuDecomp (DenseMatUtilities) picks pivots from not-yet-updated columns: check whether it affects
-  Block-Jacobi in builds without LAPACK.
+* Parallel / unstructured meshes (plan of 2026-12-15): (1) block Thomas [done, item 35]; (2) rank-local, wall-seeded lines [done, item 36;
+  Jacobian weights; geometric weights still needed for a line-aware partitioner];
+  (3) parallel p=0 coarse level (PETSc MPIAIJ, GAMG block size 6); (4) only if cut lines hurt: contiguous line-aware
+  partitions (offline renumbering with lines contiguous + SFC split points snapped to line ends, keeps the parallel HOPR
+  read) or a post-pass moving cut lines to the rank of their wall element (METIS); (5) serial vs 2/4 ranks verification; (6) batched GPU line solves.
+* LAPACK-free line factorization is 6x slower (explicit inverses, naive matmul): LU solves + faster dense kernels
+  (same kernels as the planned GPU batched module).
+* MPI: local preallocated CSR pattern for the line Jacobian (the non-preallocated assembly is ~2.5x slower).
 
 ## Summary of findings (latest first)
+
+### 36. LuDecomp fix; Block-Line in parallel with rank-local, wall-seeded lines (2026-12-16)
+* LuDecomp (DenseMatUtilities, used whenever HAS_LAPACK is not defined) chose each pivot from the not-yet-updated
+  column (row-by-row Doolittle). On 72 real flat-plate blocks (diagonal blocks and line Schur complements): element
+  growth up to 8e5, solve errors 3e-5 - 0.11 (LAPACK dgetrf: <= 1.2e-9). Replaced by a right-looking LU with partial
+  pivoting and the same storage/permutation convention (LUsolve unchanged): max error 1.5e-9 on the same blocks.
+  * The foundation library had not been recompiled since WITH_LAPACK was introduced (make does not track macros), so
+    all earlier Block-Jacobi runs used the faulty LU for the diagonal blocks. With an accurate LU one step at
+    dt = 5e-2 takes 27 GMRES iterations instead of 28 (small effect; the line solvers always called LAPACK directly).
+  * Build without LAPACK (clean build, no -DHAS_LAPACK): block Thomas self-test 2.3e-10 (was 3e4), 12 its as with
+    LAPACK; Block-Jacobi 27 its. But the factorization takes 17.8 s vs 3.0 s (explicit inverses + naive matmul): the
+    LAPACK-free path needs LU solves instead of inverses and a faster LU (column-oriented, row swaps).
+* Block-Line with MPI (lines never cross ranks): the Jacobian of the line preconditioner masks out MPI faces, the CSR
+  is assembled locally (non-preallocated path: the preallocated pattern uses global columns), the exact wall-model
+  block is skipped when the off-wall element is on another rank. Lines: (1) every element with a no-slip/wall-model
+  face starts a line through the opposite face, continued through opposite faces while the coupling across that face
+  is >= `line ratio` x every lateral one ("line wall seeding", default on); (2) greedy pass for the rest, now also
+  straight (a line leaves an element through the face opposite the one it entered). lines_<rank>.dat with global IDs.
+* M1, one Newton step at dt = 5e-2, SFC partitioning (contiguous file numbering = horizontal layers on M1, i.e. the
+  worst case: every wall column is cut, `figs/lines_ranks.png`):
+
+  | ranks | Block-Line GMRES its | longest line per rank | Block-Jacobi its |
+  |---|---|---|---|
+  | 1 | 12 (319 lines, 37 of 40 wall elements start lines) | 48 | 27 |
+  | 2 | 13 | 7 (wall rank) / 48 | 27 |
+  | 4 | 16 | 4 (wall rank) / 4 / 22 / 48 | 27 |
+
+  Self-test <= 1.7e-10 on every rank. Frozen lines work with MPI (3 steps on 4 ranks: 16/16/16 its). The local
+  non-preallocated assembly is slow (3.3-5.2 s per rank for 168 elements vs 6.5 s for 672 serial): a local
+  preallocated CSR pattern is needed.
 
 ### 35. Block Thomas line solver (2026-12-15)
 * `line solver = "thomas"` (default) / `"banded"`. Block LU along each line with partial pivoting inside each Schur
