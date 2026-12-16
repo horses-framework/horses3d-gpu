@@ -1,71 +1,13 @@
-!
-!////////////////////////////////////////////////////////////////////////
-!
-!      The Problem File contains user defined procedures
-!      that are used to "personalize" i.e. define a specific
-!      problem to be solved. These procedures include initial conditions,
-!      exact solutions (e.g. for tests), etc. and allow modifications 
-!      without having to modify the main code.
-!
-!      The procedures, *even if empty* that must be defined are
-!
-!      UserDefinedSetUp
-!      UserDefinedInitialCondition(mesh)
-!      UserDefinedPeriodicOperation(mesh)
-!      UserDefinedFinalize(mesh)
-!      UserDefinedTermination
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedStartup
-!
-!        --------------------------------
-!        Called before any other routines
-!        --------------------------------
-!
-            IMPLICIT NONE  
-         END SUBROUTINE UserDefinedStartup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedFinalSetup(mesh &
-#if defined(NAVIERSTOKES)
-                                        , thermodynamics_ &
-                                        , dimensionless_  &
-                                        , refValues_ & 
-#endif
-#if defined(CAHNHILLIARD)
-                                        , multiphase_ &
-#endif
-                                        )
-!
-!           ----------------------------------------------------------------------
-!           Called after the mesh is read in to allow mesh related initializations
-!           or memory allocations.
-!           ----------------------------------------------------------------------
-!
-            USE HexMeshClass
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            class(HexMesh)                      :: mesh
-#if defined(NAVIERSTOKES)
-            type(Thermodynamics_t), intent(in)  :: thermodynamics_
-            type(Dimensionless_t),  intent(in)  :: dimensionless_
-            type(RefValues_t),      intent(in)  :: refValues_
-#endif
-#if defined(CAHNHILLIARD)
-            type(Multiphase_t),     intent(in)  :: multiphase_
-#endif
-         END SUBROUTINE UserDefinedFinalSetup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
+#include "Includes.h"
+#define USER_DEFINED_INITIAL_CONDITION
+#define USER_DEFINED_FINALIZE
+#include "ProblemFileDefaults.h"
+
          subroutine UserDefinedInitialCondition(mesh &
 #if defined(NAVIERSTOKES)
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #if defined(CAHNHILLIARD)
                                         , multiphase_ &
@@ -117,10 +59,10 @@
                associate( nx => mesh % elements(eid) % nxyz(1), &
                           ny => mesh % elements(eid) % nxyz(2), &
                           nz => mesh % elements(eid) % nxyz(3) )
-               do k = 0, nz;  do j = 0, ny;  do i = 0, nx 
+               do k = 0, nz;  do j = 0, ny;  do i = 0, nx
                   x = mesh % elements(eID) % geom % x(:,i,j,k)
                   call VortexTransportInitialCondition(x, gamma, Mach, cv, q)
-                  mesh % elements(eid) % storage % q(:,i,j,k) = q 
+                  mesh % elements(eid) % storage % q(:,i,j,k) = q
                end do;        end do;        end do
                end associate
             end do
@@ -142,16 +84,16 @@
             real(kind=RP), parameter :: beta = 0.05_RP, R = 0.1_RP
             real(kind=RP), parameter :: AngleOfAttack = 0.0_RP
             real(kind=RP)            :: r2, rho, u, w, T, p
-            
+
             r2 = ((x(1) - XC)*(x(1) - XC) + (x(3) - ZC)*(x(3) - ZC)) / (R*R)
-         
+
             u =  (cos(AngleOfAttack) - Beta * (x(3) - ZC) / R * exp(-0.5_RP * r2))
             w =  (sin(AngleOfAttack) + Beta * (x(1) - XC) / R * exp(-0.5_RP * r2))
-             
+
             T = (1.0_RP - gamma * Mach * Mach * beta * beta / (2.0_RP * gamma * cv) * exp(-r2) )
             rho = T**cv
             p  = rho * T / (gamma * Mach * Mach)
-         
+
             q(1) = rho
             q(2) = rho * u
             q(3) = 0.0_RP
@@ -161,126 +103,13 @@
          end subroutine VortexTransportInitialCondition
 #endif
 
-#if defined(NAVIERSTOKES)
-         subroutine UserDefinedState1(x, t, nHat, Q, thermodynamics_, dimensionless_, refValues_)
 !
-!           -------------------------------------------------
-!           Used to define an user defined boundary condition
-!           -------------------------------------------------
-!
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)     :: x(NDIM)
-            real(kind=RP), intent(in)     :: t
-            real(kind=RP), intent(in)     :: nHat(NDIM)
-            real(kind=RP), intent(inout)  :: Q(NCONS)
-            type(Thermodynamics_t),    intent(in)  :: thermodynamics_
-            type(Dimensionless_t),     intent(in)  :: dimensionless_
-            type(RefValues_t),         intent(in)  :: refValues_
-         end subroutine UserDefinedState1
-
-         subroutine UserDefinedGradVars1(x, t, nHat, Q, U, GetGradients, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            use VariableConversion, only: GetGradientValues_f
-            implicit none
-            real(kind=RP), intent(in)          :: x(NDIM)
-            real(kind=RP), intent(in)          :: t
-            real(kind=RP), intent(in)          :: nHat(NDIM)
-            real(kind=RP), intent(in)          :: Q(NCONS)
-            real(kind=RP), intent(inout)       :: U(NGRAD)
-            procedure(GetGradientValues_f)     :: GetGradients
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedGradVars1
-
-         subroutine UserDefinedNeumann1(x, t, nHat, U_x, U_y, U_z)
-!
-!           --------------------------------------------------------
-!           Used to define a Neumann user defined boundary condition
-!           --------------------------------------------------------
-!
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)     :: x(NDIM)
-            real(kind=RP), intent(in)     :: t
-            real(kind=RP), intent(in)     :: nHat(NDIM)
-            real(kind=RP), intent(inout)  :: U_x(NGRAD)
-            real(kind=RP), intent(inout)  :: U_y(NGRAD)
-            real(kind=RP), intent(inout)  :: U_z(NGRAD)
-         end subroutine UserDefinedNeumann1
-#endif
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           ----------------------------------------------------------
-!           Called at the output interval to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-#if defined(NAVIERSTOKES)
-            use MonitorsClass
-#endif
-            IMPLICIT NONE
-            class(HexMesh)               :: mesh
-            real(kind=RP)                :: time
-            real(kind=RP)                :: dt
-#if defined(NAVIERSTOKES)
-            type(Monitor_t), intent(in) :: monitors
-#else
-            logical, intent(in) :: monitors
-#endif
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-#if defined(NAVIERSTOKES)
-         subroutine UserDefinedSourceTermNS(x, Q, time, S, thermodynamics_, dimensionless_, refValues_)
-!
-!           --------------------------------------------
-!           Called to apply source terms to the equation
-!           --------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            real(kind=RP),             intent(in)  :: x(NDIM)
-            real(kind=RP),             intent(in)  :: Q(NCONS)
-            real(kind=RP),             intent(in)  :: time
-            real(kind=RP),             intent(inout) :: S(NCONS)
-            type(Thermodynamics_t),    intent(in)  :: thermodynamics_
-            type(Dimensionless_t),     intent(in)  :: dimensionless_
-            type(RefValues_t),         intent(in)  :: refValues_
-!
-!           Usage example
-!           -------------
-!           S(:) = x(1) + x(2) + x(3) + time
-            S    = 0.0_RP
-   
-         end subroutine UserDefinedSourceTermNS
-#endif
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #if defined(NAVIERSTOKES)
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #if defined(CAHNHILLIARD)
                                                     , multiphase_ &
 #endif
@@ -356,7 +185,7 @@
                do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
                   x = mesh % elements(eID) % geom % x(:,i,j,k)
                   call VortexTransportInitialCondition(x, gamma, Mach, cv, q)
-      
+
                   localError = abs(q - e % storage % Q(:,i,j,k))
 
                   do eq = 1, 5
@@ -366,7 +195,7 @@
                end associate
             end do
             end associate
-   
+
             call initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
@@ -440,7 +269,7 @@
                                msg           = "Entropy")
 
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -449,24 +278,13 @@
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 
 #endif
          END SUBROUTINE UserDefinedFinalize
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-      SUBROUTINE UserDefinedTermination
-!
-!        -----------------------------------------------
-!        Called at the end of the main driver after 
-!        everything else is done.
-!        -----------------------------------------------
-!
-         IMPLICIT NONE  
-      END SUBROUTINE UserDefinedTermination
       

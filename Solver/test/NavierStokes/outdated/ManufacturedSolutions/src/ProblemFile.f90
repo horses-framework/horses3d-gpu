@@ -1,66 +1,24 @@
-!
-!////////////////////////////////////////////////////////////////////////
-!
-!      The Problem File contains user defined procedures
-!      that are used to "personalize" i.e. define a specific
-!      problem to be solved. These procedures include initial conditions,
-!      exact solutions (e.g. for tests), etc. and allow modifications 
-!      without having to modify the main code.
-!
-!      The procedures, *even if empty* that must be defined are
-!
-!      UserDefinedSetUp
-!      UserDefinedInitialCondition(mesh)
-!      UserDefinedPeriodicOperation(mesh)
-!      UserDefinedFinalize(mesh)
-!      UserDefinedTermination
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
+#include "Includes.h"
+#define USER_DEFINED_INITIAL_CONDITION
+#define USER_DEFINED_FINALIZE
+#include "ProblemFileDefaults.h"
+
       MODULE UserDefinedDataStorage
          USE SMConstants
-         IMPLICIT NONE 
-         REAL(KIND=RP) :: rad0, f, h 
+         IMPLICIT NONE
+         REAL(KIND=RP) :: rad0, f, h
       END MODULE UserDefinedDataStorage
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
 MODULE UserDefinedFunctions
    USE SMConstants
    IMPLICIT NONE
-   
+
    CHARACTER(LEN=LINE_LENGTH) :: ManSolType
 !
-!     ========      
+!     ========
       CONTAINS
 !     ========
 !
-         SUBROUTINE UserDefinedStartup  
-!
-!        --------------------------------
-!        Called before any other routines
-!        --------------------------------
-!
-            IMPLICIT NONE  
-         END SUBROUTINE UserDefinedStartup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedFinalSetup(sem, controlVariables)
-!
-!           ----------------------------------------------------------------------
-!           Called after the mesh is read in to allow mesh related initializations
-!           or memory allocations.
-!           ----------------------------------------------------------------------
-!
-            USE DGSEMClass
-            IMPLICIT NONE
-            CLASS(DGSem)             :: sem
-            class(FTValueDictionary) :: controlVariables
-         END SUBROUTINE UserDefinedFinalSetup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedInitialCondition(sem, controlVariables)
 !
 !           ------------------------------------------------
@@ -72,7 +30,7 @@ MODULE UserDefinedFunctions
             USE PhysicsStorage
             USE BoundaryConditionFunctions
             IMPLICIT NONE
-            
+
             TYPE(DGSem)                :: sem
             class(FTValueDictionary)   :: controlVariables
             !----------------------------------------------
@@ -86,8 +44,7 @@ MODULE UserDefinedFunctions
             END INTERFACE
             PROCEDURE(GaussianPerturbSub), POINTER :: GaussianPerturb
             INTEGER                    :: i, j, k, eID
-            
-            
+
             ManSolType = controlVariables % StringValueForKey("manufactured solution",LINE_LENGTH)
             SELECT CASE (ManSolType)
                CASE('3D')
@@ -98,19 +55,19 @@ MODULE UserDefinedFunctions
                   print*, 'ERROR: Not recognized manufactured solution type "', TRIM(ManSolType), '"'
                   error stop
             END SELECT
-            
+
             DO eID = 1, SIZE(sem % mesh % elements)
                DO k = 0, sem % mesh % elements(eID) % Nxyz(3)
                   DO j = 0, sem % mesh % elements(eID) % Nxyz(2)
                      DO i = 0, sem % mesh % elements(eID) % Nxyz(1)
                         CALL ManufacturedSolutionState( sem % mesh % elements(eID) % geom % x(:,i,j,k), 0.0_RP, &
                                                sem % mesh % elements(eID) % Q(i,j,k,1:N_EQN) )    !ZeroFlowState !ManufacturedSolutionState !UniformFlowState
-                        
+
                         CALL GaussianPerturb (sem % mesh % elements(eID) % geom % x(:,i,j,k),  &
-                                              sem % mesh % elements(eID) % Q(i,j,k,1:N_EQN)) 
+                                              sem % mesh % elements(eID) % Q(i,j,k,1:N_EQN))
                      END DO
                   END DO
-               END DO 
+               END DO
 !
 !              -------------------------------------------------
 !              Perturb mean flow in the expectation that it will
@@ -118,29 +75,11 @@ MODULE UserDefinedFunctions
 !              -------------------------------------------------
 !
 !~                sem % mesh % elements(eID) % Q(3,3,1,1) = 1.05_RP*sem % mesh % elements(eID) % Q(3,3,1,1)
-               
-            END DO 
-            
+
+            END DO
+
          END SUBROUTINE UserDefinedInitialCondition
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedPeriodicOperation(sem, time)
-!
-!           ----------------------------------------------------------
-!           Called at the output interval to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            USE DGSEMClass
-            IMPLICIT NONE
-            CLASS(DGSem)  :: sem
-            REAL(KIND=RP) :: time
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalize(sem, time)
             USE Physics
             USE FTAssertions
@@ -173,7 +112,7 @@ MODULE UserDefinedFunctions
             LOGICAL                            :: success
 !
 !           -----------------------------------------------------------------------------------------
-!           Expected solutions. 
+!           Expected solutions.
 !           front 0.0 manufacturedsol
 !           back 0.0 manufacturedsol
 !           bottom 0.0 manufacturedsol   / freeslipWall
@@ -181,7 +120,6 @@ MODULE UserDefinedFunctions
 !           left 0.0 manufacturedsol
 !           right 0.0 manufacturedsol
 !           -----------------------------------------------------------------------------------------
-!
 !
 !           ------------------------------------------------
 !           Expected Solutions:
@@ -192,7 +130,7 @@ MODULE UserDefinedFunctions
             INTEGER        :: iterations
             REAL(KIND=RP)  :: residuals
 !
-            
+
             IF ( sem % maxResidual < 1.D-10 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution, only checks that the residual converges to the expected value."
@@ -201,25 +139,13 @@ MODULE UserDefinedFunctions
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
-            
+
          END SUBROUTINE UserDefinedFinalize
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-      SUBROUTINE UserDefinedTermination
-!
-!        -----------------------------------------------
-!        Called at the end of the main driver after 
-!        everything else is done.
-!        -----------------------------------------------
-!
-         IMPLICIT NONE  
-      END SUBROUTINE UserDefinedTermination
-      
-END MODULE UserDefinedFunctions
 
+END MODULE UserDefinedFunctions

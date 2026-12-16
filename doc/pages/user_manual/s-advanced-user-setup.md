@@ -13,7 +13,7 @@ Advanced users can have additional control over a simulation without having to m
 
 - UserDefinedInitialCondition: called to set the initial condition for the flow. By default it sets an uniform initial condition, but the user can change it.
 
-- UserDefinedState1, UserDefinedNeumann: Used to define an user-defined boundary condition.
+- UserDefinedState1, UserDefinedGradVars1, UserDefinedNeumann1: Used to define an user-defined boundary condition.
 
 - UserDefinedPeriodicOperation: Called before every time-step to allow periodic operations to be performed.
 
@@ -22,6 +22,20 @@ Advanced users can have additional control over a simulation without having to m
 - UserDefinedFinalize: Called after the solution computed to allow, for example error tests to be performed.
 
 - UserDefinedTermination: Called at the end of the main driver after everything else is done.
+
+The default implementation of all the routines is in *ProblemFileDefaults.h* (`Solver/src/libs/problemfile`, installed in `Solver/include`). A problem file only defines the routines it changes: for each of them, it defines the corresponding macro before including *ProblemFileDefaults.h*, which then skips its default version. The macros are `USER_DEFINED_STARTUP`, `USER_DEFINED_FINAL_SETUP`, `USER_DEFINED_INITIAL_CONDITION`, `USER_DEFINED_STATE1`, `USER_DEFINED_GRADVARS1`, `USER_DEFINED_NEUMANN1`, `USER_DEFINED_PERIODIC_OPERATION`, `USER_DEFINED_SOURCE_TERM_NS`, `USER_DEFINED_FINALIZE` and `USER_DEFINED_TERMINATION`. For example, a problem file with its own initial condition:
+
+```fortran
+#include "Includes.h"
+#define USER_DEFINED_INITIAL_CONDITION
+#include "ProblemFileDefaults.h"
+
+   subroutine UserDefinedInitialCondition(mesh, thermodynamics_, dimensionless_, refValues_)
+      ...
+   end subroutine UserDefinedInitialCondition
+```
+
+The default versions in *ProblemFileDefaults.h* are a good starting point for a new routine. The test cases (`Solver/test`) contain many examples.
 
 
 ## Compiling the Problem File

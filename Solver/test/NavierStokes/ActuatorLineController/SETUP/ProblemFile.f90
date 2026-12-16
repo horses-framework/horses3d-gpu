@@ -1,29 +1,10 @@
-!
-!////////////////////////////////////////////////////////////////////////
-!
-!      ProblemFile.f90
-!      Created: June 26, 2015 at 8:47 AM 
-!      By: David Kopriva  
-!
-!      The Problem File contains user defined procedures
-!      that are used to "personalize" i.e. define a specific
-!      problem to be solved. These procedures include initial conditions,
-!      exact solutions (e.g. for tests), etc. and allow modifications 
-!      without having to modify the main code.
-!
-!      The procedures, *even if empty* that must be defined are
-!
-!      UserDefinedSetUp
-!      UserDefinedInitialCondition(mesh)
-!      UserDefinedPeriodicOperation(mesh)
-!      UserDefinedFinalize(mesh)
-!      UserDefinedTermination
-!
-!//////////////////////////////////////////////////////////////////////// 
-!
-!
-!//////////////////////////////////////////////////////////////////////// 
-!
+#include "Includes.h"
+#define USER_DEFINED_FINAL_SETUP
+#define USER_DEFINED_INITIAL_CONDITION
+#define USER_DEFINED_STATE1
+#define USER_DEFINED_FINALIZE
+#include "ProblemFileDefaults.h"
+
 Module oscarAbl  !
     use smconstants
     Implicit None
@@ -46,15 +27,15 @@ Module oscarAbl  !
 !
     Subroutine initialize_abl()
         Implicit None
-    
+
         ! this must match the control file definitons
         kappa    = 0.41_RP
         zRef     = 119.0_RP
         z0       = 0.0002_RP ! wall roughness for sea or lakes according to "BCA Green Mark for Residential Buildings: Technical Guide and Requirements. 2016." Available at https://www1.bca.gov.sg/docs/default-source/docs-corp-buildsg/sustainability/gm-rb-2016-technical-guide-_rev010120.pdf
         d        = 0.0_RP       ! wall displacement
-        
+
         u_zRef = LinearInterpolate(0.0_RP, timeArray, windSpeedArray) ! wind speed at reference height for time = 0.0
-        uStar = u_star(u_zRef, kappa, zRef, z0, d)        
+        uStar = u_star(u_zRef, kappa, zRef, z0, d)
 
         z_change = 325.00_RP
         eps = 0.001_RP
@@ -73,9 +54,9 @@ Module oscarAbl  !
         real(kind=RP) :: uStar
         real(kind=RP) :: d ! plane displacement
 
-        uStar = (u_zRef*kappa) / log( (zRef - d + z0) / z0 )        
+        uStar = (u_zRef*kappa) / log( (zRef - d + z0) / z0 )
     End Function u_star
-!    
+!
     Function u_abl(z,uStar,kappa,d,z0) result(u_log)
         Implicit None
         real(kind=RP) :: z ! normal distance to wall
@@ -104,7 +85,7 @@ Module oscarAbl  !
             else
                 ! blend smooth with non zero gradient
                 u_z = u_abl(z_change, uStar, kappa, d, z0) + 0.5_RP*m*(z**2-z_change**2) + b*(z-z_change)
-            end if 
+            end if
     End Function get_velocity_at_height
 
     FUNCTION LinearInterpolate(x, xArray, yArray) RESULT(y)
@@ -113,7 +94,7 @@ Module oscarAbl  !
         REAL(kind=RP), DIMENSION(:), INTENT(IN) :: yArray  ! Array of y values (e.g., wind speed values)
         REAL(kind=RP) :: y                            ! Interpolated y value
         INTEGER :: i
-    
+
         ! Ensure x is within the range of xArray
         IF (x <= xArray(1)) THEN
            y = yArray(1)
@@ -122,7 +103,7 @@ Module oscarAbl  !
            y = yArray(SIZE(yArray))
            RETURN
         END IF
-    
+
         ! Find the interval [xArray(i), xArray(i+1)] where x lies
         DO i = 1, SIZE(xArray) - 1
            IF (x >= xArray(i) .AND. x <= xArray(i+1)) THEN
@@ -134,24 +115,11 @@ Module oscarAbl  !
 !
 End Module oscarAbl
 !
-!//////////////////////////////////////////////////////////////////////// 
-!
-         SUBROUTINE UserDefinedStartup
-!
-!        --------------------------------
-!        Called before any other routines
-!        --------------------------------
-!
-            IMPLICIT NONE  
-         END SUBROUTINE UserDefinedStartup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalSetup(mesh &
 #if defined(NAVIERSTOKES)
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #if defined(CAHNHILLIARD)
                                         , multiphase_ &
@@ -185,13 +153,11 @@ End Module oscarAbl
 #endif
          END SUBROUTINE UserDefinedFinalSetup
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
          subroutine UserDefinedInitialCondition(mesh &
 #if defined(NAVIERSTOKES)
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #if defined(CAHNHILLIARD)
                                         , multiphase_ &
@@ -209,8 +175,6 @@ End Module oscarAbl
             use hexmeshclass
             use fluiddata
             use oscarAbl
-#if defined(NAVIERSTOKES)
-#endif
             implicit none
             class(hexmesh)                      :: mesh
 #if defined(NAVIERSTOKES)
@@ -227,27 +191,27 @@ End Module oscarAbl
 !           ---------------
 !
 #if defined(NAVIERSTOKES)
-            real(kind=RP) :: x(3)        
+            real(kind=RP) :: x(3)
             INTEGER       :: i, j, k, eID
             real(kind=RP) :: rho , u , v , w , p
             real(kind=RP) :: rho_0, p_0, uDim, zDim
             real(kind=RP) :: Lr ! reference length
             integer       :: Nx, Ny, Nz
-            
-            rho_0 = 1.0_RP 
+
+            rho_0 = 1.0_RP
             p_0   = 1.0_RP
             Lr    = 1.0_RP  ! in m, must match with the actual used in the control file
 
             associate( gamma   => thermodynamics_ % gamma , &
                        gammaM2 => dimensionless_ % gammaM2, &
-                       uref    => refValues_ % V) 
+                       uref    => refValues_ % V)
             do eID = 1, size(mesh % elements)
                Nx = mesh % elements(eID) % Nxyz(1)
                Ny = mesh % elements(eID) % Nxyz(2)
                Nz = mesh % elements(eID) % Nxyz(3)
 
-               do k = 0, Nz   ;  do j = 0, Ny   ;  do i = 0, Nx 
-                  
+               do k = 0, Nz   ;  do j = 0, Ny   ;  do i = 0, Nx
+
                   x = mesh % elements(eID) % geom % x(:,i,j,k)
 
                   ! Warining: I assume here that the normal direction is the z one, ie x(3)
@@ -259,22 +223,22 @@ End Module oscarAbl
                   u   =  uDim / uref
                   v   =  0.0_RP
                   w   =  0.0_RP
-                  p   =  p_0 / ( gammaM2 ) 
+                  p   =  p_0 / ( gammaM2 )
 
                   mesh % elements(eID) % storage % Q(1,i,j,k) = rho
                   mesh % elements(eID) % storage % Q(2,i,j,k) = rho*u
                   mesh % elements(eID) % storage % Q(3,i,j,k) = rho*v
                   mesh % elements(eID) % storage % Q(4,i,j,k) = rho*w
                   mesh % elements(eID) % storage % Q(5,i,j,k) = p / (gamma - 1.0_RP) + 0.5_RP * rho * (u*u + v*v + w*w)
-                  
+
                end do         ;  end do         ;  end do
-               
+
             end do
             end associate
 
             contains
 
-#endif            
+#endif
          end subroutine UserDefinedInitialCondition
 #if defined(NAVIERSTOKES)
          subroutine UserDefinedState1(x, t, nHat, Q, thermodynamics_, dimensionless_, refValues_)
@@ -306,11 +270,11 @@ End Module oscarAbl
 #if defined(_HAS_MPI_)
             integer        :: irank, ierr
 #endif
-            
+
             associate( gamma   => thermodynamics_ % gamma , &
                        gammaM2 => dimensionless_ % gammaM2, &
-                       uref    => refValues_ % V) 
-                rho_0 = 1.0_RP 
+                       uref    => refValues_ % V)
+                rho_0 = 1.0_RP
                 p_0   = 1.0_RP
                 Lr    = 1.0_RP  ! in m, must match with the actual used in the control file
                 ! Warining: I assume here that the normal direction is the z one, ie x(3)
@@ -325,7 +289,7 @@ End Module oscarAbl
                 u   =  uDim / uref
                 v   =  0.0_RP
                 w   =  0.0_RP
-                p   =  p_0 / ( gammaM2 ) 
+                p   =  p_0 / ( gammaM2 )
 
                 Q(1) = rho
                 Q(2) = rho*u
@@ -343,104 +307,14 @@ End Module oscarAbl
 
          end subroutine UserDefinedState1
 
-         subroutine UserDefinedGradVars1(x, t, nHat, Q, U, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)          :: x(NDIM)
-            real(kind=RP), intent(in)          :: t
-            real(kind=RP), intent(in)          :: nHat(NDIM)
-            real(kind=RP), intent(in)          :: Q(NCONS)
-            real(kind=RP), intent(inout)       :: U(NGRAD)
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedGradVars1
-
-         subroutine UserDefinedNeumann1(x, t, nHat, Q, U_x, U_y, U_z, flux, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)    :: x(NDIM)
-            real(kind=RP), intent(in)    :: t
-            real(kind=RP), intent(in)    :: nHat(NDIM)
-            real(kind=RP), intent(in)    :: Q(NCONS)
-            real(kind=RP), intent(in)    :: U_x(NGRAD)
-            real(kind=RP), intent(in)    :: U_y(NGRAD)
-            real(kind=RP), intent(in)    :: U_z(NGRAD)
-            real(kind=RP), intent(inout) :: flux(NCONS)
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedNeumann1
 #endif
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           -------------------------------------------------------------------------
-!           Called before every time-step to allow periodic operations to be performed
-!           Here:
-!              * Reading mean momentum/velocity in the volume
-!              * Obtaining fTurbulentChannel according to it
-!           -------------------------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-#if defined(NAVIERSTOKES)
-            use MonitorsClass
-#endif
-            IMPLICIT NONE
-            !-arguments---------------------------------------------------
-            CLASS(HexMesh)               :: mesh
-            real(kind=RP)                :: time
-            real(kind=RP)                :: dt
-#if defined(NAVIERSTOKES)
-            type(Monitor_t), intent(in) :: monitors
-#else
-            logical, intent(in) :: monitors
-#endif
-#if defined(NAVIERSTOKES)
-#endif
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-#if defined(NAVIERSTOKES)
-         subroutine UserDefinedSourceTermNS(x, Q, time, S, thermodynamics_, dimensionless_, refValues_) ! , Q, dt
-!
-!           --------------------------------------------
-!           Called to apply source terms to the equation
-!           --------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            !-arguments--------------------------------------------------
-            real(kind=RP),             intent(in)  :: x(NDIM)
-            real(kind=RP),             intent(in)  :: Q(NCONS)
-            real(kind=RP),             intent(in)  :: time
-            real(kind=RP),             intent(out) :: S(NCONS)
-            type(Thermodynamics_t),    intent(in)  :: thermodynamics_
-            type(Dimensionless_t),     intent(in)  :: dimensionless_
-            type(RefValues_t),         intent(in)  :: refValues_
-            
-         end subroutine UserDefinedSourceTermNS
-#endif
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #if defined(NAVIERSTOKES)
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #if defined(CAHNHILLIARD)
                                                     , multiphase_ &
 #endif
@@ -476,7 +350,6 @@ End Module oscarAbl
             real(kind=RP),             intent(in) :: elapsedTime
             real(kind=RP),             intent(in) :: CPUTime
 
-
 !
 !           ---------------
 !           Local variables
@@ -495,13 +368,12 @@ End Module oscarAbl
 !           --------------------------------------------------
 !
 #if defined(NAVIERSTOKES)
-  
+
             real(kind=RP), parameter :: residuals(5) = [ 1.0080719192306057E-04_RP,&
                                                          6.4849063073696856E-03_RP,&
                                                          1.3641651819972784E-03_RP,&
                                                          3.1145069351486703E-03_RP,&
                                                          2.2527522885979795E-01_RP]
-        
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
@@ -532,7 +404,7 @@ End Module oscarAbl
                                msg           = "Energy residual")
 
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
                WRITE(6,*) "This test case has no expected solution yet, only checks the residual after 100 iterations."
@@ -540,24 +412,12 @@ End Module oscarAbl
                WRITE(6,*) testName, " ... Failed"
                WRITE(6,*) "NOTE: This test is dependant on the external controller used."
                 error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 #endif
          END SUBROUTINE UserDefinedFinalize
 
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-      SUBROUTINE UserDefinedTermination
-!
-!        -----------------------------------------------
-!        Called at the end of the main driver after 
-!        everything else is done.
-!        -----------------------------------------------
-!
-         IMPLICIT NONE  
-      END SUBROUTINE UserDefinedTermination
-      

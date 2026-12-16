@@ -1,51 +1,22 @@
-!
-!////////////////////////////////////////////////////////////////////////
-!
-!      The Problem File contains user defined procedures
-!      that are used to "personalize" i.e. define a specific
-!      problem to be solved. These procedures include initial conditions,
-!      exact solutions (e.g. for tests), etc. and allow modifications 
-!      without having to modify the main code.
-!
-!      The procedures, *even if empty* that must be defined are
-!
-!      UserDefinedSetUp
-!      UserDefinedInitialCondition(mesh)
-!      UserDefinedPeriodicOperation(mesh)
-!      UserDefinedFinalize(mesh)
-!      UserDefinedTermination
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-!#include "Includes.h"
+#include "Includes.h"
+#define USER_DEFINED_FINAL_SETUP
+#define USER_DEFINED_INITIAL_CONDITION
+#define USER_DEFINED_STATE1
+#define USER_DEFINED_FINALIZE
+#include "ProblemFileDefaults.h"
+
       MODULE UserDefinedDataStorage
          USE SMConstants
-         IMPLICIT NONE 
-         REAL(KIND=RP) :: rad0, f, h 
+         IMPLICIT NONE
+         REAL(KIND=RP) :: rad0, f, h
       END MODULE UserDefinedDataStorage
 
-         SUBROUTINE UserDefinedStartup
 !
-!        --------------------------------
-!        Called before any other routines
-!        --------------------------------
-!
-            use SMConstants
-            IMPLICIT NONE  
-!#if (!defined(NAVIERSTOKES))
-!            print*, "This test case only works with NS"
-!            !errorMessage(STD_OUT)
-!            error stop
-!#endif
-         END SUBROUTINE UserDefinedStartup
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalSetup(mesh &
 #if defined(NAVIERSTOKES)
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #if defined(CAHNHILLIARD)
                                         , multiphase_ &
@@ -92,7 +63,7 @@
                rad = SQRT(x(1)**2 + x(2)**2)
                rad0  = MIN(rad0, rad)
             END DO
-            
+
             f = sqrtGamma*rad0*mach
             h = GAMMA *(1.0_RP/gammaMinus1Div2 + mach**2)
 
@@ -101,13 +72,11 @@
 
          END SUBROUTINE UserDefinedFinalSetup
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
          subroutine UserDefinedInitialCondition(mesh &
 #if defined(NAVIERSTOKES)
                                         , thermodynamics_ &
                                         , dimensionless_  &
-                                        , refValues_ & 
+                                        , refValues_ &
 #endif
 #if defined(CAHNHILLIARD)
                                         , multiphase_ &
@@ -154,11 +123,11 @@
                         CALL pointSourceFlowSolution( mesh % elements(eID) % geom % x(:,i,j,k), &
                                                       mesh % elements(eID) % storage % Q(:,i,j,k), success, &
                                                       thermodynamics_, dimensionless_, refValues_)
-                        IF(.NOT. success) error stop "Unable to compute initial condition"       
+                        IF(.NOT. success) error stop "Unable to compute initial condition"
                      END DO
                   END DO
-               END DO 
-            END DO 
+               END DO
+            END DO
 #endif
 
          end subroutine UserDefinedInitialCondition
@@ -182,117 +151,23 @@
             type(RefValues_t),         intent(in)  :: refValues_
 !
 !           ---------------
-!           Local variables            
+!           Local variables
 !           ---------------
 !
             logical  :: success
 #if defined(NAVIERSTOKES) & (!defined(SPALARTALMARAS))
             call pointSourceFlowSolution(x, Q, success, thermodynamics_, dimensionless_, refValues_)
-#endif 
+#endif
          end subroutine UserDefinedState1
 
-         subroutine UserDefinedGradVars1(x, t, nHat, Q, U, GetGradients, thermodynamics_, dimensionless_, refValues_)
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            use VariableConversion, only: GetGradientValues_f
-            implicit none
-            real(kind=RP), intent(in)          :: x(NDIM)
-            real(kind=RP), intent(in)          :: t
-            real(kind=RP), intent(in)          :: nHat(NDIM)
-            real(kind=RP), intent(in)          :: Q(NCONS)
-            real(kind=RP), intent(inout)       :: U(NGRAD)
-            procedure(GetGradientValues_f)     :: GetGradients
-            type(Thermodynamics_t), intent(in) :: thermodynamics_
-            type(Dimensionless_t),  intent(in) :: dimensionless_
-            type(RefValues_t),      intent(in) :: refValues_
-         end subroutine UserDefinedGradVars1
-
-         subroutine UserDefinedNeumann1(x, t, nHat, U_x, U_y, U_z)
-!
-!           --------------------------------------------------------
-!           Used to define a Neumann user defined boundary condition
-!           --------------------------------------------------------
-!
-            use SMConstants
-            use PhysicsStorage
-            use FluidData
-            implicit none
-            real(kind=RP), intent(in)     :: x(NDIM)
-            real(kind=RP), intent(in)     :: t
-            real(kind=RP), intent(in)     :: nHat(NDIM)
-            real(kind=RP), intent(inout)  :: U_x(NGRAD)
-            real(kind=RP), intent(inout)  :: U_y(NGRAD)
-            real(kind=RP), intent(inout)  :: U_z(NGRAD)
-         end subroutine UserDefinedNeumann1
 #endif
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-         SUBROUTINE UserDefinedPeriodicOperation(mesh, time, dt, Monitors)
-!
-!           ----------------------------------------------------------
-!           Called at the output interval to allow periodic operations
-!           to be performed
-!           ----------------------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use UserDefinedDataStorage
-#if defined(NAVIERSTOKES)
-            use MonitorsClass
-#endif
-            IMPLICIT NONE
-            class(HexMesh)               :: mesh
-            real(kind=RP)                :: time
-            real(kind=RP)                :: dt
-#if defined(NAVIERSTOKES)
-            type(Monitor_t), intent(in) :: monitors
-#else
-            logical, intent(in) :: monitors
-#endif
-            
-         END SUBROUTINE UserDefinedPeriodicOperation
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
-#if defined(NAVIERSTOKES)
-         subroutine UserDefinedSourceTermNS(x, Q, time, S, thermodynamics_, dimensionless_, refValues_)
-!
-!           --------------------------------------------
-!           Called to apply source terms to the equation
-!           --------------------------------------------
-!
-            use SMConstants
-            USE HexMeshClass
-            use UserDefinedDataStorage
-            use PhysicsStorage
-            use FluidData
-            IMPLICIT NONE
-            real(kind=RP),             intent(in)  :: x(NDIM)
-            real(kind=RP),             intent(in)  :: Q(NCONS)
-            real(kind=RP),             intent(in)  :: time
-            real(kind=RP),             intent(inout) :: S(NCONS)
-            type(Thermodynamics_t),    intent(in)  :: thermodynamics_
-            type(Dimensionless_t),     intent(in)  :: dimensionless_
-            type(RefValues_t),         intent(in)  :: refValues_
-!
-!           Usage example
-!           -------------
-!           S(:) = x(1) + x(2) + x(3) + time
-            S    = 0.0_RP
-   
-         end subroutine UserDefinedSourceTermNS
-#endif
-!
-!//////////////////////////////////////////////////////////////////////// 
-! 
          SUBROUTINE UserDefinedFinalize(mesh, time, iter, maxResidual &
 #if defined(NAVIERSTOKES)
                                                     , thermodynamics_ &
                                                     , dimensionless_  &
-                                                    , refValues_ & 
-#endif   
+                                                    , refValues_ &
+#endif
 #if defined(CAHNHILLIARD)
                                                     , multiphase_ &
 #endif
@@ -349,7 +224,7 @@
                   USE SMConstants
                   USE PhysicsStorage
                   use FluidData
-                  IMPLICIT NONE  
+                  IMPLICIT NONE
                   REAL(KIND=RP) :: x(3)
                   REAL(KIND=RP) :: Q(NCONS)
                   LOGICAL       :: success
@@ -361,9 +236,8 @@
 #endif
 !
 !           -----------------------------------------------------------------------------------------
-!           Expected solutions. Inflow/Outflow on all boundaries 
+!           Expected solutions. Inflow/Outflow on all boundaries
 !           -----------------------------------------------------------------------------------------
-!
 !
 !           ------------------------------------------------
 !           Expected Solutions: Wall conditions on the sides
@@ -381,10 +255,10 @@
 #if defined(NAVIERSTOKES) &(!(SPALARTALMARAS))
 !
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order
-            
+
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
-            
+
             CALL FTAssertEqual(expectedValue = iterations(N), &
                                actualValue   =  iter, &
                                msg           = "Number of time steps to tolerance")
@@ -392,9 +266,9 @@
                                actualValue   = maxResidual, &
                                tol           = 1.d-3, &
                                msg           = "Final maximum residual")
-            
+
             ALLOCATE(QExpected(NCONS,0:N,0:N,0:N))
-            
+
             maxError = 0.0_RP
             DO eID = 1, SIZE(mesh % elements)
                DO k = 0, mesh % elements(eID) % Nxyz(3)
@@ -412,10 +286,9 @@
                                actualValue   = maxError, &
                                tol           = 1.d-5, &
                                msg           = "Maximum error")
-            
-            
+
             CALL sharedManager % summarizeAssertions(title = testName,iUnit = 6)
-   
+
             IF ( sharedManager % numberOfAssertionFailures() == 0 )     THEN
                WRITE(6,*) testName, " ... Passed"
             ELSE
@@ -423,26 +296,15 @@
                WRITE(6,*) "NOTE: Failure is expected when the max eigenvalue procedure is changed."
                WRITE(6,*) "      If that is done, re-compute the expected values and modify this procedure"
                error stop 99
-            END IF 
+            END IF
             WRITE(6,*)
-            
+
             CALL finalizeSharedAssertionsManager
             CALL detachSharedAssertionsManager
 #endif
 
          END SUBROUTINE UserDefinedFinalize
 !
-!//////////////////////////////////////////////////////////////////////// 
-! 
-      SUBROUTINE UserDefinedTermination
-!
-!        -----------------------------------------------
-!        Called at the end of the main driver after 
-!        everything else is done.
-!        -----------------------------------------------
-!
-         IMPLICIT NONE  
-      END SUBROUTINE UserDefinedTermination
 #if defined(NAVIERSTOKES) & (!(SPALARTALMARAS))
    SUBROUTINE pointSourceFlowSolution(x, Q, success, thermodynamics_, &
                                                      dimensionless_, &
@@ -451,7 +313,7 @@
       USE SMConstants
       USE PhysicsStorage
       use FluidData
-      IMPLICIT NONE  
+      IMPLICIT NONE
 !
 !           ---------
 !           Arguments
@@ -470,7 +332,7 @@
 !
       REAL(KIND=RP)                         :: tggm1, fr, rho, ff, ffp, delt
       REAL(KIND=RP)                         :: p, velocity, u, v, qq
-      
+
       REAL(KIND=RP)                         :: tol
       CHARACTER(LEN=STRING_CONSTANT_LENGTH) :: msg
       INTEGER                               :: k
@@ -486,7 +348,7 @@
 !
       associate( gammaMinus1 => thermodynamics_ % gammaMinus1, &
                  gamma => thermodynamics_ % gamma, &
-                 Mach => dimensionless_ % Mach ) 
+                 Mach => dimensionless_ % Mach )
 
       success = .TRUE.
       tol   = 100.0_RP*EPSILON(1.0_RP)
@@ -496,7 +358,7 @@
 !     -------------------------------------
 !     Get an initial guess for the solution
 !     -------------------------------------
-!      
+!
       IF(mach < 1.0_RP)     THEN
          rho = gammaMinus1/(4._RP*gamma)*(h + SQRT(h*h - 4._RP*fr))
       ELSE
@@ -511,13 +373,13 @@
 !     ---------------
 !
       DO k = 1,15
-      
+
          ff   = tggm1*rho**gammaMinus1 + fr/rho**2 - h
          ffp  = 2._RP*gamma*rho**(gamma-2._RP) - 2._RP*fr/rho
          delt = -ff/ffp
-         
+
          IF( abs(delt) <= tol)     EXIT
-         
+
          rho = rho + delt
       END DO
 
@@ -533,7 +395,7 @@
 !     ---------------
 !
       Q(1) = rho
-      u    = x(1)*f/rho/(x(1)*x(1) + x(2)*x(2)) 
+      u    = x(1)*f/rho/(x(1)*x(1) + x(2)*x(2))
       v    = x(2)*f/rho/(x(1)*x(1) + x(2)*x(2))
       Q(2) = rho*u
       Q(3) = rho*v
@@ -542,7 +404,7 @@
       Q(5) = p/gammaMinus1 + 0.5_RP*rho*(u**2 + v**2)
 
       end associate
-      
+
    END SUBROUTINE pointSourceFlowSolution
 #endif
 !
