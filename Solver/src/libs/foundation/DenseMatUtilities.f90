@@ -317,8 +317,14 @@ MODULE DenseMatUtilities
 !  Local Variables
 !  ---------------
 !
-   INTEGER                 ::  k,i,j,n,kmax,temp
+   INTEGER                 ::  k,i,n,kmax,temp
    INTEGER, DIMENSION(dim) :: p
+   REAL(KIND=RP)           ::  amax
+!
+!  Right-looking LU with partial pivoting. Rows are addressed through the permutation p:
+!  L(p(k),i) is stored in A(p(k),i) (k > i), U(p(i),j) in A(p(i),j) (j >= i).
+!  (The previous row-by-row version chose each pivot from the not-yet-updated column, which
+!   is not partial pivoting: errors up to 1e-1 on DG Jacobian blocks.)
 !
    n = dim
    if ( n /= size(A,1) ) then
@@ -331,28 +337,23 @@ MODULE DenseMatUtilities
    end do
    do i=1,n
       kmax = i
+      amax = abs(A(p(i),i))
       do k=i+1,n
-         if ( abs(A(p(k),i)) > abs(A(p(kmax),i)) ) then
+         if ( abs(A(p(k),i)) > amax ) then
             kmax = k
+            amax = abs(A(p(k),i))
          end if
       end do
+      if ( amax < 10*tiny(1._RP) ) then
+         print *, "LUdecomp failed (singular matrix), error stopping."
+         error stop
+      end if
       temp = p(i)
       p(i) = p(kmax)
       p(kmax) = temp
-      do j=2,i
-         if ( abs(A(p(j-1),j-1)) < 10*tiny(1._RP) ) then
-            print *, "LUdecomp failed, error stopping."
-            error stop
-         end if
-         A(p(i),j-1) = A(p(i),j-1) / A(p(j-1),j-1)
-         do k=1,j-1 
-            A(p(i),j) = A(p(i),j) - A(p(i),k)*A(p(k),j)
-         end do
-      end do
-      do j=i+1,n 
-         do k=1,i-1 
-            A(p(i),j) = A(p(i),j) - A(p(i),k)*A(p(k),j)
-         end do
+      do k=i+1,n
+         A(p(k),i) = A(p(k),i) / A(p(i),i)
+         A(p(k),i+1:n) = A(p(k),i+1:n) - A(p(k),i) * A(p(i),i+1:n)
       end do
    end do
    pivots = p
