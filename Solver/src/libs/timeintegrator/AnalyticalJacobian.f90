@@ -65,7 +65,11 @@ module AnalyticalJacobian
 !  Main type for the analytical Jacobian computations
 !  **************************************************
    type, extends(JacobianComputer_t) :: AnJacobian_t
-      
+!
+!     Optional face mask for the off-diagonal blocks: when allocated, only the neighbour blocks
+!     across faces with faceMask(fID) = .true. are computed (the others stay zero). Used by the
+!     element-line preconditioner, which only needs the couplings inside each line.
+      logical, allocatable :: faceMask(:)
       contains
          procedure :: Construct => AnJacobian_Construct
          procedure :: Compute   => AnJacobian_Compute
@@ -447,7 +451,13 @@ contains
 !     Off-Diagonal blocks
 !     *******************
 !
-      if (.not. BlockDiagonal) call AnalyticalJacobian_OffDiagonalBlocks(sem % mesh,Matrix)
+      if (.not. BlockDiagonal) then
+         if ( allocated(this % faceMask) ) then
+            call AnalyticalJacobian_OffDiagonalBlocks(sem % mesh,Matrix,this % faceMask)
+         else
+            call AnalyticalJacobian_OffDiagonalBlocks(sem % mesh,Matrix)
+         end if
+      end if
 !$omp end parallel
 !
 !     ************************
@@ -555,11 +565,12 @@ contains
 !  -> Note: Only the interior faces contribute to the off-diagonal blocks
 !  -> only for p-conforming meshes
 !  -----------------------------------------------------------------------------------------------
-   subroutine AnalyticalJacobian_OffDiagonalBlocks(mesh,Matrix)
+   subroutine AnalyticalJacobian_OffDiagonalBlocks(mesh,Matrix,faceMask)
       implicit none
       !--------------------------------------------
       type(HexMesh), target    , intent(inout) :: mesh
       class(Matrix_t)          , intent(inout) :: Matrix
+      logical, optional        , intent(in)    :: faceMask(:)   ! compute only the blocks across these faces
       !--------------------------------------------
       integer :: eID, fID, elSide, side
       type(Element), pointer :: e_plus
@@ -572,6 +583,9 @@ contains
 !     ---------------------------------------------------------------------------
 !$omp do schedule(runtime)
       do fID = 1, size(mesh % faces)
+         if (present(faceMask)) then
+            if (.not. faceMask(fID)) cycle
+         end if
          if (mesh % faces(fID) % faceType /= HMESH_BOUNDARY) then
             call mesh % faces(fID) % ProjectFluxJacobianToElements(NCONS, LEFT ,RIGHT)   ! dF/dQR to the left element
             call mesh % faces(fID) % ProjectFluxJacobianToElements(NCONS, RIGHT,LEFT )   ! dF/dQL to the right element 
@@ -585,6 +599,9 @@ contains
       if (flowIsNavierStokes) then
 !$omp do schedule(runtime)
          do fID = 1, size(mesh % faces)
+            if (present(faceMask)) then
+               if (.not. faceMask(fID)) cycle
+            end if
             if (mesh % faces(fID) % faceType /= HMESH_BOUNDARY) then
                call mesh % faces(fID) % ProjectGradJacobianToElements(LEFT ,RIGHT)   ! dF/dGradQR to the left element
                call mesh % faces(fID) % ProjectGradJacobianToElements(RIGHT,LEFT )   ! dF/dGradQL to the right element 
@@ -607,6 +624,9 @@ contains
             
             fID  = e_plus % faceIDs(elSide)
             side = e_plus % faceSide(elSide)
+            if (present(faceMask)) then
+               if (.not. faceMask(fID)) cycle
+            end if
             
             f => mesh % faces(fID)
 !
@@ -1317,6 +1337,7 @@ contains
 !  -----------------------------------------------------------------------------------------------
    subroutine AddWallModelBlocks(mesh, Matrix, lumped)
       use WallFunctionConnectivity, only: wallFaceID, wallFaceOppositeID, wallSideID
+      use PartitionedMeshClass    , only: mpi_partition
       implicit none
       type(HexMesh)  , intent(in)    :: mesh
       class(Matrix_t), intent(inout) :: Matrix
@@ -1361,6 +1382,7 @@ contains
          else
             sideC     = sideN
             colGlobID = eW % Connection(elSideWo) % globID
+            if ( mpi_partition % global2localeID(colGlobID) == 0 ) cycle   ! neighbour on another rank: not assembled
             NC        = eW % Connection(elSideWo) % Nxyz
          end if
 

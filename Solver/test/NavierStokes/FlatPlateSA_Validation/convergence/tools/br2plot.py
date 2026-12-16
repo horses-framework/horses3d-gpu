@@ -1,6 +1,6 @@
 """Residual vs wall time, BR2 vs BR1 (Block-Jacobi + SER, 1 core).
 
-    python3 br2plot.py <scratch cmp3 dir> <out_restart.png> <out_startup.png> [<out_methods.png>]
+    python3 br2plot.py <scratch cmp3 dir> <out_restart.png> <out_startup.png> [<out_methods.png> [<out_lines.png>]]
 
 Figure 1: runs restarted at N = 4 from BR1 states (M1 from L_bj, R1 from the BR1 plateau).
 Figure 2: M1 whole runs from uniform flow. The BR2 runs include their N = 1 (or N = 0) start-up;
@@ -9,6 +9,7 @@ the BR1 run P restarts from the N = 1 RK start-up state, so its curve is precede
 start-up (B2P_M1 to step 1800, 864 s, then B2SU_M1 to step 3000, 340 s) followed by protocol P.
 Figure 3: every method restarted from the BR1 N = 1 start-up state (F1_M1_bj), BR2 on all levels;
 left all BR2 methods, right BR2 against the earlier BR1/IP runs of the same method.
+Figure 4: element-line preconditioner / p-MG smoother against Block-Jacobi, eta = 6 and more BJ sweeps.
 """
 import sys
 sys.path.insert(0, sys.argv[0].rsplit('/', 1)[0])
@@ -119,3 +120,27 @@ if len(sys.argv) > 4:
     fig.suptitle('Flat plate RANS-SA, M1, N = 4: implicit methods from the N = 1 start-up state (dots: end of the 2 h budget)',
                  x=0.01, ha='left', fontsize=11)
     fig.tight_layout(); fig.savefig(sys.argv[4], dpi=150)
+
+# ---- Figure 4: element-line smoothing (optional 5th argument) ---------------------------------------
+if len(sys.argv) > 5:
+    L = [('BR1, Block-Jacobi (P), reference', '#257de0', ['P_M1_n2'], ':'),
+         ('Block-Jacobi', '#257de0', ['B2W_P'], '-'),
+         ('Block-Jacobi, η = 6', '#00b894', ['B2W6_P'], '-'),
+         ('p-MG 4→0, BJ smoother 1+1, LU at p = 0', '#f47230', ['B2W_PMG0lu'], '-'),
+         ('p-MG 4→0, BJ smoother 3+3, AMG at p = 0', '#f2a600', ['B2W_PMG0s3'], '-'),
+         ('p-MG 4→0, BJ smoother 5+5, AMG at p = 0', '#ee7fac', ['B2W_PMG0s5'], '-'),
+         ('Block-Line (element lines), before the SER fix', '#6a4ce2', ['B2W_LN'], '--'),
+         ('p-MG 4→0, line smoother 1+1, AMG at p = 0, before the SER fix', '#ec4647', ['B2W_PMGL'], '--'),
+         ('Block-Line (element lines)', '#6a4ce2', ['B2W_LN3'], '-'),
+         ('p-MG 4→0, line smoother 1+1, AMG at p = 0', '#ec4647', ['B2W_PMGL3'], '-')]
+    fig, axs = plt.subplots(1, 2, figsize=(13, 4.8), sharex=True)
+    for lab, col, dirs, ls in L:
+        T, XM, TU = chain(dirs)
+        T2 = [t for t in T if t <= 7300]; n = len(T2)
+        draw(axs[0], T2, XM[:n], col, ls, lab); draw(axs[1], T2, TU[:n], col, ls, lab)
+    style(axs[0], 'max residual, x-momentum', 'wall time from the N = 1 start-up state [h] (1 core)')
+    style(axs[1], 'max residual, turbulence (ρν̃)', 'wall time from the N = 1 start-up state [h] (1 core)')
+    axs[0].legend(frameon=False, fontsize=8)
+    fig.suptitle('Flat plate RANS-SA, M1, N = 4, BR2 (η = 2 unless noted): element-line smoothing vs Block-Jacobi',
+                 x=0.01, ha='left', fontsize=11)
+    fig.tight_layout(); fig.savefig(sys.argv[5], dpi=150)

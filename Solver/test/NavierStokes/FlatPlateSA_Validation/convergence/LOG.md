@@ -12,7 +12,156 @@ goes idle, killing every run (happened 2026-12-05 at ~18:45 and ~20:53 UTC). Lon
 Branch: `arr/wall_model_jacobians`. Times are wall-clock on 1 core (sequential build, 4 runs
 sharing a 4-core machine), so they are comparable only roughly (±20 %).
 
+## Open items (line preconditioner)
+* Repeat the frozen vs rebuilt line runs 2-3 times each: the start-up transient varies by ~10 min between equivalent runs.
+* Stop the SER loop at round-off (the residual ratio stays ~0.99 and steps are rejected until the budget ends).
+* Why the in-run masked assembly gain (8.0 -> 7.7 s) is smaller than in one-step tests (9.7 -> 6.7 s).
+* Parallel / unstructured meshes (plan of 2026-12-15): (1) block Thomas [done, item 35]; (2) rank-local, wall-seeded lines [done, item 36;
+  Jacobian weights; geometric weights still needed for a line-aware partitioner];
+  (3) parallel p=0 coarse level (PETSc MPIAIJ, GAMG block size 6); (4) only if cut lines hurt: contiguous line-aware
+  partitions (offline renumbering with lines contiguous + SFC split points snapped to line ends, keeps the parallel HOPR
+  read) or a post-pass moving cut lines to the rank of their wall element (METIS); (5) serial vs 2/4 ranks verification; (6) batched GPU line solves.
+* LAPACK-free line factorization is 6x slower (explicit inverses, naive matmul): LU solves + faster dense kernels
+  (same kernels as the planned GPU batched module).
+* MPI: local preallocated CSR pattern for the line Jacobian (the non-preallocated assembly is ~2.5x slower).
+
 ## Summary of findings (latest first)
+
+### 36. LuDecomp fix; Block-Line in parallel with rank-local, wall-seeded lines (2026-12-16)
+* LuDecomp (DenseMatUtilities, used whenever HAS_LAPACK is not defined) chose each pivot from the not-yet-updated
+  column (row-by-row Doolittle). On 72 real flat-plate blocks (diagonal blocks and line Schur complements): element
+  growth up to 8e5, solve errors 3e-5 - 0.11 (LAPACK dgetrf: <= 1.2e-9). Replaced by a right-looking LU with partial
+  pivoting and the same storage/permutation convention (LUsolve unchanged): max error 1.5e-9 on the same blocks.
+  * The foundation library had not been recompiled since WITH_LAPACK was introduced (make does not track macros), so
+    all earlier Block-Jacobi runs used the faulty LU for the diagonal blocks. With an accurate LU one step at
+    dt = 5e-2 takes 27 GMRES iterations instead of 28 (small effect; the line solvers always called LAPACK directly).
+  * Build without LAPACK (clean build, no -DHAS_LAPACK): block Thomas self-test 2.3e-10 (was 3e4), 12 its as with
+    LAPACK; Block-Jacobi 27 its. But the factorization takes 17.8 s vs 3.0 s (explicit inverses + naive matmul): the
+    LAPACK-free path needs LU solves instead of inverses and a faster LU (column-oriented, row swaps).
+* Block-Line with MPI (lines never cross ranks): the Jacobian of the line preconditioner masks out MPI faces, the CSR
+  is assembled locally (non-preallocated path: the preallocated pattern uses global columns), the exact wall-model
+  block is skipped when the off-wall element is on another rank. Lines: (1) every element with a no-slip/wall-model
+  face starts a line through the opposite face, continued through opposite faces while the coupling across that face
+  is >= `line ratio` x every lateral one ("line wall seeding", default on); (2) greedy pass for the rest, now also
+  straight (a line leaves an element through the face opposite the one it entered). lines_<rank>.dat with global IDs.
+* M1, one Newton step at dt = 5e-2, SFC partitioning (contiguous file numbering = horizontal layers on M1, i.e. the
+  worst case: every wall column is cut, `figs/lines_ranks.png`):
+
+  | ranks | Block-Line GMRES its | longest line per rank | Block-Jacobi its |
+  |---|---|---|---|
+  | 1 | 12 (319 lines, 37 of 40 wall elements start lines) | 48 | 27 |
+  | 2 | 13 | 7 (wall rank) / 48 | 27 |
+  | 4 | 16 | 4 (wall rank) / 4 / 22 / 48 | 27 |
+
+  Self-test <= 1.7e-10 on every rank. Frozen lines work with MPI (3 steps on 4 ranks: 16/16/16 its). The local
+  non-preallocated assembly is slow (3.3-5.2 s per rank for 168 elements vs 6.5 s for 672 serial): a local
+  preallocated CSR pattern is needed.
+
+### 35. Block Thomas line solver (2026-12-15)
+* `line solver = "thomas"` (default) / `"banded"`. Block LU along each line with partial pivoting inside each Schur
+  complement (LAPACK dgetrf/dgetrs, dgemm): S_1 = D_1, S_k = D_k - L_k G_{k-1}, G_k = S_k^{-1} U_k; apply = forward
+  solves with S_k + back substitution with G_k. No pivoting across blocks; rank-local by construction.
+* The first block Thomas (no LAPACK) failed its self-test even at dt = 1e-5. It used the built-in LuDecomp, which
+  chooses each pivot from the not-yet-updated column (Doolittle by rows); with dgetrf the same algorithm passes.
+* M1, N=4, BR2 state of B2W_P, one Newton step, sequential runs:
+
+  | dt | solver | self-test error | factorization | GMRES its |
+  |---|---|---|---|---|
+  | 5e-2 | Thomas | 1.2e-10 | 3.00 s | 12 |
+  | 5e-2 | banded | 2.8e-10 | 4.42 s | 12 |
+  | 5 | Thomas | 2.2e-10 | 2.71 s | 27 |
+  | 5 | banded | 7.2e-10 | 4.49 s | 27 |
+  | 5e-2, p-MG line smoother | Thomas / banded | | 2.33 / 4.05 s | 5 / 5 |
+
+  Identical iterations and residuals, slightly smaller self-test error, 1.5-1.7x faster factorization.
+* The in-line off-diagonal blocks are dense at N=4 (U_k: 260 of 300 rows, all 300 columns nonzero: BR2 couples the
+  neighbour's whole gradient), so the cost is dense LU + products: ~1.3e8 flop per line element.
+
+### 34. Frozen lines with masked Jacobian assembly (2026-12-14)
+* Code (8fea1444, branch arr/line_jacobi_preconditioner): `line fixed = .true.` builds the lines from the first, full
+  Jacobian and then assembles only the diagonal and the in-line neighbour blocks (face mask in AnJacobian_t, per
+  instance, so the p-MG coarse Jacobian is untouched; M1: 353 of 1282 interior faces); `line rebuild interval = n`
+  rebuilds them every n Jacobians. CSR_Search now uses a binary search (linear fallback): the linear search over
+  ~1500 entries per row cost 2.5 s per Jacobian.
+* One Jacobian on M1, N=4 (phase timers, 2 runs sharing the machine): diagonal blocks 7.2 s into CSR (5.0 s into the
+  block-diagonal matrix), all neighbour blocks 3.3 s, masked 0.8 s; with the binary search the diagonal blocks take 6.1 s.
+  Sequential, late state: full 10.5 s (linear search) / 9.7 s (binary) / masked 6.7 s. GMRES iterations and linear
+  residuals are identical with frozen lines (Block-Line and p-MG line smoother).
+* 2 h reruns (B2W_LN5, B2W_PMGL5) vs the runs with lines rebuilt at every Jacobian (B2W_LN3, B2W_PMGL3):
+
+  | run | x-mom < 1 / 1e-2 / 1e-4 / 1e-6 at [s] | mean step [s] | median N=4 Jacobian [s] | final x-mom |
+  |---|---|---|---|---|
+  | Block-Line, rebuilt | 2315 / 2820 / 3888 / - | 26.8 | 8.0 | 2.6e-6 |
+  | Block-Line, frozen | 2632 / 3565 / 4572 / - | 24.5 | 7.7 | 1.2e-6 |
+  | p-MG line, rebuilt | 2056 / 2235 / 2538 / 2848 | 33.2 | - | 3.2e-10 |
+  | p-MG line, frozen | 2820 / 3011 / 3489 / 3550 | 29.8 | - | 3.1e-10 |
+
+  Steps are 7-10 % cheaper, but the frozen runs left the start-up transient 5-13 min later (34 more steps for p-MG),
+  so the time to convergence is longer in this pair. The transient varies by ~10 min between otherwise equivalent runs
+  (cf. B2W_PMGL vs B2W_PMGL3), and the machine was ~8 % slower during the second pair (median line factorization
+  3.7 s vs 3.45 s), so one run each does not resolve the effect of freezing. The lines change little during a run
+  (318-335 lines, 274-290 single elements; frozen 320-321). After round-off (SER residual 7e-11 at 4000 s) PMGL5 spent
+  the rest of the budget on rejected steps (residual ratio 0.99, GMRES cannot reduce it further); a stop at round-off
+  is still missing.
+* The in-run assembly gain is smaller than the one-step tests suggest; remaining costs per step: diagonal blocks
+  ~6 s, line factorization ~3.5 s.
+
+### 33. Element-line smoother: p-MG with line smoothing converges BR2 to round-off in 52 min (2026-12-13)
+* Code on branch `claude/gallant-pasteur-iuy8a8` (from arr/wall_model_jacobians b19993ea), file
+  MatrixFreeGMRESClass.f90 + Makefile.in:
+  * `preconditioner = "Block-Line"`: assembles the N=4 Jacobian (CSR BlockA), builds element lines from the
+    Jacobian coupling weights w_ij = max(|A_ij|_F/|A_ii|_F, |A_ji|_F/|A_jj|_F) (elements visited by anisotropy,
+    greedy growth while a link is >= `line ratio` (2) x the others and among the neighbour's two strongest links;
+    Mavriplis / Fidkowski et al. 2005), then factorizes each line. Mesh-agnostic: only the matrix is used.
+    Keywords `line ratio`, `line fixed`, `line dump` (lines.dat + self-test). Serial only for now.
+  * `pmg smoother = "line"` (and `pmg smoother damping`): the same line solve as the fine smoother of the p-MG preconditioner.
+  * Block Thomas (no pivoting across blocks) is unstable on the near-wall lines (self-test error 3e4, O(1) even at
+    dt = 1e-5); pivoted banded LU (LAPACK dgbtrf, kl = ku = 2 nb - 1) gives 3e-10. New build option `WITH_LAPACK=YES`
+    (-DHAS_LAPACK, -llapack -lblas without MKL). OpenBLAS is multithreaded: set OPENBLAS_NUM_THREADS=1 (6x slower otherwise).
+* Lines on M1 (ratio 2): 319 lines, 274 single elements, 22 wall-normal boundary-layer columns of 8-10 elements and two
+  48-element streamwise far-field lines; ratio 1.5 / 2 / 4 give the same GMRES counts. Building lines takes 0.3 s.
+* One Newton step from the BR2 Block-Jacobi state at 2 h (machine shared, timings inflated), GMRES iterations:
+
+  | dt | Block-Jacobi | Block-Line | p-MG 4->0, BJ 1+1, AMG at p=0 | p-MG 4->0, line 1+1, AMG at p=0 |
+  |---|---|---|---|---|
+  | 5e-2 | 28 (18 s) | 12 (18 s) | 298 (180 s) | 3 (21 s) |
+  | 0.5 | 105 (47 s) | 21 (21 s) | | 7 (25 s) |
+  | 5 | >300 (94 s) | 24 (17 s) | | 9 (22 s) |
+
+  Line-based iteration counts are almost dt-independent. Cost of a Block-Line step: CSR Jacobian assembly 9-11 s,
+  line factorization 3.5-5.6 s, GMRES ~3 s; peak RSS 4.2 GB.
+* 2 h runs, BR2, from the N = 1 start-up state (F1_M1_bj), protocol P, 1 core (`figs/br2_lines.png`):
+
+  | method | x-mom | SA | drag | first time x-mom < 1e-2 / 1e-6 |
+  |---|---|---|---|---|
+  | Block-Jacobi, eta = 2 | 1.0e-1 | 6.7 | 2.919e-3 | - / - |
+  | Block-Jacobi, eta = 6 | 3.6 | 83 | | - / - |
+  | p-MG 4->0, BJ 3+3, AMG at p=0 | 0.33 | 103 | | - / - |
+  | p-MG 4->0, BJ 5+5, AMG at p=0 | 0.72 | 282 | | - / - |
+  | Block-Line | 6.8e-5 (6350 s) | 4.9e-3 | 2.917e-3 | 4471 s / - |
+  | **p-MG 4->0, line 1+1, AMG at p=0** | **3.2e-10** | **1.2e-9** | **2.917e-3** | **2607 s / 3232 s** |
+  | (BR1 Block-Jacobi, earlier) | 2.5e-4 | 0.36 | 2.918e-3 | |
+
+  * eta = 6 is worse than eta = 2; more BJ sweeps in p-MG do not take it off the plateau.
+  * p-MG with the line smoother leaves the transient at ~40 min, then SER grows dt to 7e2 (Newton) and the residual
+    falls from 1 to 1e-6 in 14 min. Block-Line alone grows dt to 6 and converges linearly.
+  * Both runs then lost their remaining time to rejected steps: once ||F|| is tiny the GMRES relative tolerance
+    min(0.5 ||F||, 0.1) is ~1e-9, GMRES hits 300 its and SER rejected the step even though the residual dropped
+    (ratio 0.07), halving dt each time (PMGL: 3232 s -> 5272 s for one accepted step; Block-Line: last 650 s).
+    Fix (BDFTimeIntegrator.f90): an unconverged linear solve is accepted as an inexact Newton step when the residual
+    drops below 0.5 x the previous one (4ce153cd). Reruns with the fix (dashed in the figure: before the fix):
+
+    | run | x-mom < 1 / 1e-2 / 1e-4 / 1e-6 / 1e-9 at [s] | final x-mom, SA |
+    |---|---|---|
+    | Block-Line (B2W_LN3) | 2315 / 2820 / 3888 / - / - | 2.6e-6, 6.8e-4 (6876 s) |
+    | p-MG line 1+1 (B2W_PMGL3) | 2056 / 2235 / 2538 / 2848 / 3139 | 3.2e-10, 6.2e-10 |
+
+    p-MG with lines now reaches round-off in 52 min (was 90 min) and 1e-6 in 47 min. The start-up phase also differs
+    (some early inexact steps are now kept), so part of the gain is a different transient. Block-Line still slows down
+    below 1e-4: its dt stays at ~6 (no Newton phase), and GMRES needs >100 its per step at tight tolerances.
+* Conclusion: the fine smoother was the bottleneck. With lines that capture the wall-normal coupling, the p=0 coarse
+  correction works and p-MG-preconditioned JFNK becomes the fastest method by far. Next: cheaper assembly (only the
+  diagonal and in-line blocks are needed), Jacobian reuse, MPI (line-aware partitioning / lines cut at ranks), GPU.
 
 ### 32. Why p-MG loses to Block-Jacobi: one smoothing sweep is far too little (2026-12-13)
 * SER sets one global dt; JFNK + p-MG is one Newton step per dt with p-MG preconditioning GMRES, the coarse matrix

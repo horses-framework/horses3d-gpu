@@ -103,6 +103,7 @@ MODULE BDFTimeIntegrator
    integer      , parameter   :: MAX_NEWTON_ITER = 30          ! If newton iter reaches this limit, this iteration is marked as  not converged 
    integer      , parameter   :: LIM_NEWTON_ITER = 12          ! If Newton converges but this limit is reached, jacobian matrix will be recomputed
    real(kind=RP), parameter   :: LINSOL_MAX_TOL  = 1.e-1_RP    ! Upper bound of the linear solver tolerance in the Newton loop
+   real(kind=RP), parameter   :: SER_INEXACT_ACCEPT = 0.5_RP   ! SER: accept an unconverged linear solve if the residual drops below this ratio
    logical                    :: PRINT_NEWTON_INFO
 !  "linsolver rel tol" (> 0): fixed relative tolerance of the linear solver in every Newton
 !  iteration, instead of norm * LinSolTolFactor**newtonit (which mixes an absolute residual norm
@@ -494,7 +495,10 @@ contains
          res_new = SER_ResidualNorm(this, sem, t + this % ser_dt, ComputeTimeDerivative)
 
          accepted = .TRUE.
-         if (.not. this % linsolver % converged) then
+         if ( (.not. this % linsolver % converged) .and. &
+              .not. (ieee_is_finite(res_new) .and. res_new <= SER_INEXACT_ACCEPT * this % ser_res) ) then
+!           An unconverged linear solve is still an inexact Newton step: keep it if it reduced the residual
+!           (near round-off the relative tolerance min(0.5 |F|, 0.1) cannot be met and every step would be rejected)
             accepted = .FALSE. ; reason = 'linear solver did not converge'
          else if ( ieee_is_nan(xnorm) .or. (.not. ieee_is_finite(xnorm)) ) then
             accepted = .FALSE. ; reason = 'non-finite update'

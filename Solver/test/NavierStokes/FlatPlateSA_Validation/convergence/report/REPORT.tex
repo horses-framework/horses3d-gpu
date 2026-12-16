@@ -1095,6 +1095,76 @@ remains the best method, but with BR2 its x-momentum residual at 2\,h is $\sim40
 level (smoother and the stiff SA transient), not the coarse solve.
 
 %==================================================================================================
+\section{Element-line smoothing: the missing fine-level smoother}\label{sec:lines}
+%==================================================================================================
+With one undamped Block-Jacobi sweep before and after the coarse correction, the two-level $p$-multigrid cycle is much worse
+than Block-Jacobi alone (one Newton step at $\Delta t=5\times10^{-2}$: 298 vs 28 GMRES iterations). Three or five sweeps bring
+it to 23 and 15 iterations, but each sweep costs a matrix-free residual evaluation, and the 2\,h runs with 3+3 and 5+5 sweeps
+still stall (Table~\ref{tab:lines}). A larger BR2 penalty ($\eta=6$) is also worse than $\eta=2$. The element-wise smoother cannot
+handle the stiff wall-normal coupling of the high-aspect-ratio boundary-layer elements, and the $p=0$ correction cannot fix it.
+
+\paragraph{Line construction from the matrix.} The coupling weight between neighbours $i,j$ is
+$w_{ij}=\max\left(\|A_{ij}\|_F/\|A_{ii}\|_F,\ \|A_{ji}\|_F/\|A_{jj}\|_F\right)$ computed from the assembled $N=4$ Jacobian (including the
+$I/\Delta t$ shift). Elements are visited in order of decreasing anisotropy (strongest over second-strongest weight), and a line grows
+through a neighbour while that link is at least twice every other candidate and is one of the neighbour's two strongest links
+(Mavriplis; Fidkowski \emph{et al.}\ 2005). Only the matrix is used, so the construction applies to any unstructured, curvilinear mesh.
+On M1 it finds the 22 wall-normal boundary-layer columns (8--10 elements), two streamwise far-field lines and 274 single elements.
+Each line is block-tridiagonal and is factorized with pivoted banded LU (LAPACK \texttt{dgbtrf}): block Thomas without pivoting
+is unstable near the wall (error $3\times10^4$ in the self-test). The same line solve serves as a preconditioner on its own
+(\texttt{Block-Line}) and as the fine smoother of the $p$-multigrid (\texttt{pmg smoother = "line"}).
+
+\paragraph{Linear behaviour.} GMRES iterations for one Newton step from the same BR2 state:
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+$\Delta t$ & Block-Jacobi & Block-Line & $p$-MG $4\to0$, BJ 1+1 & $p$-MG $4\to0$, line 1+1\\
+\midrule
+$5\times10^{-2}$ & 28 & 12 & 298 & 3\\
+0.5 & 105 & 21 & & 7\\
+5 & $>300$ & 24 & & 9\\
+\bottomrule
+\end{tabular}
+\end{center}
+The line-based counts hardly depend on $\Delta t$, so the linear solver no longer limits the pseudo time step. A Block-Line step
+costs 9--11\,s for the CSR Jacobian assembly, 3.5--5.6\,s for the line factorization and about 3\,s of GMRES.
+
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{br2_lines.png}
+\caption{BR2 runs from the $N=1$ start-up state (M1, one core each, $\approx2$\,h): element-line preconditioning and line-smoothed
+$p$-multigrid vs Block-Jacobi, $\eta=6$, and $p$-multigrid with more Block-Jacobi sweeps. Dotted: BR1 Block-Jacobi.}\label{fig:lines}
+\end{figure}
+
+\paragraph{Nonlinear runs} (Fig.~\ref{fig:lines}, BR2, protocol P, values at $\approx2$\,h):
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+method & x-mom & SA & drag$\times10^3$ & x-mom $<10^{-2}$ / $<10^{-6}$ at\\
+\midrule
+Block-Jacobi, $\eta=2$ & 0.10 & 6.7 & 2.919 & -- / --\\
+Block-Jacobi, $\eta=6$ & 3.6 & 83 & & -- / --\\
+$p$-MG $4\to0$, BJ 3+3, AMG at $p=0$ & 0.33 & 103 & & -- / --\\
+$p$-MG $4\to0$, BJ 5+5, AMG at $p=0$ & 0.72 & 282 & & -- / --\\
+Block-Line, before the SER fix & $6.8\times10^{-5}$ & $4.9\times10^{-3}$ & 2.917 & 4471\,s / --\\
+$p$-MG $4\to0$, line 1+1, before the SER fix & $3.2\times10^{-10}$ & $1.2\times10^{-9}$ & 2.917 & 2607\,s / 3232\,s\\
+Block-Line & $2.6\times10^{-6}$ & $6.8\times10^{-4}$ & 2.917 & 2820\,s / --\\
+\textbf{$p$-MG $4\to0$, line 1+1, AMG at $p=0$} & $\mathbf{3.2\times10^{-10}}$ & $\mathbf{6.2\times10^{-10}}$ & \textbf{2.917} & \textbf{2235\,s / 2848\,s}\\
+(BR1, Block-Jacobi) & $2.5\times10^{-4}$ & 0.36 & 2.918 & \\
+\bottomrule
+\end{tabular}\label{tab:lines}
+\end{center}
+With the line smoother, the $p$-multigrid-preconditioned JFNK leaves the transient after about 40\,min. SER then grows $\Delta t$
+to $7\times10^2$ (effectively Newton), and the residual falls from 1 to $10^{-6}$ in 14\,min. Block-Line alone reaches
+$\Delta t\approx6$ and converges linearly. Both runs then wasted their remaining time: with $\|F\|$ tiny, the relative GMRES
+tolerance $\min(0.5\|F\|,0.1)$ is about $10^{-9}$, GMRES stops at 300 iterations, and SER rejected the step although the residual
+had dropped by a factor 0.07. Such steps are now accepted as inexact Newton steps when the residual falls below half its
+previous value. With this fix (solid lines in Fig.~\ref{fig:lines}) line-smoothed $p$-multigrid reaches $10^{-6}$ after 47\,min and
+round-off ($10^{-9}$) after 52\,min, instead of 90\,min; Block-Line reaches $2.6\times10^{-6}$ at 2\,h. Part of the gain comes from a
+different start-up transient, since some early inexact steps are now kept as well. With matching discretizations and a smoother that captures the wall-normal coupling, the $p=0$ coarse correction
+finally works, and line-smoothed $p$-multigrid JFNK is the best method by a wide margin. The remaining work is cost and
+parallelism: assemble only the diagonal and in-line blocks, reuse the Jacobian, cut lines at partition boundaries (or partition
+along lines), and port the banded solves to the GPU.
+
+%==================================================================================================
 \section{Why the cost is not yet competitive, and what to improve}\label{sec:improve}
 %==================================================================================================
 Implicit finite-volume RANS codes (e.g.\ OpenFOAM, Fluent) typically converge a 2D flat plate in minutes on

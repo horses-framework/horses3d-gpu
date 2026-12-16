@@ -533,12 +533,25 @@ MODULE CSRMatrixClass
       integer       , INTENT(IN) :: i, j      !< Position to bi searched
       integer                    :: k         !> Position in A%Values of A(i,j)
       !------------------------------------------------------------
+      integer                    :: lo, hi
     
       IF(i .GT. A % num_of_Rows .OR. j .GT. A % num_of_Cols ) THEN
          WRITE (*,*) 'CSR_Search: Dimension error'
          error stop
       END IF
 
+!     Binary search (the columns of a row are stored in increasing order)
+      lo = A % Rows(i) ; hi = A % Rows(i+1) - 1
+      DO WHILE (lo <= hi)
+         k = (lo + hi) / 2
+         IF (A % Cols(k) == j) RETURN
+         IF (A % Cols(k) < j) THEN
+            lo = k + 1
+         ELSE
+            hi = k - 1
+         END IF
+      END DO
+!     Not found: linear search, in case the row is not ordered
       DO k = A % Rows(i), A % Rows(i+1)-1
          IF(A % Cols(k) == j) EXIT
       END DO
