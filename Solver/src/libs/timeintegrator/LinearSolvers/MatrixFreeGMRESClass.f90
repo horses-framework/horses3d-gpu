@@ -28,7 +28,7 @@ module MatrixFreeGMRESClass
 !  Matrix-Free GMRES class
 !  ***********************
    type, extends(GenericLinSolver_t) :: MatFreeGMRES_t
-      integer                              :: m = 500           ! Number of GMRES iterations before restart -- Default petsc value m=30 
+      integer                              :: m = 30            ! Number of GMRES iterations before restart (PETSc default)
       integer                              :: maxiter = 500
       real(kind=RP)                        :: tol = 1e-15_RP
       real(kind=RP)                        :: res = -1._RP
@@ -38,6 +38,9 @@ module MatrixFreeGMRESClass
       real(kind=RP), allocatable           :: x(:)
       real(kind=RP), allocatable           :: x0(:)
       real(kind=RP)                        :: rnorm
+      real(kind=RP)                        :: target_res        ! Residual target: max(tol*||b||, tol)
+      real(kind=RP)                        :: eps_fd            ! Finite-difference step factor for the matrix action
+      logical                              :: ExternalLinearization = .FALSE.  ! Ur and F_Ur are set by the outer solver (GMRES preconditioner)
       
       real(kind=RP)                        :: timesolve        ! Time at the solution
       real(kind=RP)                        :: dtsolve          ! dt for the solution
@@ -162,23 +165,19 @@ contains
                case('GMRES')
                   if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "GMRES" preconditioner'
                
-                  ! Allocate extra storage
-                  allocate(this%Z(this%DimPrb,this%m+1))
-                  ! Construct inner GMRES solver
+                  ! Construct inner GMRES solver (matrix-free, no Jacobian computer needed)
                   allocate (this % PCsolver)
-                  call this % PCsolver % Construct(dimprb, globalDimPrb, nEqn,sem = sem, MatrixShiftFunc = MatrixShiftFunc)
+                  call this % PCsolver % Construct(dimprb, globalDimPrb, nEqn, MatrixShiftFunc = MatrixShiftFunc)
+                  this % PCsolver % p_sem => sem
+                  this % PCsolver % ExternalLinearization = .TRUE.
                   call this % PCsolver % SetMaxInnerIter(15)      ! Hardcoded to 15
-                  call this % PCsolver % SetMaxIter(30)           ! Hardcoded to 30... old: 15
-                  ! Change this solver's definitions
-                  this % maxiter = 60                             ! Hardcoded to 60... old: 30
+                  call this % PCsolver % SetMaxIter(30)           ! Hardcoded to 30
                   this % Preconditioner = PC_GMRES
 !              
 !              Block-Jacobi preconditioner
 !              ---------------------------
                case('Block-Jacobi')
                   if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem for "BlockJacobi" preconditioner'
-                  
-                  allocate(this%Z(this%DimPrb,this%m+1))
                   
                   if ( controlVariables % containsKey("matrix type") ) then
                      
@@ -187,13 +186,13 @@ contains
                            allocate(DenseBlockDiagMatrix_t :: this % BlockA)
                            allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
                         case ('sparse block-diagonal')
-                           allocate(DenseBlockDiagMatrix_t :: this % BlockA)
-                           allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
+                           allocate(SparseBlockDiagMatrix_t :: this % BlockA)
+                           allocate(SparseBlockDiagMatrix_t :: this % BlockPreco)
                         case default
                            write(STD_OUT,'(3A)') 'Not recognized matrix type "', trim( controlVariables % StringValueForKey("matrix type",LINE_LENGTH) ), '"'
                            write(STD_OUT,'(A)' ) '-> Defaulting to "dense block-diagonal"'
-                           allocate(SparseBlockDiagMatrix_t :: this % BlockA)
-                           allocate(SparseBlockDiagMatrix_t :: this % BlockPreco)
+                           allocate(DenseBlockDiagMatrix_t :: this % BlockA)
+                           allocate(DenseBlockDiagMatrix_t :: this % BlockPreco)
                      end select
                   else
                      allocate(DenseBlockDiagMatrix_t :: this % BlockA)
@@ -219,6 +218,8 @@ contains
 !                 
 !              No preconditioner
 !              -----------------
+               case ('none','')
+                  this % Preconditioner = PC_NONE
                case default
                   write(STD_OUT,*) trim(pc), ' preconditioner not found. No preconditioner will be used for GMRES'
                   this % Preconditioner = PC_NONE
@@ -241,15 +242,36 @@ contains
          allocate(this % F_Ur(DimPrb))
          allocate(this % Ur  (DimPrb))
          this%x0 = 0.0_RP
-         allocate(this%V (DimPrb,this%m+1))
-         allocate(this%H (this%m+1,this%m))
          allocate(this%W (DimPrb))
-         allocate(this%Y (this%m))
-         allocate(this%cc(this%m+1))
-         allocate(this%ss(this%m+1))
-         allocate(this%g (this%m+1))
+         call AllocateKrylovSpace(this)
          
       end subroutine GMRES_Construct
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     (Re)allocates the storage that depends on the restart length m
+!
+      subroutine AllocateKrylovSpace(this)
+         implicit none
+         class(MatFreeGMRES_t), intent(inout) :: this
+         
+         if (allocated(this%V )) deallocate(this%V )
+         if (allocated(this%Z )) deallocate(this%Z )
+         if (allocated(this%H )) deallocate(this%H )
+         if (allocated(this%Y )) deallocate(this%Y )
+         if (allocated(this%cc)) deallocate(this%cc)
+         if (allocated(this%ss)) deallocate(this%ss)
+         if (allocated(this%g )) deallocate(this%g )
+         
+         allocate(this%V (this%DimPrb,this%m+1))
+         if (this % Preconditioner /= PC_NONE) allocate(this%Z(this%DimPrb,this%m))
+         allocate(this%H (this%m+1,this%m))
+         allocate(this%Y (this%m))
+         allocate(this%cc(this%m))
+         allocate(this%ss(this%m))
+         allocate(this%g (this%m+1))
+         
+      end subroutine AllocateKrylovSpace
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -375,6 +397,7 @@ contains
          !------------------------------------------------
          
          this % m = m
+         if (allocated(this % V)) call AllocateKrylovSpace(this)
          
       end subroutine SetMaxInnerIter
 !
@@ -387,6 +410,7 @@ contains
          !------------------------------------------------
          
          deallocate(this % RHS )
+         deallocate(this % x   )
          deallocate(this % x0  )
          deallocate(this % F_Ur)
          deallocate(this % Ur  )
@@ -398,13 +422,13 @@ contains
          deallocate(this%cc)
          deallocate(this%ss)
          deallocate(this%g)
+         if (allocated(this%Z)) deallocate(this%Z)
          
          select case (this % Preconditioner)
             case (PC_GMRES)
-               deallocate(this%Z)
                call this % PCsolver % destroy
+               deallocate(this % PCsolver)
             case (PC_BlockJacobi)
-               deallocate(this%Z)
                call this % BlockA % destruct
                call this % BlockPreco % destruct
          end select
@@ -487,22 +511,40 @@ contains
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
       recursive subroutine innerGMRES(this, ComputeTimeDerivative)
+!
+!        One restart cycle of (flexible, right-preconditioned) GMRES
+!        -> Convergence is checked on the Givens-rotated residual estimate,
+!           always after the rotation of the current column has been applied.
+!
          implicit none
          class(MatFreeGMRES_t), intent(inout)   :: this
          procedure(ComputeTimeDerivative_f)     :: ComputeTimeDerivative
-         integer                                :: i,j,k, l, ii,kk, m
-         real(kind = RP)                        :: tmp1, tmp2
+         integer                                :: i, j, k, m
+         real(kind = RP)                        :: tmp1, tmp2, hnext
          
-         !Compute first krylov vector
+         this % CONVERGED = .FALSE.
+         this % ERROR_CODE = 0
+         
+!        Initial residual
+!        ----------------
          call this % MatrixAction(this%x0,this%V(:,1), ComputeTimeDerivative)
          
          this%V(:,1) = this%RHS - this%V(:,1)   
-         this%g(1) = L2Norm(this%V(:,1))
+         this%g      = 0.0_RP
+         this%g(1)   = L2Norm(this%V(:,1))
+         this%res    = this%g(1)
+         
+         if (this%g(1) <= this%target_res) then
+            this%x = this%x0
+            this%CONVERGED = .TRUE.
+            return
+         end if
+         
          this%V(:,1) = this%V(:,1) / this%g(1)
          
          this%H = 0.0_RP
-         m = this%m
-         do j = 1,m ! Krylov loop
+         m = 0
+         do j = 1, this%m ! Krylov loop
             select case (this % Preconditioner)
                case (PC_GMRES)
                   call this % PC_GMRES_Ax(this%V(:,j),this%Z(:,j), ComputeTimeDerivative)
@@ -514,6 +556,8 @@ contains
                   call this % MatrixAction(this%V(:,j),this%W, ComputeTimeDerivative)
             end select
             
+!           Modified Gram-Schmidt
+!           ---------------------
             do i = 1,j
                this%H(i,j) = dot_product(this%W,this%V(:,i))
                call MPI_SumAll(this%H(i,j))
@@ -521,67 +565,67 @@ contains
                this%W = this%W - this%H(i,j) * this%V(:,i)
             end do
             
-            this%H(j+1,j) = L2Norm(this%W)
+            hnext = L2Norm(this%W)
+            this%H(j+1,j) = hnext
             
-            if ((ABS(this%H(j+1,j)) .LT. this%tol)) then
-               this%CONVERGED = .TRUE.
-               this%res = this%tol
-               this%niter = this%niter + 1                 
-               m = j
-               exit
-            end if
-            this%V(:,j+1) =  this%W / this%H(j+1,j) 
+!           Apply previous Givens rotations to the new column
+!           -------------------------------------------------
             do i = 1, j-1
                tmp1 = this%H(i,j)
                tmp2 = this%H(i+1,j)
-               this%H(i,j) = this%cc(i) * tmp1 + this%ss(i) * tmp2
+               this%H(i,j)   = this%cc(i) * tmp1 + this%ss(i) * tmp2
                this%H(i+1,j) = this%cc(i) * tmp2 - this%ss(i) * tmp1
             end do 
             
-            tmp1 = SQRT(this%H(j,j)*this%H(j,j) + this%H(j+1,j)*this%H(j+1,j) )
+!           New rotation
+!           ------------
+            tmp1 = sqrt(this%H(j,j)**2 + this%H(j+1,j)**2)
             
-            if (ABS(tmp1) .LT. 1e-15_RP) then
+            if (tmp1 <= tiny(1._RP)) then    ! A*Z(:,j) = 0: the Krylov space can't be extended
                this%ERROR_CODE = -1
-               RETURN
+               exit
             end if
-            this%cc(j) = this%H(j,j) / tmp1
-            this%ss(j) = this%H(j+1,j) / tmp1
+            
+            this%cc(j)  = this%H(j,j)   / tmp1
+            this%ss(j)  = this%H(j+1,j) / tmp1
             this%g(j+1) = -this%ss(j) * this%g(j)
-            this%g(j) = this%cc(j) * this%g(j)
-            this%H(j,j) = this%cc(j) * this%H(j,j) + this%ss(j) * this%H(j+1,j) 
-            this%res = ABS(this%g(j+1))
+            this%g(j)   =  this%cc(j) * this%g(j)
+            this%H(j,j) = tmp1
+            this%H(j+1,j) = 0.0_RP
+            
+            m = j
+            this%res   = abs(this%g(j+1))
             this%niter = this%niter + 1
-            if (this%res .LT. this%tol) then
+            
+            if (this%res <= this%target_res) then
                this%CONVERGED = .TRUE.
-               m = j
                exit
             end if
-            if (this%niter .GE. this%maxiter) then
-               m = j
-               this%CONVERGED = .FALSE.
+            
+!           Happy breakdown: the solution lies in the current Krylov space
+!           -> |g(j+1)| = |s_j g(j)| is then ~0 and the check above has already exited
+!           --------------------------------------------------------------------------
+            if (hnext <= epsilon(1._RP) * tmp1) then
+               this%CONVERGED = .TRUE.
                exit
             end if
+            
+            this%V(:,j+1) = this%W / hnext
+            
+            if (this%niter >= this%maxiter) exit
          end do ! End of Krylov loop
          
-         if (m > 0) then
-            this%y(m) = this%g(m) / this%H(m,m)
-            do ii = 1, m-1
-               kk = m - ii
-               tmp1 = this%g(kk)
-               l = kk+1
-               do while (l .LE. m)
-                  tmp1 = tmp1 - this%H(kk,l) * this%y(l)
-                  this%y(kk) = tmp1 / this%H(kk,kk)
-                  l = l+1
-               end do 
-            end do
-         end if ! m > 0
+!        Solve the upper-triangular system H(1:m,1:m) y = g(1:m)
+!        -------------------------------------------------------
+         do k = m, 1, -1
+            this%y(k) = (this%g(k) - dot_product(this%H(k,k+1:m), this%y(k+1:m))) / this%H(k,k)
+         end do
          
          select case (this % Preconditioner)
             case (PC_NONE)
-               this%x = this%x0 + MATMUL(this%V(:,1:m),this%y(1:m))
+               this%x = this%x0 + matmul(this%V(:,1:m),this%y(1:m))
             case default !PC_GMRES, PC_BlockJacobi
-               this%x = this%x0 + MATMUL(this%Z(:,1:m),this%y(1:m))
+               this%x = this%x0 + matmul(this%Z(:,1:m),this%y(1:m))
          end select
        end subroutine innerGMRES
 !
@@ -601,7 +645,7 @@ contains
          logical      , optional  , intent(inout)  :: computeA                !<> In case of block preconditioning, this tells the solver if the block preconditioner should be calculated
          !----------------------------------------------------
          integer                                :: i
-         real(kind=RP) :: xnorm
+         real(kind=RP)                          :: bnorm
          !----------------------------------------------------
          
 !        Set the optional values
@@ -621,11 +665,15 @@ contains
             error stop ':: MatFreeGMRES needs the dt'
          end if
          
-         if (.not. this % UserDef_Ax) then
+!        Linearization state: Ur, F_Ur = F(Ur) and the finite-difference step
+!        (the GMRES preconditioner receives them from the outer solver)
+!        ---------------------------------------------------------------------
+         if ( (.not. this % UserDef_Ax) .and. (.not. this % ExternalLinearization) ) then
             if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem or MatrixAction'
             call this % p_sem % mesh % storage % local2GlobalQ(this % p_sem % NDOF)
             this % Ur   = this % p_sem % mesh % storage % Q
-            this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)    ! need to compute the time derivative?
+            this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
+            this % eps_fd = sqrt(epsilon(1._RP)) * sqrt(1._RP + L2Norm(this % Ur))   ! Walker-Pernice (PETSc's default)
          end if
          
 !        Preconditioner initializations
@@ -644,6 +692,14 @@ contains
                   call this % SetOperatorDt(dt) ! the matrix is factorized inside
                   
                end if
+            case (PC_GMRES)
+               if (.not. this % UserDef_Ax) then
+                  this % PCsolver % Ur     = this % Ur
+                  this % PCsolver % F_Ur   = this % F_Ur
+                  this % PCsolver % eps_fd = this % eps_fd
+               end if
+               ! The inner solve only needs to reduce the residual of the (unit-norm) Krylov vector by a factor 10
+               call this % PCsolver % SetTol(1e-1_RP)
          end select
          
 !        Initializations
@@ -651,41 +707,37 @@ contains
          
          this%niter = 0
          this%CONVERGED = .FALSE.
+         this%x0 = 0._RP   ! Good initial guess for the Newton linearized system 
          
-         ! Set initial guess to Knoll: P⁻¹b
-!~         select case (this % Preconditioner)
-!~            case (PC_GMRES)
-!~               call this % PC_GMRES_Ax(this%RHS,this%x0, ComputeTimeDerivative)
-!~            case (PC_BlockJacobi)
-!~               call this % PC_BlockJacobi_Ax(this%RHS,this%x0)
-!~            case default ! PC_NONE
-               this % x0 = 0._RP ! The actual "preconditioned" guess would be this%RHS, but 0 is a good initial guess for the Newton linearized system 
-!~         end select
+!        Convergence target (same convention as PETSc's KSP with rtol=atol=tol)
+!        ----------------------------------------------------------------------
+         bnorm = L2Norm(this % RHS)
+         this % target_res = max(this % tol * bnorm, this % tol)
          
-         if (this % Preconditioner == PC_GMRES) call this % PCsolver % SetTol(this % tol) ! Set the same tolerance for the first iteration of preconditioner... This is a first approximation and can be changed...
+         if (bnorm == 0.0_RP) then
+            this % x     = 0.0_RP
+            this % res   = 0.0_RP
+            this % rnorm = 0.0_RP
+            this % CONVERGED = .TRUE.
+            return
+         end if
 !
 !        Outer (restart) loop
 !        --------------------
          do i = 1, MAX_OUTER_ITER
             call innerGMRES(this, ComputeTimeDerivative)
             if (this%ERROR_CODE .NE. 0) then
-               PRINT*, 'ERROR IN GMRES, ERROR CODE: ', this%ERROR_CODE
-               call this%destroy()
-               error stop
+               write(STD_OUT,'(A,I0,A)') ' ** WARNING: GMRES breakdown (error code ', this%ERROR_CODE, ') **'
+               this % CONVERGED = .FALSE.
+               exit
             end if
-            if(this%CONVERGED .OR. (this%niter .GE. this%maxiter)) then
-               call this % MatrixAction(this % x, this % x0, ComputeTimeDerivative) ! using x0 as a temporary storing variable
-               this % rnorm = norm2(this % RHS - this % x0)
-               RETURN
-            else
-               this%x0 = this%x
-            end if
+            if(this%CONVERGED .OR. (this%niter .GE. this%maxiter)) exit
+            this%x0 = this%x
          end do
-         write(*,*) " ** WARNING!!: Reached max outer iter limit in GMRES ** "
-          
-!        Restore default values
-!        ----------------------
-
+         
+         this % rnorm = this % res
+         
+         if (i > MAX_OUTER_ITER) write(STD_OUT,*) " ** WARNING!!: Reached max outer iter limit in GMRES ** "
          
       end subroutine GMRES_Solve
 !
@@ -694,7 +746,7 @@ contains
 !     -----------------------------------------------------------------------------------------
 !     Returns the preconditioning product   Pv = P⁻¹ * v for the GMRES recursive preconditioner
 !     -----------------------------------------------------------------------------------------
-      subroutine PC_GMRES_Ax(this,v, Pv, ComputeTimeDerivative)
+      recursive subroutine PC_GMRES_Ax(this,v, Pv, ComputeTimeDerivative)
          implicit none
          !---------------------------------------------------------
          class(MatFreeGMRES_t), intent(inout) :: this
@@ -703,13 +755,11 @@ contains
          procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
          !---------------------------------------------------------
           
-         CALL this % PCSolver % SetRHS(v)
-         CALL this % PCSolver % Solve(NCONS, NGRAD, ComputeTimeDerivative,time = this % timesolve, dt = this % dtsolve)
-         CALL this % PCSolver % Settol(1e-1_RP)                 ! TODO: aquí habrá que poner algo más elaborado
+         call this % PCSolver % SetRHS(v)
+         call this % PCSolver % Solve(NCONS, NGRAD, ComputeTimeDerivative,time = this % timesolve, dt = this % dtsolve)
          Pv = this % PCSolver % x
-!         n_preco_iter = n_preco_iter + PCSolver%niter     ! Not really needed
                         
-      END subroutine PC_GMRES_Ax
+      end subroutine PC_GMRES_Ax
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -744,17 +794,22 @@ contains
          real(kind=RP), intent(out)           :: Ax(this % DimPrb)
          procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
          !-local-variables-----------------------------------------
-         real(kind=RP) :: eps, shift
+         real(kind=RP) :: eps, shift, xnorm
          !---------------------------------------------------------
          
          if (this % UserDef_Ax) then
             Ax = this % User_MatrixAction(x)
          else
-            eps = 1e-8_RP * (1._RP + L2Norm(x) )
+            xnorm = L2Norm(x)
+            if (xnorm == 0.0_RP) then
+               Ax = 0.0_RP
+               return
+            end if
+            
+            eps   = this % eps_fd / xnorm
             shift = MatrixShift(this % dtsolve)
             
             Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * x     !First order 
-            !Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % p_F(Ur - x * eps, ComputeTimeDerivative))  /(2._RP * eps)  - x / Comp_Dt   !Second order
          end if
          
       end subroutine GMRES_MatrixAction
@@ -781,7 +836,7 @@ contains
          ! Obtain derivative with new Q
          this % p_sem % mesh % storage % Q = u
          call this % p_sem % mesh % storage % global2LocalQ
-         CALL ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, this % timesolve + this % dtsolve, CTD_IGNORE_MODE)
+         call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, this % timesolve, CTD_IGNORE_MODE)
          call this % p_sem % mesh % storage % local2GlobalQdot(this % p_sem % NDOF)
          
          F = this % p_sem % mesh % storage % Qdot
@@ -806,6 +861,8 @@ contains
          
          this % UserDef_Ax        = .TRUE.
          this % User_MatrixAction => MatrixAx
+         
+         if (this % Preconditioner == PC_GMRES) call this % PCsolver % SetMatrixAction(MatrixAx)
          
       end subroutine GMRES_SetMatrixAction
 

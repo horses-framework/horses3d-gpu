@@ -396,11 +396,11 @@
 !
 #if defined(NAVIERSTOKES)
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
-            real(kind=RP), parameter :: residuals(5) = [  0.0000006546361679_RP, &
-                                                          0.0624406738432828_RP, &
-                                                          0.0000012715351543_RP, &
-                                                          0.0000000005267711_RP, &
-                                                          0.0009699392006692_RP] 
+            real(kind=RP), parameter :: residuals(5) = [  6.5115421817334228E-07_RP, &
+                                                          6.2295585113978931E-02_RP, &
+                                                          1.2725920120517350E-06_RP, &
+                                                          6.2754306401304841E-10_RP, &
+                                                          9.6993657533121975E-04_RP] 
 
 
             CALL initializeSharedAssertionsManager

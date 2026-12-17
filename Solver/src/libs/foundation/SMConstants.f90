@@ -65,9 +65,10 @@
             enumerator :: INFLOW_BC = 1 , OUTFLOW_BC
             enumerator :: NOSLIPWALL_BC , FREESLIPWALL_BC
             enumerator :: PERIODIC_BC   , USERDEFINED_BC
+            enumerator :: WALLMODEL_BC = 9   ! position in implementedBCNames
          end enum
    
-         character(len=BC_STRING_LENGTH), dimension(8)  :: implementedBCNames = [&
+         character(len=BC_STRING_LENGTH), dimension(9)  :: implementedBCNames = [&
                    "inflow              ",  &
                    "outflow             ",  &
                    "noslipwall          ",  &
@@ -75,7 +76,8 @@
                    "periodic            ",  &
                    "user-defined        ",  &
                    "manufacturedsol     ",  &
-                   "msoutflowspecifyp   "]
+                   "msoutflowspecifyp   ",  &
+                   "wallmodel           "]
 
          contains
             subroutine SetSolver(which)

@@ -266,11 +266,25 @@ module SurfaceIntegrals
          real(kind=RP)  :: valx, valy, valz
          real(kind=RP)  :: localx, localy, localz
          real(kind=RP)  :: p, tau(1:NDIM, 1:NDIM)
+         real(kind=RP)  :: viscTraction(1:NDIM)
+         logical        :: wallModel
 !
 !        Initialization
 !        --------------
          val = 0.0_RP
          final_val = 0.0_RP
+!
+!        On zones with a wall model, the viscous traction is the wall shear stress of the
+!        model, not the one of the (unresolved) velocity gradient. It is the momentum part
+!        of the viscous normal flux, tau·n, that the boundary flux stored in
+!        faces(:) % storage(2) % FStar (wall model + FlowNeumann) at the last evaluation of
+!        the time derivative.
+!        ----------------------------------------------------------------------------------
+#if defined(NAVIERSTOKES)
+         wallModel = mesh % zones(zoneID) % useWallFunction
+#else
+         wallModel = .false.
+#endif
          localval = 0.0_RP
          valx = 0.0_RP
          valy = 0.0_RP
@@ -320,7 +334,7 @@ module SurfaceIntegrals
          case ( TOTAL_FORCE )
 
 !$acc parallel loop gang present(mesh) num_gangs(mesh % zones(zoneID) % no_of_faces) reduction(+:valx, valy, valz)
-!$omp parallel do private(fID,localVal,localx,localy,localz,p,tau) reduction(+:valx, valy, valz) schedule(runtime)
+!$omp parallel do private(fID,localVal,localx,localy,localz,p,tau,viscTraction) reduction(+:valx, valy, valz) schedule(runtime)
          do zonefID = 1, mesh % zones(zoneID) % no_of_faces
             !
             !           Face global ID
@@ -336,16 +350,23 @@ module SurfaceIntegrals
             !              F = \int (p - pGauge) \vec{n}ds - \int tau'·\vec{n}ds
             !           ************************************************
             !
-                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, localval)
+                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, localval, viscTraction)
                         do j = 0, mesh % faces(fid) % Nf(2) ;    do i = 0, mesh % faces(fid) % Nf(1)
             !
             !              Compute the integral
             !              --------------------
                            p = Pressure(mesh % faces(fid) % storage(1) % Q(:,i,j)) - pGauge
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           if ( wallModel ) then
+#if defined(NAVIERSTOKES)
+                              viscTraction = mesh % faces(fid) % storage(2) % FStar(IRHOU:IRHOW,i,j)
+#endif
+                           else
+                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                              viscTraction = matmul(tau,mesh % faces(fid) % geom % normal(:,i,j))
+                           end if
             
-                           localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) ) &
+                           localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - viscTraction ) &
                                      * mesh % faces(fid) % geom % jacobian(i,j) &
                                      * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) * NodalStorage(mesh % faces(fid) % Nf(2)) % w(j)
                            
@@ -408,7 +429,7 @@ module SurfaceIntegrals
          case ( VISCOUS_FORCE )
 
 !$acc parallel loop gang present(mesh) num_gangs(mesh % zones(zoneID) % no_of_faces) reduction(+:valx, valy, valz)
-!$omp parallel do private(fID,localVal,localx,localy,localz,tau,val) reduction(+:valx, valy, valz) schedule(runtime)
+!$omp parallel do private(fID,localVal,localx,localy,localz,tau,val,viscTraction) reduction(+:valx, valy, valz) schedule(runtime)
          do zonefID = 1, mesh % zones(zoneID) % no_of_faces
             !
             !           Face global ID
@@ -424,15 +445,22 @@ module SurfaceIntegrals
             !              F =  - \int tau'·\vec{n}ds
             !           ************************************************
             !
-                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, val)
+                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, val, viscTraction)
                         do j = 0, mesh % faces(fid) % Nf(2) ;    do i = 0, mesh % faces(fid) % Nf(1)
             !
             !              Compute the integral
             !              --------------------
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           if ( wallModel ) then
+#if defined(NAVIERSTOKES)
+                              viscTraction = mesh % faces(fid) % storage(2) % FStar(IRHOU:IRHOW,i,j)
+#endif
+                           else
+                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                              viscTraction = matmul(tau,mesh % faces(fid) % geom % normal(:,i,j))
+                           end if
                            
-                           val = - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) * mesh % faces(fid) % geom % jacobian(i,j) &
+                           val = - viscTraction * mesh % faces(fid) % geom % jacobian(i,j) &
                                        * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) &
                                        * NodalStorage(mesh % faces(fid) % Nf(2)) % w(j)
             

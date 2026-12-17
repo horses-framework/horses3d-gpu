@@ -694,7 +694,7 @@ Module DGSEMClass
          localR3 = 0.0_RP
          localR4 = 0.0_RP
          localR5 = 0.0_RP
-         localR6 = 0.0_RP
+         localR6 = 0.0_RP      ! turbulence residual (Spalart-Allmaras)
          localNaN = 0
 #ifdef CAHNHILLIARD
          localc  = 0.0_RP

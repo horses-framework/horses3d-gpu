@@ -10,6 +10,7 @@ module BoundaryConditions
    use OutflowBCClass,                only: OutflowBC_t
    use NoSlipWallBCClass,             only: NoSlipWallBC_t
    use FreeSlipWallBCClass,           only: FreeSlipWallBC_t
+   use WallModelBCClass,              only: WallModelBC_t
    use PeriodicBCClass,               only: PeriodicBC_t
    use UserDefinedBCClass,            only: UserDefinedBC_t
    use Utilities, only: toLower, almostEqual
@@ -97,6 +98,12 @@ module BoundaryConditions
                select type(bc => BCs(zID) % bc)
                type is (FreeSlipWallBC_t)
                   bc = FreeSlipWallBC_t(trim(zoneNames(zID)))
+               end select
+            case(WALLMODEL_BC)
+               allocate(WallModelBC_t    :: BCs(zID) % bc)
+               select type(bc => BCs(zID) % bc)
+               type is (WallModelBC_t)
+                  bc = WallModelBC_t(trim(zoneNames(zID)))
                end select
             case(PERIODIC_BC)
                allocate(PeriodicBC_t     :: BCs(zID) % bc)
