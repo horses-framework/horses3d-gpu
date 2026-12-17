@@ -456,6 +456,16 @@ module Solution2VtkHdfModule
          end do            ; end do            ; end do
       end if
 
+      if (hasKsgs) then
+         allocate( e % ksgsout(1,0:e % Nout(1), 0:e % Nout(2), 0:e % Nout(3)) )
+         e % ksgsout = 0.0_RP
+         do n = 0, e % Nsol(3) ; do m = 0, e % Nsol(2) ; do l = 0, e % Nsol(1)
+            do k = 0, e % Nout(3) ; do j = 0, e % Nout(2) ; do i = 0, e % Nout(1)
+               e % ksgsout(:,i,j,k) = e % ksgsout(:,i,j,k) + e % ksgs(:,l,m,n) * TxSol(i,l) * TySol(j,m) * TzSol(k,n)
+            end do            ; end do            ; end do
+         end do            ; end do            ; end do
+      end if
+
    end subroutine ProjectStorageHomogeneousPoints
 
    function get_connectivities(elemType, Nout) result(conn)

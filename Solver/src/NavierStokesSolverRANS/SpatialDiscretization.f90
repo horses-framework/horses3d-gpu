@@ -84,6 +84,16 @@ module SpatialDiscretization
          if (.not. sem % mesh % child) then ! If this is a child mesh, all these constructs were already initialized for the parent mesh
 
             call hnRange(sem % mesh, hnmin, hnmax)
+!
+!           Wall functions are not supported in the Spalart-Allmaras solver yet. The keyword
+!           is checked here (once, before the time loop) and not with the zones' useWallFunction
+!           flags, which Initialize_WallConnection sets later.
+!           -------------------------------------------------------------------------------
+            if ( controlVariables % containsKey("wall function") ) then
+               write(STD_OUT,'(A)') "Wall functions are not supported in the Spalart-Allmaras solver"
+               errorMessage(STD_OUT)
+               error stop
+            end if
 
             if ( MPI_Process % isRoot ) then
                write(STD_OUT,'(/)')

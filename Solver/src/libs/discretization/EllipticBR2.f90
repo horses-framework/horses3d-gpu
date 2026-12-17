@@ -166,6 +166,12 @@ module EllipticBR2
 
          gradVars = self % GradientVariables()
 !
+!        The face gradient correction is only implemented for p-conforming faces
+!        ------------------------------------------------------------------------
+!$omp single
+         call BR2_CheckConformingFaces(mesh)
+!$omp end single
+!
 !        ***********************
 !        Compute local gradients
 !        ***********************
@@ -209,7 +215,7 @@ module EllipticBR2
 !$omp end do nowait
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh, self) async(1)
+!$acc parallel loop gang present(mesh, self) private(fID) async(1)
             do iFace = 1, size(mesh % faces_interior)
                fID = mesh % faces_interior(iFace)
                call BR2_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
@@ -227,7 +233,7 @@ module EllipticBR2
 !$omp end do 
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh) async(1)
+!$acc parallel loop gang present(mesh) private(fID) async(1)
             do iFace = 1, size(mesh % faces_boundary)
                fID = mesh % faces_boundary(iFace)
                call BR2_GradientInterfaceSolutionBoundary(mesh % faces(fID), nEqn, nGradEqn, gradVars, time)
@@ -258,7 +264,7 @@ module EllipticBR2
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID) 
-!$acc parallel loop gang present(mesh, self) async(1)
+!$acc parallel loop gang present(mesh, self) private(eID) async(1)
             do iEl = 1, size(mesh % elements_sequential)
                eID = mesh % elements_sequential(iEl)
                call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
@@ -285,7 +291,7 @@ module EllipticBR2
 !        *******************************
 !
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh, self) async(1)
+!$acc parallel loop gang present(mesh, self) private(fID) async(1)
          do iFace = 1, size(mesh % faces_mpi)
             fID = mesh % faces_mpi(iFace)
             call BR2_GradientInterfaceSolutionMPI(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
@@ -306,7 +312,7 @@ module EllipticBR2
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID)
-!$acc parallel loop gang present(mesh, self) async(1)
+!$acc parallel loop gang present(mesh, self) private(eID) async(1)
             do iEl = 1, size(mesh % elements_mpi)
                eID = mesh % elements_mpi(iEl)
                call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
@@ -319,6 +325,33 @@ module EllipticBR2
          if (.not. HOElements) call RotateRotaryFacesGradients(mesh)
 
       end subroutine BR2_ComputeGradient
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine BR2_CheckConformingFaces(mesh)
+!
+!        Stop on p-nonconforming faces: BR2_ComputeGradientFaceIntegrals adds the face gradient
+!        correction, computed at the element face nodes (0:e % Nxyz), to the face nodes (0:Nf)
+!        without projection, so it would write the wrong nodes (or out of bounds) there.
+!        Boundary faces have the element's order on both sides, MPI faces the neighbour's.
+!
+         implicit none
+         type(HexMesh), intent(in) :: mesh
+         integer :: fID
+
+         do fID = 1, size(mesh % faces)
+            if (      any(mesh % faces(fID) % NfLeft  /= mesh % faces(fID) % Nf) &
+                 .or. any(mesh % faces(fID) % NfRight /= mesh % faces(fID) % Nf) ) then
+               write(STD_OUT,'(A,I0,A,2(1X,I0),A,2(1X,I0),A,2(1X,I0),A)') &
+                  "ERROR. The BR2 viscous discretization does not support p-nonconforming faces: face ", fID, &
+                  " has order", mesh % faces(fID) % Nf, " and element orders", mesh % faces(fID) % NfLeft, &
+                  " and", mesh % faces(fID) % NfRight, "."
+               errorMessage(STD_OUT)
+               error stop
+            end if
+         end do
+
+      end subroutine BR2_CheckConformingFaces
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -355,6 +388,7 @@ module EllipticBR2
          integer       :: i, j, k
          integer       :: fi, fj     ! Face node of the element face node (side 2: rotated)
          real(kind=RP) :: eta
+         real(kind=RP) :: w          ! eta * r_f weight of the element node: eta * b * v / J
 !
 !        The face fluxes unStar hold the BR1-type lifting of the solution jump,
 !           unStar = 0.5 * ( u_out - u_in ) * n * dS     (see BR2_GradientInterfaceSolution*),
@@ -394,15 +428,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(ELEFT)) % storage(e % faceSide(ELEFT)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do k = 0, e%Nxyz(3) ; do j = 0, e%Nxyz(2)
             call BR2_FaceIndexes(e % faceSide(ELEFT), mesh % faces(e % faceIDs(ELEFT)) % rotation, &
                                  mesh % faces(e % faceIDs(ELEFT)) % NfRight, j, k, fi, fj)
             !$acc loop seq
             do i = 0, e%Nxyz(1)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(1)) % b(i,LEFT) * NodalStorage(e % Nxyz(1)) % v(i,LEFT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,j,k)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,j,k)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,j,k)
             end do
          end do                 ; end do
          end associate
@@ -411,15 +446,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(ERIGHT)) % storage(e % faceSide(ERIGHT)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(ERIGHT)) % storage(e % faceSide(ERIGHT)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(ERIGHT)) % storage(e % faceSide(ERIGHT)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do k = 0, e%Nxyz(3) ; do j = 0, e%Nxyz(2)
             call BR2_FaceIndexes(e % faceSide(ERIGHT), mesh % faces(e % faceIDs(ERIGHT)) % rotation, &
                                  mesh % faces(e % faceIDs(ERIGHT)) % NfRight, j, k, fi, fj)
             !$acc loop seq
             do i = 0, e%Nxyz(1)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,j,k) * (NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(1)) % b(i,RIGHT) * NodalStorage(e % Nxyz(1)) % v(i,RIGHT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,j,k)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,j,k)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,j,k)
             end do
          end do                 ; end do
          end associate
@@ -432,15 +468,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(EFRONT)) % storage(e % faceSide(EFRONT)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(EFRONT)) % storage(e % faceSide(EFRONT)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(EFRONT)) % storage(e % faceSide(EFRONT)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do k = 0, e%Nxyz(3) ; do i = 0, e%Nxyz(1)
             call BR2_FaceIndexes(e % faceSide(EFRONT), mesh % faces(e % faceIDs(EFRONT)) % rotation, &
                                  mesh % faces(e % faceIDs(EFRONT)) % NfRight, i, k, fi, fj)
             !$acc loop seq
             do j = 0, e%Nxyz(2)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(2)) % b(j,LEFT) * NodalStorage(e % Nxyz(2)) % v(j,LEFT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,i,k)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,i,k)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,i,k)
             end do
          end do                 ; end do
          end associate
@@ -449,15 +486,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(EBACK)) % storage(e % faceSide(EBACK)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(EBACK)) % storage(e % faceSide(EBACK)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(EBACK)) % storage(e % faceSide(EBACK)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do k = 0, e%Nxyz(3) ; do i = 0, e%Nxyz(1)
             call BR2_FaceIndexes(e % faceSide(EBACK), mesh % faces(e % faceIDs(EBACK)) % rotation, &
                                  mesh % faces(e % faceIDs(EBACK)) % NfRight, i, k, fi, fj)
             !$acc loop seq
             do j = 0, e%Nxyz(2)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,i,k) * (NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(2)) % b(j,RIGHT) * NodalStorage(e % Nxyz(2)) % v(j,RIGHT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,i,k)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,i,k)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,i,k)
             end do
          end do                 ; end do
          end associate
@@ -470,15 +508,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do j = 0, e%Nxyz(2) ; do i = 0, e%Nxyz(1)
             call BR2_FaceIndexes(e % faceSide(EBOTTOM), mesh % faces(e % faceIDs(EBOTTOM)) % rotation, &
                                  mesh % faces(e % faceIDs(EBOTTOM)) % NfRight, i, j, fi, fj)
             !$acc loop seq
             do k = 0, e%Nxyz(3)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(3)) % b(k,LEFT) * NodalStorage(e % Nxyz(3)) % v(k,LEFT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,i,j)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,i,j)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,i,j)
             end do
          end do                 ; end do
          end associate
@@ -487,15 +526,16 @@ module EllipticBR2
                    U_y => mesh % faces(e % faceIDs(ETOP)) % storage(e % faceSide(ETOP)) % U_y, &
                    U_z => mesh % faces(e % faceIDs(ETOP)) % storage(e % faceSide(ETOP)) % U_z, &
                    unStar => mesh % faces(e % faceIDs(ETOP)) % storage(e % faceSide(ETOP)) % unStar )
-         !$acc loop vector collapse(2) private(fi, fj)
+         !$acc loop vector collapse(2) private(fi, fj, w)
          do j = 0, e%Nxyz(2) ; do i = 0, e%Nxyz(1)
             call BR2_FaceIndexes(e % faceSide(ETOP), mesh % faces(e % faceIDs(ETOP)) % rotation, &
                                  mesh % faces(e % faceIDs(ETOP)) % NfRight, i, j, fi, fj)
             !$acc loop seq
             do k = 0, e%Nxyz(3)
-               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,1,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,2,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
-               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + eta * unStar(1:nGradEqn,3,i,j) * (NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT)) * e % geom % InvJacobian(i,j,k)
+               w = eta * NodalStorage(e % Nxyz(3)) % b(k,RIGHT) * NodalStorage(e % Nxyz(3)) % v(k,RIGHT) * e % geom % InvJacobian(i,j,k)
+               U_x(1:nGradEqn,fi,fj) = U_x(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IX,i,j)
+               U_y(1:nGradEqn,fi,fj) = U_y(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IY,i,j)
+               U_z(1:nGradEqn,fi,fj) = U_z(1:nGradEqn,fi,fj) + w * unStar(1:nGradEqn,IZ,i,j)
             end do
          end do                 ; end do
          end associate
@@ -505,6 +545,8 @@ module EllipticBR2
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !     Face node (i,j) of the node (a,b) of the element face: the inverse of leftIndexes2Right for side 2
+!     Assumes a p-conforming face: the element face nodes (a,b), in 0:e % Nxyz, are also face nodes,
+!     in 0:Nf (Nf = NfLeft = NfRight). BR2_CheckConformingFaces stops the run otherwise.
 !     ---------------------------------------------------------------------------------------------------
       subroutine BR2_FaceIndexes(side, rotation, Nf, a, b, i, j)
          !$acc routine seq
