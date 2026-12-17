@@ -58,6 +58,7 @@ module AnalyticalJacobian
       
       contains
          procedure :: Construct => AnJacobian_Construct
+         procedure :: Destruct  => AnJacobian_Destruct
          procedure :: Compute   => AnJacobian_Compute
    end type AnJacobian_t
    
@@ -139,6 +140,23 @@ contains
       !TODO: Add conformity check
       
    end subroutine AnJacobian_Construct
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -------------------------------------------------------
+!  AnJacobian_Destruct:
+!  Main class destructor (also frees the BC Jacobians)
+!  -------------------------------------------------------
+   subroutine AnJacobian_Destruct(this)
+      implicit none
+      class(AnJacobian_t), intent(inout) :: this
+
+      call this % JacobianComputer_t % Destruct
+#if defined(NAVIERSTOKES)
+      if ( allocated(BCJacobians) ) deallocate(BCJacobians)
+#endif
+
+   end subroutine AnJacobian_Destruct
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
