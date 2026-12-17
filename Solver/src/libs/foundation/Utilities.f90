@@ -21,7 +21,7 @@ module Utilities
    public   AlmostEqual, UnusedUnit, SolveThreeEquationLinearSystem, GreatestCommonDivisor, outer_product, AlmostEqualRelax
    public   toLower, Qsort, QsortWithFriend, BubblesortWithFriend, my_findloc
    public   logarithmicMean, dot_product
-   public   LeastSquaresLinRegression
+   public   LeastSquaresLinRegression, ContainsNaN, IsNaNBits
    
    interface dot_product
       module procedure dot_product_3Tensor_Vec
@@ -246,6 +246,46 @@ module Utilities
 
 
       end function SolveThreeEquationLinearSystem
+!
+! /////////////////////////////////////////////////////////////////////
+!
+   elemental function IsNaNBits(x) result(res)
+!$acc routine seq
+!
+!     Returns .true. if x is NaN (quiet or signaling, any sign), by looking at the
+!     IEEE-754 binary64 bits: NaN <=> exponent all ones and non-zero mantissa, i.e.
+!     |x| as an integer is greater than the bits of +Infinity.
+!
+!     It is used instead of x /= x or ieee_is_nan because those are floating point
+!     comparisons that the compiler may remove when it assumes that there are no NaNs
+!     (-Ofast, -ffast-math, -fp-model=fast, ...). Integer operations are not touched.
+!     Requires RP to be a 64 bit real.
+!
+      use, intrinsic :: iso_fortran_env, only: int64
+      implicit none
+      real(kind=RP), intent(in) :: x
+      logical                   :: res
+      integer(int64), parameter :: INF_BITS = int(Z'7FF0000000000000', int64)
+
+      res = ibclr(transfer(x, 0_int64), 63) > INF_BITS
+
+   end function IsNaNBits
+!
+! /////////////////////////////////////////////////////////////////////
+!
+   pure function ContainsNaN(x) result(res)
+!
+!     Returns .true. if any entry of x is NaN, whatever the floating point
+!     options of the compiler (see IsNaNBits). Used by the time integrator to
+!     stop the simulation when the residuals are NaN.
+!
+      implicit none
+      real(kind=RP), intent(in) :: x(:)
+      logical                   :: res
+
+      res = any(IsNaNBits(x))
+
+   end function ContainsNaN
 !
 ! /////////////////////////////////////////////////////////////////////
 !
