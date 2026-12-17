@@ -763,6 +763,11 @@ contains
 !
 !        Restore the states
 !        ------------------
+!        TODO (GPU port of the Jacobian): these updates push the host copies to the device, which
+!        assumes the host data are current (the Jacobian is not yet validated on GPU). There are also
+!        about 2 + NCONS*(2+NDIM) BC evaluations per zone, each with per-face transfers of full
+!        arrays (here and in ZoneExternalState/ZoneViscousFlux): batch them, or move these loops to
+!        the device, for large meshes.
          do zonefID = 1, zone % no_of_faces
             fID = zone % faces(zonefID)
             Nf  = mesh % faces(fID) % Nf
