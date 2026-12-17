@@ -286,7 +286,7 @@ contains
 !     Compute the Jacobian of the Numerical Fluxes \hat{f}^a and \hat{f}^{\nu}
 !     ************************************************************************
 !
-      call ComputeNumericalFluxJacobian(sem % mesh,nEqn,time)
+      call ComputeNumericalFluxJacobian(sem % mesh,nEqn)
 !
 !     ***************
 !     Diagonal blocks
@@ -460,12 +460,11 @@ contains
 !  -----------------------------------------------------------------------------------------------
 !  
 !  -----------------------------------------------------------------------------------------------
-   subroutine ComputeNumericalFluxJacobian(mesh,nEqn,time)
+   subroutine ComputeNumericalFluxJacobian(mesh,nEqn)
       implicit none
       !--------------------------------------------
       type(HexMesh), intent(inout)    :: mesh
       integer,       intent(in)       :: nEqn
-      real(kind=RP), intent(in)       :: time
       !--------------------------------------------
       integer :: fID, ierr
       !--------------------------------------------
@@ -486,7 +485,7 @@ contains
             case (HMESH_INTERIOR)
                call ComputeInterfaceFluxJacobian(mesh % faces(fID))
             case (HMESH_BOUNDARY)
-               call ComputeBoundaryFluxJacobian(mesh % faces(fID),time)
+               call ComputeBoundaryFluxJacobian(mesh % faces(fID))
          end select
       end do
 !$omp end do
@@ -534,11 +533,10 @@ contains
 !  where the last term is the Jacobian of the boundary condition.... +: internal state
 !                                                                    -: external state
 !  -----------------------------------------------------------------------------------------------
-   subroutine ComputeBoundaryFluxJacobian(f,time)
+   subroutine ComputeBoundaryFluxJacobian(f)
       implicit none
       !--------------------------------------------
       type(Face), intent(inout) :: f
-      real(kind=RP), intent(in) :: time
       !--------------------------------------------
       integer :: i,j, n, m
       real(kind=RP) :: BCjac(NCONS,NCONS,0:f % Nf(1),0:f % Nf(2))
