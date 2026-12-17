@@ -87,6 +87,7 @@ module StorageClass
 #ifndef ACOUSTIC
       real(kind=RP),           allocatable :: mu_NS(:,:,:,:)       ! (mu, beta, kappa) artificial
       real(kind=RP),           allocatable :: mu_turb_NS(:,:,:)    ! mu of LES
+      real(kind=RP),           allocatable :: LS_NS(:,:,:)         ! LES SGS length scale L_s (see LESModel_Selector)
 #endif
       real(kind=RP),           allocatable :: dF_dgradQ(:,:,:,:,:,:,:) ! NSE Jacobian with respect to gradQ
       type(Statistics_t)                   :: stats                ! NSE statistics
@@ -831,6 +832,7 @@ module StorageClass
 #ifndef ACOUSTIC
          allocate( self % mu_NS(1:3,0:Nx,0:Ny,0:Nz) )
          allocate( self % mu_turb_NS(0:Nx,0:Ny,0:Nz) )
+         allocate( self % LS_NS(0:Nx,0:Ny,0:Nz) )
 #endif
 
          if (analyticalJac) call self % constructAnJac      ! TODO: This is actually not specific for NS
@@ -896,6 +898,7 @@ module StorageClass
 #ifndef ACOUSTIC
          self % mu_NS  = 0.0_RP
          self % mu_turb_NS  = 0.0_RP
+         self % LS_NS       = 0.0_RP
 #endif
 #if defined (SPALARTALMARAS)
          self % S_SA   = 0.0_RP
@@ -1020,6 +1023,7 @@ module StorageClass
 #ifndef ACOUSTIC
          to % mu_NS     = from % mu_NS
          to % mu_turb_NS     = from % mu_turb_NS
+         to % LS_NS          = from % LS_NS
 #endif
          to % stats     = from % stats
 
@@ -1128,6 +1132,7 @@ module StorageClass
 #ifndef ACOUSTIC
          safedeallocate(self % mu_NS)
          safedeallocate(self % mu_turb_NS)
+         safedeallocate(self % LS_NS)
 #endif
          safedeallocate(self % rho)
 
