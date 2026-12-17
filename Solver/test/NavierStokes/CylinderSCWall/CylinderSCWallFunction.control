@@ -20,16 +20,18 @@ inviscid discretization = standard
 gradient variables    = energy
 viscous discretization = BR1
 
-!  Wall function on the cylinder: the viscous flux and the AV are added
-!  before the wall model replaces the momentum rows of the wall flux.
+!  Wall function on the cylinder, with the WallModel boundary condition
+!  (mandatory on "wall function boundaries"): slip wall for the inviscid flux
+!  and the gradients, wall shear stress from the wall model.
 wall function         = standard
 wall function boundaries = "[innercylinder]"
 wall function use average = .false.
 
 !  Shock capturing everywhere ('ones'), so that its AV acts in the volume
-!  (standard DG), on interior and MPI faces, and on the wall, where only its
-!  energy row survives the wall model: the wall must stay isothermal, or the
-!  AV of the wall-function faces has no effect.
+!  (standard DG) and on interior and MPI faces, together with the wall model.
+!  On the WallModel wall the whole boundary flux is set by the BC (no mass and
+!  heat flux, adiabatic wall; momentum from the wall model), so the AV of the
+!  wall-function faces has no direct effect there.
 enable shock-capturing = .true.
 shock sensor           = ones
 sensor lower limit     = 0.0
@@ -42,8 +44,7 @@ shock mu 1             = 0.05
 shock alpha 1          = 0.0
 
 #define boundary InnerCylinder
-  type = NoSlipWall
-  wall type (adiabatic/isothermal) = isothermal
+  type = WallModel
 #end
 
 #define boundary bottom__top

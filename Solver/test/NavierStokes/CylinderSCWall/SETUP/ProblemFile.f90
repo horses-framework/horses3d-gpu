@@ -535,20 +535,21 @@ end module ProblemFileFunctions
 !
 !           -------------------------------------------------------------------------
 !           Shock-capturing AV (sensor "ones") with the standard DG volume term and a
-!           viscous wall, after 30 steps. Removing the AV from the volume, from the
-!           boundary faces or from the wall-function faces changes the residuals by
-!           0.1 % to 40 % and the drag by 2 % to 3.5 %; the tolerance (relative) is
-!           far below that and far above the differences between builds. The two
-!           control files are told apart by the solution file name.
+!           viscous wall, after 30 steps. Removing the AV from the volume or from the
+!           boundary faces changes the residuals by 0.1 % to 40 % and the drag by 2 %
+!           to 3.5 %; the tolerance (relative) is far below that and far above the
+!           differences between builds. The wall-function case uses the WallModel
+!           boundary condition (adiabatic slip wall, wall shear stress from the wall
+!           model). The two control files are told apart by the solution file name.
 !           Reference: gfortran 13, release, serial.
 !           -------------------------------------------------------------------------
 !
             if ( index(monitors % solution_file, "CylinderSCWallFunction") > 0 ) then
                testName  = "Cylinder SC wall function"
-               residuals = [ 8.7791686171849328E+00_RP, 2.0666498580380427E+01_RP, &
-                             4.1186324220546405E-01_RP, 2.7695470773970126E+01_RP, &
-                             2.3896085729603428E+02_RP ]
-               cd        = 4.0242672722875014E+01_RP
+               residuals = [ 1.0826084035308792E+01_RP, 2.5130709692804256E+01_RP, &
+                             4.6510290403323723E-01_RP, 2.9066035413215882E+01_RP, &
+                             3.0365802619150776E+02_RP ]
+               cd        = 3.7931676814343646E+01_RP
             else
                testName  = "Cylinder SC isothermal wall"
                residuals = [ 9.0169294317937787E+00_RP, 1.9883224810544856E+01_RP, &
