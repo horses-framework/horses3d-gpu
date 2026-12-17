@@ -657,8 +657,12 @@ contains
 !     -> dFv_dGradQ: the Jacobian of the boundary viscous flux with respect to ∇Q⁺
 !     where the boundary viscous flux is the interior viscous flux modified by
 !     BCs(zone) % bc % FlowNeumann.
-!     The BCs act on whole zones and are local to each face point, so each component of Q⁺ (or ∇Q⁺)
-!     is perturbed at all the points of a zone at once.
+!     The BCs act on whole zones, so each component of Q⁺ (or ∇Q⁺) is perturbed at all the points
+!     of a zone at once.
+!     ASSUMPTION: every BC is pointwise local, i.e. Q⁻ and the boundary viscous flux at a face point
+!     depend only on Q⁺ and ∇Q⁺ at that same point. This holds for the Inflow, Outflow, NoSlipWall
+!     and FreeSlipWall BCs, but not necessarily for user-defined BCs, wall functions, or BCs that use
+!     zone averages: for those, the BC Jacobian computed here is wrong (without any warning).
 !  -----------------------------------------------------------------------------------------------
    subroutine ComputeBoundaryConditionJacobians(mesh)
       implicit none
