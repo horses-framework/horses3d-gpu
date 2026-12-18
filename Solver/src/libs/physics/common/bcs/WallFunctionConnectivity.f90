@@ -13,6 +13,8 @@ Module WallFunctionConnectivity  !
 
     use SMConstants
     use HexMeshClass
+    use MeshTypes,    only: HMESH_MPI
+    use RotationData, only: RotatePointAroundAxis, RotateVectorAroundRotationAxis
     Implicit None
 !   
 !  *****************************
@@ -37,10 +39,11 @@ Module WallFunctionConnectivity  !
     logical                                                          :: wallConnectionInitialized = .false.
     character(len=BC_STRING_LENGTH), dimension(:), allocatable       :: wallFunBCs
     integer, dimension(:), allocatable                               :: wallFaceOppositeID, wallSideID, wallFaceID
+    real(kind=RP), dimension(:), allocatable                         :: wallRotaryAngle  ! Rotary periodic opposite face seen from side 2: rotate its side-1 data by this angle (0: none)
     real(kind=RP), dimension(:,:,:,:), allocatable                   :: meanVelocity
     real(kind=RP)                                                    :: timeCont
    
-    !$acc declare create(meanVelocity, timeCont, wallFaceOppositeID, wallSideID, wallFaceID)
+    !$acc declare create(meanVelocity, timeCont, wallFaceOppositeID, wallSideID, wallFaceID, wallRotaryAngle)
 
     contains 
 !   
@@ -132,6 +135,7 @@ Module WallFunctionConnectivity  !
         end if
 
         allocate( wallFaceOppositeID(numberFacesWall), wallSideID(numberFacesWall), wallFaceID(numberFacesWall) )
+        allocate( wallRotaryAngle(numberFacesWall) )
 
         !get for each face of the wall, the linked element, normalDirection and index
         k = 0
@@ -174,6 +178,18 @@ Module WallFunctionConnectivity  !
                                 ghostCountLocal = ghostCountLocal + 1
                             end if     
                         end do
+!
+!                   Rotary periodic opposite face: the wall element can be on both sides of it
+!                   (an element at the rotation axis); take the other side. If the wall element
+!                   is side 2 of an interior rotary face, the state and the geometry of the face
+!                   are those of side 1: rotate them to side 2 (WallGetFaceConnectedQ). The
+!                   received side of an MPI face is already in the local frame.
+!                   ---------------------------------------------------------------------------
+                    wallRotaryAngle(k) = 0.0_RP
+                    if (f % rotaryAngle /= 0.0_RP .and. f % faceType /= HMESH_MPI) then
+                        linkedFaceSide = 3 - e % faceSide(oppositeIndex)
+                        if (linkedFaceSide == 1) wallRotaryAngle(k) = f % rotaryAngle
+                    end if
                     end associate
                 end associate
 
@@ -208,7 +224,7 @@ Module WallFunctionConnectivity  !
             !$acc update device(meanVelocity, timeCont)
         end if
 
-        !$acc update device(wallFaceID, wallFaceOppositeID, wallSideID)
+        !$acc update device(wallFaceID, wallFaceOppositeID, wallSideID, wallRotaryAngle)
 
 !
 !       Ghost faces count across all MPI processes
@@ -314,6 +330,11 @@ Module WallFunctionConnectivity  !
         ! Accessing storage from the neighbor FACE instead of element
         Q = mesh % faces(fID) % storage(side) % Q(:,i,j)
         x = mesh % faces(fID) % geom % x(:,i,j)
+
+        if (wallRotaryAngle(faceIndex) /= 0.0_RP) then
+            Q(IRHOU:IRHOW) = RotateVectorAroundRotationAxis(Q(IRHOU:IRHOW), wallRotaryAngle(faceIndex))
+            x              = RotatePointAroundAxis(x, wallRotaryAngle(faceIndex))
+        end if
 
     End Subroutine WallGetFaceConnectedQ
 

@@ -252,10 +252,11 @@ Module DGSEMClass
          end if
          error stop
       end if
-!
+#endif
+#if !defined(NAVIERSTOKES)
       if (rotationParams % periodicEnabled) then
          if (MPI_Process % isRoot) then
-            write(STD_OUT,'(A)') "ERROR: periodic revolution BCs are only supported in Navier-Stokes solver"
+            write(STD_OUT,'(A)') "ERROR: periodic revolution BCs are only supported in the Navier-Stokes and Spalart-Allmaras solvers"
          end if
          error stop
       end if

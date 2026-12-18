@@ -15,6 +15,8 @@ module SpatialDiscretization
       use DGSEMClass
       use ParticlesClass
       use FluidData
+      use RotationData,        only: rotationParams, DescribeRotation
+      use RotaryFaceRotations
       use VariableConversion, only: NSGradientVariables_STATE, GetNSViscosity, NSGradientVariables_ENTROPY, &
                                     GetGradientValues_f, NSGradientVariables_ENERGY, get_laminar_mu_kappa, &
                                     set_getVelocityGradients, GetNSKinematicViscosity
@@ -235,6 +237,10 @@ module SpatialDiscretization
                                            ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
 
             call ShockCapturingDriver % Describe
+!
+!           Periodic revolution BCs (SRF is not available in this solver)
+!           -------------------------------------------------------------
+            call DescribeRotation(0.0_RP, CountRotaryFaces(sem % mesh))
 
          end if
 !        --------------
@@ -283,6 +289,11 @@ module SpatialDiscretization
 !
 !$omp parallel shared(mesh, time)
          call HexMesh_ProlongSolToFaces(mesh, NCONS)
+!
+!        Rotary periodic faces: rotate the state of side 2 into the frame of side 1
+!        (the MPI faces are rotated when they are received)
+!        -------------------------------------------------------------------------
+         call RotateRotaryFacesSolution(mesh)
 
 !        ----------------
 !        Update MPI Faces
@@ -465,6 +476,10 @@ module SpatialDiscretization
          end do
 !$omp end do
 !
+!        Rotary periodic faces: the volume loop prolongs the AV flux to the faces
+!        -------------------------------------------------------------------------
+         if (flowIsNavierStokes .and. ShockCapturingDriver % isActive) call RotateRotaryFacesAviscFlux(mesh)
+!
 #if defined(_HAS_MPI_)
 !$omp single
          if (ShockCapturingDriver % isActive) then
@@ -483,6 +498,10 @@ module SpatialDiscretization
             call computeElementInterfaceFlux(mesh % faces(fID))
          end do
 !$omp end do nowait
+!
+!        Rotary periodic faces: rotate the flux projected to side 2 back to its frame
+!        ---------------------------------------------------------------------------
+         call RotateBackRotaryFacesFlux(mesh, size(mesh % faces_interior), mesh % faces_interior)
 
          call computeBoundaryFlux_NSSA(mesh, t)
 !
@@ -517,6 +536,14 @@ module SpatialDiscretization
             end if
 !$omp end single
 !
+!           Rotary periodic MPI faces: rotate the received data into the local frame
+!           ------------------------------------------------------------------------
+            if ( flowIsNavierStokes ) then
+               call RotateRotaryMPIFacesGradients(mesh)
+            else
+               call RotateRotaryMPIFacesSolution(mesh)
+            end if
+!
 !           Compute viscosity at MPI faces
 !           ------------------------------
             call compute_viscosity_at_faces(size(mesh % faces_mpi), 2, mesh % faces_mpi, mesh)
@@ -529,6 +556,7 @@ module SpatialDiscretization
                end if
             end if
 !$omp end single
+            if ( flowIsNavierStokes .and. ShockCapturingDriver % isActive ) call RotateRotaryMPIFacesAviscFlux(mesh)
 !
 !           **************************************
 !           Compute Riemann solver of shared faces

@@ -113,7 +113,8 @@ Notes:
 
 - The nodes of the two boundaries are matched by their radius and their axial position. The keyword `periodic relative tolerance` can also be used here.
 - When `periodic enabled = .true.`, all the Periodic boundary pairs of the mesh are treated as periodic revolution boundaries. Translational and rotational periodicity cannot be combined in the same case.
-- Periodic revolution boundaries are only available for the compressible Navier-Stokes solver. They can be combined with a single rotating reference frame (see [physics related keywords](physics-related-keyword.html)), sharing the same `rotation axis` and `rotation center`.
+- Periodic revolution boundaries are available for the compressible Navier-Stokes solver (`horses3d.ns`) and the Spalart-Allmaras solver (`horses3d.nssa`). In the Navier-Stokes solver they can be combined with a single rotating reference frame (see [physics related keywords](physics-related-keyword.html)), sharing the same `rotation axis` and `rotation center`; the Spalart-Allmaras solver does not have the rotating reference frame.
+- The wall distance (Spalart-Allmaras model, wall models) also considers the walls of the two neighbouring sectors, i.e. the walls of the mesh rotated by plus and minus the sector angle.
 
 <!-- 
 %\emph{Juan's email (to be translated and adapted to the manual format as a complement):}
