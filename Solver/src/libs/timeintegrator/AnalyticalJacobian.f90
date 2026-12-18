@@ -58,6 +58,7 @@ module AnalyticalJacobian
       
       contains
          procedure :: Construct => AnJacobian_Construct
+         procedure :: Destruct  => AnJacobian_Destruct
          procedure :: Compute   => AnJacobian_Compute
    end type AnJacobian_t
    
@@ -163,6 +164,23 @@ contains
       !TODO: Add conformity check
       
    end subroutine AnJacobian_Construct
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  -------------------------------------------------------
+!  AnJacobian_Destruct:
+!  Main class destructor (also frees the BC Jacobians)
+!  -------------------------------------------------------
+   subroutine AnJacobian_Destruct(this)
+      implicit none
+      class(AnJacobian_t), intent(inout) :: this
+
+      call this % JacobianComputer_t % Destruct
+#if defined(NAVIERSTOKES)
+      if ( allocated(BCJacobians) ) deallocate(BCJacobians)
+#endif
+
+   end subroutine AnJacobian_Destruct
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
@@ -317,11 +335,22 @@ contains
 #endif
       end if
 !
+!     -------------------------------------------------------------------------------------
+!     The prolongation, the external states and the gradients above run on the device in GPU
+!     builds, while the rest of the Jacobian is assembled on the host: copy the element and
+!     face data (Q, gradients, mu_NS) to the host. Both routines wait for the device first.
+!     -------------------------------------------------------------------------------------
+!
+!$omp single
+      call sem % mesh % UpdateHostData()
+      call sem % mesh % UpdateFacesHostData()
+!$omp end single
+!
 !     ************************************************************************
 !     Compute the Jacobian of the Numerical Fluxes \hat{f}^a and \hat{f}^{\nu}
 !     ************************************************************************
 !
-      call ComputeNumericalFluxJacobian(sem % mesh,nEqn,time)
+      call ComputeNumericalFluxJacobian(sem % mesh,nEqn)
 !
 !     ***************
 !     Diagonal blocks
@@ -511,12 +540,11 @@ contains
 !  -----------------------------------------------------------------------------------------------
 !  
 !  -----------------------------------------------------------------------------------------------
-   subroutine ComputeNumericalFluxJacobian(mesh,nEqn,time)
+   subroutine ComputeNumericalFluxJacobian(mesh,nEqn)
       implicit none
       !--------------------------------------------
       type(HexMesh), intent(inout)    :: mesh
       integer,       intent(in)       :: nEqn
-      real(kind=RP), intent(in)       :: time
       !--------------------------------------------
       integer :: fID, ierr
       !--------------------------------------------
@@ -537,7 +565,7 @@ contains
             case (HMESH_INTERIOR)
                call ComputeInterfaceFluxJacobian(mesh % faces(fID))
             case (HMESH_BOUNDARY)
-               call ComputeBoundaryFluxJacobian(mesh % faces(fID),time)
+               call ComputeBoundaryFluxJacobian(mesh % faces(fID))
          end select
       end do
 !$omp end do
@@ -585,11 +613,10 @@ contains
 !  where the last term is the Jacobian of the boundary condition.... +: internal state
 !                                                                    -: external state
 !  -----------------------------------------------------------------------------------------------
-   subroutine ComputeBoundaryFluxJacobian(f,time)
+   subroutine ComputeBoundaryFluxJacobian(f)
       implicit none
       !--------------------------------------------
       type(Face), intent(inout) :: f
-      real(kind=RP), intent(in) :: time
       !--------------------------------------------
       integer :: i,j, n, m
       real(kind=RP) :: BCjac(NCONS,NCONS,0:f % Nf(1),0:f % Nf(2))
@@ -719,8 +746,12 @@ contains
 !     -> dFv_dGradQ: the Jacobian of the boundary viscous flux with respect to ∇Q⁺
 !     where the boundary viscous flux is the interior viscous flux modified by
 !     BCs(zone) % bc % FlowNeumann.
-!     The BCs act on whole zones and are local to each face point, so each component of Q⁺ (or ∇Q⁺)
-!     is perturbed at all the points of a zone at once.
+!     The BCs act on whole zones, so each component of Q⁺ (or ∇Q⁺) is perturbed at all the points
+!     of a zone at once.
+!     ASSUMPTION: every BC is pointwise local, i.e. Q⁻ and the boundary viscous flux at a face point
+!     depend only on Q⁺ and ∇Q⁺ at that same point. This holds for the Inflow, Outflow, NoSlipWall
+!     and FreeSlipWall BCs, but not necessarily for user-defined BCs, wall functions, or BCs that use
+!     zone averages: for those, the BC Jacobian computed here is wrong (without any warning).
 !  -----------------------------------------------------------------------------------------------
    subroutine ComputeBoundaryConditionJacobians(mesh)
       implicit none
@@ -751,6 +782,7 @@ contains
             Nf  = mesh % faces(fID) % Nf
             call AllocateBCJacobian(BCJacobians(fID), Nf)
             BCJacobians(fID) % Qin    = mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2))
+            !$acc update self(mesh % faces(fID) % storage(2) % FStar)
             BCJacobians(fID) % FStar2 = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
          end do
 
@@ -866,6 +898,11 @@ contains
 !
 !        Restore the states
 !        ------------------
+!        TODO (GPU port of the Jacobian): these updates push the host copies to the device, which
+!        assumes the host data are current (the Jacobian is not yet validated on GPU). There are also
+!        about 2 + NCONS*(2+NDIM) BC evaluations per zone, each with per-face transfers of full
+!        arrays (here and in ZoneExternalState/ZoneViscousFlux): batch them, or move these loops to
+!        the device, for large meshes.
          do zonefID = 1, zone % no_of_faces
             fID = zone % faces(zonefID)
             Nf  = mesh % faces(fID) % Nf
