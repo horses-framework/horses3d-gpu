@@ -38,6 +38,12 @@ Usage (from a clone of horses3d-gpu, on the nibbler login node)
     python3 run_gpu_ci_slurm.py --filter 'GMM|LimiterTest'   # only steps whose name matches (setup steps always run)
     python3 run_gpu_ci_slurm.py --time 03:00:00 --sbatch-arg=--mail-type=END --sbatch-arg=--mail-user=you@upm.es
     python3 run_gpu_ci_slurm.py --no-submit           # prepare and write the job script, do not submit
+    python3 run_gpu_ci_slurm.py --wait                # stay until the job ends; exit code 0 only if all passed
+
+From GitHub Actions (.github/workflows/CI_GPU_single_job.yml) the same script
+runs with --wait --github --job-user <account>: the runner waits for the job,
+streams its output to the Actions log, writes the result table to the run page
+and annotates every failed step. See utils/GPU_CI/README.md.
 
 The run directory (default ~/horses-ci/<date>-<commit>) contains:
     summary.txt / summary.csv     result of every step (PASS / FAIL / SKIP / NOT RUN)
@@ -237,7 +243,7 @@ def resource_hints(steps):
     return {"gpus": gpus, "ntasks": ntasks, "mem_mb": mem_mb, "partition": partition}
 
 
-def build_plan(yaml, wf_file, workspace, wdir, name, filter_re, login_re=None):
+def build_plan(yaml, wf_file, workspace, wdir, name, filter_re, login_re=None, job_user=None):
     with open(wf_file) as f:
         wf = yaml.safe_load(f)
     jobs = wf.get("jobs") or {}
@@ -255,7 +261,7 @@ def build_plan(yaml, wf_file, workspace, wdir, name, filter_re, login_re=None):
     for k in list(env):
         if k in IGNORED_ENV:
             warnings.append("workflow env %s=%s ignored (not applied when running as yourself)" % (k, env.pop(k)))
-    env["CI_USER"] = getpass.getuser()
+    env["CI_USER"] = job_user or getpass.getuser()
 
     defaults = ((wf.get("defaults") or {}).get("run") or {})
     defaults.update(((job.get("defaults") or {}).get("run") or {}))
@@ -530,9 +536,15 @@ class Runner(object):
                 self.record(s, "SKIP", note="a previous step failed")
                 continue
             log("--- step %d: %s" % (s["idx"], s["name"]))
+            if self.plan.get("github"):
+                print("::group::[%s] step %d: %s" % (self.plan["name"], s["idx"], s["name"]), flush=True)
             self.current = s
             t0 = time.time()
-            rc, logfile = self.run_step(s)
+            try:
+                rc, logfile = self.run_step(s)
+            finally:
+                if self.plan.get("github"):
+                    print("::endgroup::", flush=True)
             dt = time.time() - t0
             self.current = None
             if rc == 0:
@@ -797,7 +809,7 @@ def main_launch(args):
     os.makedirs(run_dir, exist_ok=True)
     me = os.path.join(run_dir, "run_gpu_ci_slurm.py")
     shutil.copy2(os.path.abspath(__file__), me)   # frozen copy used by the job
-    yaml = import_yaml(os.path.expanduser("~/.cache/run_gpu_ci_slurm"))
+    yaml = import_yaml(os.path.abspath(os.path.expanduser(args.cache_dir)))
 
     names = [w.strip() for w in args.workflows.split(",") if w.strip()]
     meta = {"source": source, "created": now(), "workflows": [], "local_changes": ""}
@@ -814,12 +826,14 @@ def main_launch(args):
         wf_file = os.path.join(ws, wf_rel)
         if not os.path.exists(wf_file):
             die("workflow file %s not found" % wf_file)
-        plan = build_plan(yaml, wf_file, ws, wdir, name, args.filter, args.login_steps)
+        plan = build_plan(yaml, wf_file, ws, wdir, name, args.filter, args.login_steps, args.job_user)
+        plan["github"] = args.github
         write_json(os.path.join(wdir, "plan.json"), plan)
         meta["workflows"].append(name)
         plans.append(plan)
         for w in plan["warnings"]:
             log("WARNING [%s]: %s" % (name, w))
+    meta["github"] = args.github
     write_json(os.path.join(run_dir, "meta.json"), meta)
     write_summary(run_dir)
 
@@ -836,6 +850,8 @@ def main_launch(args):
     write_summary(run_dir)
     if not ok_plans:
         log("nothing to submit. Summary: %s" % os.path.join(run_dir, "summary.txt"))
+        if args.github:
+            github_report(run_dir)
         return 1
 
     # resources: the largest request of the workflows' own sbatch scripts
@@ -875,14 +891,342 @@ def main_launch(args):
     if args.no_submit:
         log("--no-submit: submit it yourself with:  sbatch %s" % job_script)
         return 0
-    jid = out(["sbatch", "--parsable"] + args.sbatch_arg + [job_script]).split(";")[0]
+    sbatch_cmd = ["sbatch", "--parsable"]
+    if args.job_user:
+        # the job runs as another account (the CI runs as root and the tests as
+        # the cluster account): hand it the run directory, as the workflows do
+        log("handing %s to %s" % (run_dir, args.job_user))
+        run(["chown", "-R", "%s:" % args.job_user, run_dir])
+        sbatch_cmd.append("--uid=%s" % args.job_user)
+    jid = out(sbatch_cmd + args.sbatch_arg + [job_script]).split(";")[0]
+    # re-read: the job may already have started and written to meta.json
+    meta = read_json(os.path.join(run_dir, "meta.json"), meta)
     meta["slurm_job"] = jid
     write_json(os.path.join(run_dir, "meta.json"), meta)
     write_summary(run_dir)
     log("submitted SLURM job %s" % jid)
     log("follow it with:   tail -f %s/job-%s.out" % (run_dir, jid))
     log("summary (updated after every step):   %s/summary.txt" % run_dir)
-    return 0
+    if not args.wait:
+        return 0
+    rc = wait_for_job(run_dir, jid, args.max_queue_wait, args.poll)
+    overall = console_report(run_dir)
+    if args.github:
+        github_report(run_dir)
+    log("RESULT: %s" % overall)
+    return 0 if (rc == 0 and overall == "PASSED") else 1
+
+
+# ----------------------------------------------------------------------------
+# Waiting for the job (--wait) and reporting to GitHub Actions (--github)
+# ----------------------------------------------------------------------------
+
+def wait_for_job(run_dir, jid, max_queue_wait, poll):
+    """Wait until the job leaves the queue, streaming its output. Cancel the job
+    if this process is interrupted (e.g. the GitHub run is cancelled or times
+    out) or if it stays pending longer than max_queue_wait (SLURM time format).
+    Returns 0 if the job ended normally, 1 otherwise."""
+    def cancel(signum, frame):
+        log("interrupted (signal %d): cancelling SLURM job %s" % (signum, jid))
+        subprocess.call(["scancel", jid])
+        write_summary(run_dir)
+        if read_json(os.path.join(run_dir, "meta.json"), {}).get("github"):
+            github_report(run_dir)
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, cancel)
+    signal.signal(signal.SIGINT, cancel)
+
+    queue_limit = slurm_time_to_secs(max_queue_wait) if max_queue_wait else None
+    outfile = os.path.join(run_dir, "job-%s.out" % jid)
+    pos, t0, started, last_report = 0, time.time(), False, 0
+    while True:
+        state = subprocess.run(["squeue", "-h", "-j", jid, "-o", "%T|%r|%M"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+        if os.path.exists(outfile):     # stream what the job has written so far
+            with open(outfile, errors="replace") as f:
+                f.seek(pos)
+                chunk = f.read()
+                pos = f.tell()
+            if chunk:
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+        if not state:
+            break
+        st = state.split("|")[0]
+        if st != "PENDING" and not started:
+            started = True
+            log("job %s is %s (waited %s in the queue)" % (jid, st, fmt_secs(time.time() - t0)))
+        if not started:
+            if time.time() - last_report >= 300:
+                last_report = time.time()
+                log("job %s pending for %s: %s" % (jid, fmt_secs(time.time() - t0), state))
+            if queue_limit and time.time() - t0 > queue_limit:
+                log("job %s still pending after %s: cancelling it" % (jid, max_queue_wait))
+                subprocess.call(["scancel", jid])
+                meta = read_json(os.path.join(run_dir, "meta.json"), {})
+                meta["queue_timeout"] = "still pending after %s, cancelled" % max_queue_wait
+                write_json(os.path.join(run_dir, "meta.json"), meta)
+                return 1
+        time.sleep(poll)
+    acct = subprocess.run(["sacct", "-n", "-X", "-j", jid, "-o", "State,ExitCode,Elapsed"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          universal_newlines=True).stdout.strip()
+    log("job %s is no longer in the queue: %s" % (jid, acct or "(no accounting information)"))
+    return 0 if acct.startswith("COMPLETED") else 1
+
+
+def gh_escape(text, prop=False):
+    text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if prop:
+        text = text.replace(":", "%3A").replace(",", "%2C")
+    return text
+
+
+def md_cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+ICONS = {"PASS": "✅", "FAIL": "❌", "SKIP": "⏭️", "NOT RUN": "⏸️"}
+VERDICT_ICONS = {"PASSED": "✅", "FAILED": "❌", "INCOMPLETE": "⚠️"}
+
+
+def fmt_short(s):
+    """1h 02m / 3m 07s / 12s"""
+    if s is None:
+        return ""
+    s = int(round(s))
+    if s >= 3600:
+        return "%dh %02dm" % (s // 3600, (s % 3600) // 60)
+    if s >= 60:
+        return "%dm %02ds" % (s // 60, s % 60)
+    return "%ds" % s
+
+
+def collect_results(run_dir):
+    """Results of every workflow of the run, for the reports."""
+    meta = read_json(os.path.join(run_dir, "meta.json"), {})
+    wfs = []
+    for name in meta.get("workflows", []):
+        plan = read_json(os.path.join(run_dir, name, "plan.json"))
+        if plan is None:
+            continue
+        res = read_json(os.path.join(run_dir, name, "state.json"), {"results": {}})["results"]
+        counts = {"PASS": 0, "FAIL": 0, "SKIP": 0, "NOT RUN": 0}
+        gpu = {"PASS": 0, "FAIL": 0, "SKIP": 0, "NOT RUN": 0}
+        steps, secs = [], 0
+        for s in plan["steps"]:
+            r = res.get(str(s["idx"]), {"status": "NOT RUN"})
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+            if s["gpu"] and s["selected"]:
+                gpu[r["status"]] = gpu.get(r["status"], 0) + 1
+            secs += r.get("secs") or 0
+            steps.append((s, r))
+        verdict = "FAILED" if counts["FAIL"] else ("INCOMPLETE" if counts["NOT RUN"] else "PASSED")
+        wfs.append({"name": name, "plan": plan, "steps": steps, "counts": counts, "gpu": gpu,
+                    "gpu_total": sum(gpu.values()), "verdict": verdict, "secs": secs})
+    return meta, wfs
+
+
+def gpu_matrix(wfs):
+    """GPU test steps by name, with the result of each workflow: [(name, {wf: (step, result)})]."""
+    order, cells = [], {}
+    for wf in wfs:
+        for s, r in wf["steps"]:
+            if s["gpu"] and s["selected"]:
+                if s["name"] not in cells:
+                    order.append(s["name"])
+                    cells[s["name"]] = {}
+                cells[s["name"]][wf["name"]] = (s, r)
+    return [(n, cells[n]) for n in order]
+
+
+def progress_bar(gpu, width=10, cells=("🟩", "🟥", "⬜", "⬜")):
+    total = sum(gpu.values())
+    if not total:
+        return ""
+    keys = ("PASS", "FAIL", "SKIP", "NOT RUN")
+    n = [int(round(width * gpu[k] / float(total))) for k in keys]
+    for k in range(len(keys)):      # at least one cell for a non-zero count
+        if gpu[keys[k]] and not n[k]:
+            n[k] = 1
+    while sum(n) > width:
+        n[n.index(max(n))] -= 1
+    while sum(n) < width:
+        n[0 if gpu["PASS"] else 1] += 1
+    return "".join(c * k for c, k in zip(cells, n))
+
+
+def pct(a, b):
+    return "%d %%" % int(round(100.0 * a / b)) if b else "-"
+
+
+def github_report(run_dir):
+    """Result page in $GITHUB_STEP_SUMMARY and an error annotation per failed step."""
+    overall = write_summary(run_dir)
+    meta, wfs = collect_results(run_dir)
+    log_of = lambda r: os.path.relpath(r["log"], run_dir) if r.get("log") else ""
+    tot_pass = sum(wf["gpu"]["PASS"] for wf in wfs)
+    tot = sum(wf["gpu_total"] for wf in wfs)
+
+    md = ["# %s GPU CI: %s" % (VERDICT_ICONS.get(overall, "⚠️"), overall), ""]
+    md.append("> **%d / %d** GPU tests passed (%s)" % (tot_pass, tot, pct(tot_pass, tot)))
+    info = []
+    if meta.get("commit"):
+        info.append("commit `%s`" % md_cell(str(meta["commit"])[:10]))
+    if meta.get("slurm_job"):
+        info.append("SLURM job `%s`" % md_cell(meta["slurm_job"]) +
+                    (" on `%s`" % md_cell(meta["node"]) if meta.get("node") else ""))
+    if meta.get("job_start"):
+        info.append("%s → %s" % (md_cell(meta["job_start"]), md_cell(meta.get("job_end", "…"))))
+    if info:
+        md += [">", "> " + " · ".join(info)]
+    if meta.get("queue_timeout"):
+        md += ["", "> [!WARNING]", "> The job was not run: %s." % md_cell(meta["queue_timeout"])]
+    md.append("")
+
+    md += ["| Workflow | Result | GPU tests | | ✅ | ❌ | ⏭️ | ⏸️ |",
+           "|:--|:--|--:|:--|--:|--:|--:|--:|"]
+    for wf in wfs:
+        g = wf["gpu"]
+        md.append("| **%s** | %s %s | **%d**&nbsp;/&nbsp;%d | %s&nbsp;%s | %d | %d | %d | %d |" % (
+            md_cell(wf["plan"]["workflow_title"]), VERDICT_ICONS[wf["verdict"]], wf["verdict"],
+            g["PASS"], wf["gpu_total"], progress_bar(g), pct(g["PASS"], wf["gpu_total"]).replace(" ", "&nbsp;"),
+            g["PASS"], g["FAIL"], g["SKIP"], g["NOT RUN"]))
+    md += ["", "<sub>✅ passed · ❌ failed · ⏭️ skipped · ⏸️ not run · — not in this workflow</sub>", ""]
+
+    # failed steps, grouped by name across workflows
+    failed, seen = [], {}
+    for wf in wfs:
+        for s, r in wf["steps"]:
+            if r["status"] == "FAIL":
+                if s["name"] not in seen:
+                    seen[s["name"]] = []
+                    failed.append(s["name"])
+                seen[s["name"]].append((wf, s, r))
+                print("::error title=%s::%s" % (
+                    gh_escape("GPU CI %s: %s" % (wf["name"], s["name"]), prop=True),
+                    gh_escape("%s (log: %s in the gpu-ci-logs artifact)" % (
+                        r.get("note") or "failed", log_of(r) or "-"))), flush=True)
+    names = [wf["name"] for wf in wfs]
+    if failed:
+        md += ["## ❌ Failed steps (%d)" % len(failed), "",
+               "| Step | " + " | ".join(names) + " | Note / log |",
+               "|:--|" + ":-:|" * len(names) + ":--|"]
+        for n in failed:
+            by_wf = dict((wf["name"], (s, r)) for wf, s, r in seen[n])
+            cells = []
+            for w in names:
+                wf = next(x for x in wfs if x["name"] == w)
+                st = by_wf.get(w)
+                if st is None:      # failed elsewhere: show what happened here
+                    st = next(((s, r) for s, r in wf["steps"] if s["name"] == n), None)
+                cells.append(ICONS[st[1]["status"]] if st else "—")
+            notes = "<br>".join("%s`%s`" % (("%s: " % md_cell(r["note"])) if r.get("note") else "", md_cell(log_of(r)))
+                                for wf, s, r in seen[n] if r.get("note") or r.get("log"))
+            md.append("| %s | %s | %s |" % (md_cell(n), " | ".join(cells), notes))
+        md.append("")
+
+    # all GPU tests side by side
+    matrix = gpu_matrix(wfs)
+    if matrix:
+        md += ["<details%s><summary><b>🧪 GPU tests (%d / %d passed)</b></summary>" % (
+            "" if failed else " open", tot_pass, tot), "",
+               "| Test | " + " | ".join(names) + " |", "|:--|" + ":--|" * len(names)]
+        for n, cells in matrix:
+            row = []
+            for w in names:
+                if w in cells:
+                    s, r = cells[w]
+                    row.append("%s %s" % (ICONS[r["status"]], fmt_short(r.get("secs"))))
+                else:
+                    row.append("—")
+            md.append("| %s | %s |" % (md_cell(n), " | ".join(row)))
+        md += ["", "</details>", ""]
+
+    for wf in wfs:
+        md += ["<details><summary>All steps of %s (%s)</summary>" % (
+            md_cell(wf["plan"]["workflow_title"]), fmt_short(wf["secs"])), "",
+               "| # | | Time | Kind | Step | Note |", "|--:|:-:|--:|:--|:--|:--|"]
+        for s, r in wf["steps"]:
+            kind = "GPU" if s["gpu"] else ("login" if s["phase"] == "login" else "host")
+            md.append("| %d | %s | %s | %s | %s | %s |" % (
+                s["idx"], ICONS[r["status"]], fmt_short(r.get("secs")), kind,
+                md_cell(s["name"]), md_cell(r.get("note", ""))))
+        md += ["", "</details>", ""]
+
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as f:
+            f.write("\n".join(md) + "\n")
+    else:
+        log("GITHUB_STEP_SUMMARY is not set; the summary would be:\n" + "\n".join(md))
+    return overall
+
+
+def console_report(run_dir, color=None):
+    """Colour summary for the end of the log (ANSI colours are shown by GitHub Actions and terminals)."""
+    if color is None:
+        color = sys.stdout.isatty() or bool(os.environ.get("GITHUB_ACTIONS"))
+    def c(code, text):
+        return "\033[%sm%s\033[0m" % (code, text) if color else text
+    STY = {"PASS": ("32", "✔ PASS"), "FAIL": ("1;31", "✘ FAIL"), "SKIP": ("90", "– SKIP"), "NOT RUN": ("33", "· N/R ")}
+    VST = {"PASSED": "1;32", "FAILED": "1;31", "INCOMPLETE": "1;33"}
+    overall = write_summary(run_dir)
+    meta, wfs = collect_results(run_dir)
+    tot_pass = sum(wf["gpu"]["PASS"] for wf in wfs)
+    tot = sum(wf["gpu_total"] for wf in wfs)
+    matrix = gpu_matrix(wfs)
+    names = [wf["name"] for wf in wfs]
+    nw = min(48, max([len(n) for n, _ in matrix] or [8]))
+    W = max(78, nw + 2 + 18 * len(names))
+    out_ = ["", c("1", "═" * W),
+            c("1", "  HORSES3D-GPU CI  ") + c(VST.get(overall, "1"), " %s " % overall) +
+            "   %d / %d GPU tests passed (%s)" % (tot_pass, tot, pct(tot_pass, tot))]
+    info = []
+    for k in ("commit", "slurm_job", "node"):
+        if meta.get(k):
+            info.append("%s %s" % (k.replace("_", " "), str(meta[k])[:12] if k == "commit" else meta[k]))
+    if info:
+        out_.append(c("90", "  " + " · ".join(info)))
+    if meta.get("queue_timeout"):
+        out_.append(c("1;33", "  job not run: " + meta["queue_timeout"]))
+    out_.append(c("1", "═" * W))
+    width = 30
+    for wf in wfs:
+        g, t = wf["gpu"], wf["gpu_total"]
+        n_p = int(round(width * g["PASS"] / float(t))) if t else 0
+        n_f = int(round(width * g["FAIL"] / float(t))) if t else 0
+        if g["FAIL"] and not n_f:
+            n_f = 1
+        n_p = min(n_p, width - n_f)
+        bar = c("32", "█" * n_p) + c("31", "█" * n_f) + c("90", "░" * (width - n_p - n_f))
+        out_.append("  %-10s %s  %3d / %-3d  %s  %s" % (
+            wf["name"], bar, g["PASS"], t, c(VST[wf["verdict"]], "%-10s" % wf["verdict"]),
+            c("90", fmt_short(wf["secs"]))))
+    if any(r["status"] != "NOT RUN" for _, cells in matrix for _, r in cells.values()):
+        out_ += ["", c("1", "  %-*s  %s" % (nw, "GPU test", "  ".join("%-16s" % n for n in names)))]
+        out_.append(c("90", "  " + "─" * (W - 2)))
+        for n, cells in matrix:
+            row = []
+            for w in names:
+                if w in cells:
+                    r = cells[w][1]
+                    code, txt = STY[r["status"]]
+                    row.append(c(code, txt) + " %-9s" % fmt_short(r.get("secs")))
+                else:
+                    row.append(c("90", "%-16s" % "—"))
+            label = n if len(n) <= nw else n[:nw - 1] + "…"
+            out_.append("  %-*s  %s" % (nw, label, "  ".join(row)))
+    failed = [(wf, s, r) for wf in wfs for s, r in wf["steps"] if r["status"] == "FAIL"]
+    if failed:
+        out_ += ["", c("1;31", "  Failed steps (%d):" % len(failed))]
+        for wf, s, r in failed:
+            out_.append("  %s [%s] %s%s" % (c("1;31", "✘"), wf["name"], s["name"],
+                                            c("90", "  → " + (os.path.relpath(r["log"], run_dir) if r.get("log")
+                                                             else r.get("note", "")))))
+    out_ += [c("1", "═" * W), ""]
+    print("\n".join(out_), flush=True)
+    return overall
 
 
 def main_execute(run_dir, shim_dir, common_shims, names):
@@ -933,6 +1277,20 @@ def main():
     ap.add_argument("--sbatch-arg", action="append", default=[], help="extra sbatch argument (repeatable), e.g. --sbatch-arg=--mail-type=END")
     ap.add_argument("--python", help="python3 to use on the compute node (default: the one running this script)")
     ap.add_argument("--no-submit", action="store_true", help="prepare and write job.sbatch, but do not submit it")
+    ap.add_argument("--wait", action="store_true",
+                    help="stay until the job ends, streaming its output; cancel it if interrupted. "
+                         "Exit code 0 only if every step passed")
+    ap.add_argument("--max-queue-wait", metavar="TIME",
+                    help="with --wait: cancel the job if it is still pending after TIME (SLURM format, e.g. 8:00:00)")
+    ap.add_argument("--poll", type=int, default=30, help=argparse.SUPPRESS)
+    ap.add_argument("--github", action="store_true",
+                    help="GitHub Actions output: log groups per step, result table in $GITHUB_STEP_SUMMARY, "
+                         "an error annotation per failed step")
+    ap.add_argument("--job-user", metavar="ACCOUNT",
+                    help="run the job as ACCOUNT (sbatch --uid, after chown of the run directory); "
+                         "only for the CI runner, which runs as root")
+    ap.add_argument("--cache-dir", default="~/.cache/run_gpu_ci_slurm",
+                    help="where PyYAML is installed if missing (default: ~/.cache/run_gpu_ci_slurm)")
     ap.add_argument("--login-steps", default=r"^(Build|Generate)\b",
                     help="regex: steps after the setup that do not use the GPU and also run on the login node "
                          "before submitting (default: '^(Build|Generate)\\b'; '' to run them in the job, in CI order)")
