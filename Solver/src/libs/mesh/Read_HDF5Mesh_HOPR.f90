@@ -22,13 +22,14 @@ module Read_HDF5Mesh_HOPR
    use NodeClass                       , only: Node, ConstructNode
    use MPI_Face_Class                  , only: ConstructMPIFaces
    use Utilities                       , only: toLower
+   use ZoneClass                       , only: ReassignZones
 #ifdef HAS_HDF5
    use HDF5
 #endif
    implicit none
    
    private
-   public ConstructMesh_FromHDF5File_, NumOfElems_HDF5, ConstructPartition_FromHDF5File
+   public ConstructMesh_FromHDF5File_, NumOfElems_HDF5
 !   
 !  ----------------
 !  Module variables
@@ -517,6 +518,8 @@ contains
       ! Auxiliary variables
       integer, allocatable            :: gHOPR2pHORSESNodeMap(:)   ! Map from the global HOPR node index to the local partition index in HORSES3D
       integer, allocatable            :: globalToLocalElementID(:)
+      integer                         :: nUniqueNodes
+      logical                         :: computePartition  ! Nodes and MPI faces of the partition are computed here
       integer :: i,j,k,l, eID, GlobeID  ! Counters
       integer                    :: HOPRNodeID           ! Node ID in HOPR
       integer                    :: HCornerMap(8)        ! Map from the corner node index of an element to the local high-order node index used in HOPR
@@ -552,6 +555,7 @@ contains
       CALL GetHDF5Attribute(File_ID,'Ngeo',1,IntegerScalar=bFaceOrder)
       CALL GetHDF5Attribute(File_ID,'nSides',1,IntegerScalar=nSides)
       CALL GetHDF5Attribute(File_ID,'nNodes',1,IntegerScalar=nNodes)
+      CALL GetHDF5Attribute(File_ID,'nUniqueNodes',1,IntegerScalar=nUniqueNodes)
       
 !
 !     Prepare memory allocation and read in 
@@ -640,6 +644,29 @@ contains
       call HOPR2HORSESNodeSideMap(bFaceOrder,HNodeSideMap)
       
 !
+!     -------------------------------------------------------------------------------------
+!     If the partition was not computed in serial, get the partition nodes (element corners)
+!     and create the HOPR node map
+!     -------------------------------------------------------------------------------------
+!
+      computePartition = mpi_partition % built_by_mesh_reader .and. (.not. allocated(mpi_partition % mpiface_elements))
+      if ( computePartition ) then
+         allocate ( gHOPR2pHORSESNodeMap(nUniqueNodes), mpi_partition % HOPRnodeIDs(NODES_PER_ELEMENT*mpi_partition % no_of_elements) )
+         gHOPR2pHORSESNodeMap = -1
+         mpi_partition % no_of_nodes = 0
+         do eID = 1, mpi_partition % no_of_elements
+            do k = 1, NODES_PER_ELEMENT
+               j = GlobalNodeIDs(ElemInfo(ELEM_FirstNodeInd,mpi_partition % elementIDs(eID)) + HCornerMap(k))
+               if ( gHOPR2pHORSESNodeMap(j) > 0 ) cycle
+               mpi_partition % no_of_nodes = mpi_partition % no_of_nodes + 1
+               gHOPR2pHORSESNodeMap(j) = mpi_partition % no_of_nodes
+               mpi_partition % HOPRnodeIDs(mpi_partition % no_of_nodes) = j
+            end do
+         end do
+         mpi_partition % HOPRnodeIDs = mpi_partition % HOPRnodeIDs(1:mpi_partition % no_of_nodes)
+         mpi_partition % nodeIDs     = mpi_partition % HOPRnodeIDs
+      end if
+!
 !     ---------------
 !     Allocate memory
 !     ---------------
@@ -661,11 +688,13 @@ contains
 !     Create HOPR node map
 !     --------------------
 !
-      allocate ( gHOPR2pHORSESNodeMap (maxval(mpi_partition % HOPRnodeIDs) ) )
-      gHOPR2pHORSESNodeMap = -1
-      do j = 1, mpi_partition % no_of_nodes
-         gHOPR2pHORSESNodeMap (mpi_partition % HOPRnodeIDs(j)) = j
-      end do
+      if ( .not. computePartition ) then
+         allocate ( gHOPR2pHORSESNodeMap (maxval(mpi_partition % HOPRnodeIDs) ) )
+         gHOPR2pHORSESNodeMap = -1
+         do j = 1, mpi_partition % no_of_nodes
+            gHOPR2pHORSESNodeMap (mpi_partition % HOPRnodeIDs(j)) = j
+         end do
+      end if
       
 !
 !     ---------------------------------------------------------------------------
@@ -810,6 +839,11 @@ contains
 !     Cast MPI faces
 !     --------------
 !
+      if ( computePartition ) then
+         call self % ConstructZones()
+         call GetMPIFacesFromHDF5File(self, ElemInfo, lbound(ElemInfo,2), SideInfo, lbound(SideInfo,2), HSideMap, periodRelative)
+      end if
+
       call ConstructMPIFaces( self % MPIfaces )
       call self % UpdateFacesWithPartition(mpi_partition, &
                                            numberOfAllElements, &
@@ -820,7 +854,11 @@ contains
 !     Build the different zones
 !     -------------------------
 !
-      call self % ConstructZones()
+      if ( computePartition ) then
+         call ReassignZones( self % faces, self % zones )
+      else
+         call self % ConstructZones()
+      end if
 !
 !     ---------------------------
 !     Construct periodic faces
@@ -909,660 +947,232 @@ contains
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
 !  -----------------------------------------------------------------------------------------------------------------------
-!  Construct the MPI partition (mpi_partition) of the current rank directly from an HDF5 mesh file, without
-!  reading the whole mesh in serial. Each rank only reads the data of its own elements.
-!  -> Only for partitionings where each rank owns a contiguous range of elements (SFC partitioning)
-!  -> The rotations of the MPI faces are obtained by exchanging the corner node IDs of the faces with the neighbor ranks
-!  -> Periodic faces are matched after gathering the faces of all periodic boundaries in all ranks
-!  The result is the same partition information that PerformMeshPartitioning computes in serial.
+!  Get the MPI faces of a partition that was not computed in serial (see PerformMeshPartitioningInParallel), i.e. the
+!  same information that GetPartitionBoundaryFaces computes on the serial mesh:
+!  -> Inner MPI faces: neighbor element, its side, and the flip are read from SideInfo
+!  -> Periodic MPI faces: the faces on periodic zones are gathered from all ranks and matched as in ConstructPeriodicFaces
+!  The MPI faces are sorted by (left element, side of left element) so that both ranks store them in the same order.
 !  -----------------------------------------------------------------------------------------------------------------------
-   subroutine ConstructPartition_FromHDF5File( fileName, no_of_allElements, elementsDomain, periodRelative )
+   subroutine GetMPIFacesFromHDF5File(self, ElemInfo, firstElem, SideInfo, firstSide, HSideMap, periodRelative)
 #ifdef _HAS_MPI_
       use MPI
 #endif
-      use ZoneClass        , only: Zone_t
-      use RotationData     , only: rotationParams, RotationAxisIndex, SectorAngle, &
-                                  CompareTwoNodesRevol, CompareTwoNodesRevolRelax
+      use RotationData, only: rotationParams, RotationAxisIndex, SectorAngle
       implicit none
       !-arguments--------------------------------------------------------------
-      character(len=*), intent(in) :: fileName
-      integer         , intent(in) :: no_of_allElements
-      integer         , intent(in) :: elementsDomain(no_of_allElements)
-      logical         , intent(in) :: periodRelative
-#if defined(HAS_HDF5) && defined(_HAS_MPI_)
+      type(HexMesh), intent(inout) :: self
+      integer      , intent(in)    :: firstElem, firstSide
+      integer      , intent(in)    :: ElemInfo(:,firstElem:), SideInfo(:,firstSide:)
+      integer      , intent(in)    :: HSideMap(6)
+      logical      , intent(in)    :: periodRelative
+#ifdef _HAS_MPI_
       !-local-variables---------------------------------------------------------
-      ! HDF5 data
-      integer(HID_T)                   :: file_id, fapl
-      integer                          :: bFaceOrder, nElems_file, nBCs, nDims
-      integer                          :: first_elem, last_elem, no_of_elements
-      integer                          :: offset_node, no_of_nodes_toread
-      integer                          :: offset_side, no_of_sides_toread
-      integer         , allocatable    :: ElemInfo(:,:), SideInfo(:,:), GlobalNodeIDs(:)
-      double precision, allocatable    :: NodeCoords(:,:)
-      integer(HSIZE_T), pointer        :: HSize(:)
-      character(len=255), allocatable  :: BCNames(:)
-      ! Maps
-      integer                          :: HCornerMap(8), HSideMap(6), HOPR2HSide(6)
-      ! Zones and periodic pairs
-      character(len=BC_STRING_LENGTH), pointer :: zoneNames(:)
-      type(Zone_t)    , allocatable    :: zones(:)
-      integer         , allocatable    :: bc2zone(:), zonePair(:), zoneSign(:)
-      integer                          :: nZones, nPairs, zP, zM
-      ! Interior MPI faces
-      integer                          :: nIntFaces
-      integer         , allocatable    :: int_elem(:), int_side(:), int_nbElem(:), int_nbSide(:), int_domain(:)
-      integer         , allocatable    :: int_nodes(:,:), int_nbNodes(:,:), int_rotation(:)
-      integer(kind=8) , allocatable    :: int_key(:)
-      ! Periodic faces
-      integer                          :: nPerLoc, nPerAll
-      integer         , allocatable    :: per_intLoc(:,:), per_intAll(:,:)
-      real(kind=RP)   , allocatable    :: per_xLoc(:,:,:), per_xAll(:,:,:)
-      integer         , allocatable    :: perCounts(:), perDispls(:), perList(:,:), perListSize(:,:)
-      integer         , allocatable    :: pairCoord(:)
-      integer                          :: nPerMPI
-      integer         , allocatable    :: per_elem(:), per_side(:), per_sideOther(:), per_rotation(:)
-      integer         , allocatable    :: per_eSide(:), per_domain(:)
-      real(kind=RP)   , allocatable    :: per_angle(:)
-      integer(kind=8) , allocatable    :: per_key(:)
-      ! Node list
-      integer         , allocatable    :: cornerIDs(:), perm(:)
-      integer(kind=8) , allocatable    :: keys(:)
-      ! MPI
-      integer         , allocatable    :: nFacesWithDomain(:), sendBuf(:,:), recvBuf(:,:), reqs(:)
-      integer                          :: ierr, nReqs, myDomain, domain, no_of_domains
-      ! Auxiliary
-      integer                          :: i, j, k, m, n, p, eID, side, sideIdx, HOPRNodeID, coord, rot, nb
-      integer                          :: iPer, jPer, iMatch
-      integer                          :: fNodes(4)
-      real(kind=RP)                    :: angle
-      !---------------------------------------------------------------
+      integer                    :: myDomain, nProcs, nFaces, eID, gID, side, sideIdx, nb, nbSide, flip, k, i, j, m, p
+      integer                    :: zP, nPairs, nPer, nPerAll, coord, iL, iR, ierr
+      logical                    :: isLeft
+      integer      , allocatable :: fInt(:,:), perInt(:,:), perIntAll(:,:), perCounts(:), perDispls(:), pairZones(:,:), perm(:)
+      real(kind=RP), allocatable :: fAngle(:), perX(:,:,:), perXAll(:,:,:)
+      integer(kind=8), allocatable :: fKey(:)
+      integer                    :: HOPR2HSide(6)
+      integer, parameter         :: CGNSSideCorners(4,6) = reshape([1,4,3,2, 1,2,6,5, 2,3,7,6, 3,4,8,7, 1,5,8,4, 5,6,7,8], [4,6])
+      !-------------------------------------------------------------------------
+      ! fInt(:,face) = [element, side, side on other element, rotation, element side (1/2), shared domain]
 
-      myDomain      = MPI_Process % rank + 1
-      no_of_domains = MPI_Process % nProcs
-!
-!     ----------------------------------------
-!     Get the element range of this partition
-!     ----------------------------------------
-!
-      no_of_elements = count(elementsDomain == myDomain)
-      if (no_of_elements == 0) then
-         write(STD_OUT,*) 'ERROR :: Every MPI rank must own at least one element.'
-         error stop
-      end if
-      first_elem = findloc(elementsDomain, myDomain, dim=1)
-      last_elem  = first_elem + no_of_elements - 1
-      if ( any(elementsDomain(first_elem:last_elem) /= myDomain) ) then
-         write(STD_OUT,*) 'ERROR :: The parallel partitioning of HDF5 meshes needs contiguous element ranges (SFC partitioning).'
-         error stop
-      end if
-!
-!     -------------------------------------------------
-!     Read the data of the partition elements in parallel
-!     -------------------------------------------------
-!
-      call H5Pcreate_f(H5P_FILE_ACCESS_F, fapl, iError)
-      call H5Pset_fapl_mpio_f(fapl, MPI_COMM_WORLD, MPI_INFO_NULL, iError)
-      call h5fopen_f (trim(fileName), H5F_ACC_RDONLY_F, file_id, iError, access_prp = fapl)
-      call H5Pclose_f(fapl, iError)
-
-      call GetHDF5Attribute(File_ID,'nElems',1,IntegerScalar=nElems_file)
-      call GetHDF5Attribute(File_ID,'Ngeo'  ,1,IntegerScalar=bFaceOrder)
-
-      if (nElems_file /= no_of_allElements) then
-         write(STD_OUT,*) 'ERROR :: Inconsistent number of elements in mesh file ', trim(fileName)
-         error stop
-      end if
-
-      allocate(ElemInfo(6, first_elem:last_elem))
-      call ReadArrayFromHDF5(.false., File_ID,'ElemInfo',2,(/6,no_of_elements/),first_elem-1,2,IntegerArray=ElemInfo)
-
-      offset_node        = ElemInfo(ELEM_FirstNodeInd,first_elem)
-      no_of_nodes_toread = ElemInfo(ELEM_LastNodeInd,last_elem) - offset_node
-      allocate( GlobalNodeIDs(offset_node+1:offset_node+no_of_nodes_toread) )
-      allocate( NodeCoords(3,offset_node+1:offset_node+no_of_nodes_toread) )
-      call ReadArrayFromHDF5(.false., File_ID,'GlobalNodeIDs',1,(/no_of_nodes_toread/),offset_node,1,IntegerArray=GlobalNodeIDs)
-      call ReadArrayFromHDF5(.false., File_ID,'NodeCoords',2,(/3,no_of_nodes_toread/),offset_node,2,RealArray=NodeCoords)
-
-      offset_side        = ElemInfo(ELEM_FirstSideInd,first_elem)
-      no_of_sides_toread = ElemInfo(ELEM_LastSideInd,last_elem) - offset_side
-      allocate( SideInfo(5,offset_side+1:offset_side+no_of_sides_toread) )
-      call ReadArrayFromHDF5(.false., File_ID,'SideInfo',2,(/5,no_of_sides_toread/),offset_side,2,IntegerArray=SideInfo)
-
-      call GetHDF5DataSize(File_ID,'BCNames',nDims,HSize)
-      nBCs = int(HSize(1),4)
-      deallocate(HSize)
-      allocate(BCNames(nBCs))
-      call ReadArrayFromHDF5(.false., File_ID,'BCNames',1,(/nBCs/),0,1,StrArray=BCNames)
-
-      call H5Fclose_f(file_id, iError)
-!
-!     -------------
-!     Get the maps
-!     -------------
-!
-      HSideMap   = HOPR2HORSESSideMap()
-      HCornerMap = HOPR2HORSESCornerMap(bFaceOrder)
-      do k = 1, FACES_PER_ELEMENT
+      myDomain = MPI_Process % rank + 1
+      nProcs   = MPI_Process % nProcs
+      do k = 1, 6
          HOPR2HSide(HSideMap(k)) = k
       end do
 !
-!     ---------------------------------------------------------------------------
-!     Construct the zones (in the same order as the mesh reader) and find the
-!     periodic pairs (in the same way as ConstructPeriodicFaces)
-!     ---------------------------------------------------------------------------
+!     ***************
+!     Inner MPI faces
+!     ***************
 !
-      do k = 1, nBCs
-         call toLower(BCNames(k))
-         zoneNames => zoneNameDictionary % allKeys()
-         if ( all(trim(BCNames(k)) .ne. zoneNames) ) then
-            call zoneNameDictionary % addValueForKey(trim(BCNames(k)), trim(BCNames(k)))
-         end if
-         deallocate (zoneNames)
-      end do
+      allocate( fInt(6, 6*self % no_of_elements), fAngle(6*self % no_of_elements), fKey(6*self % no_of_elements) )
+      nFaces = 0
+      do eID = 1, self % no_of_elements
+         gID = self % elements(eID) % globID
+         do side = 1, 6
+            sideIdx = ElemInfo(ELEM_FirstSideInd,gID) + HSideMap(side)
+            nb      = SideInfo(3,sideIdx)
+            if ( (SideInfo(5,sideIdx) /= 0) .or. (nb <= 0) ) cycle
+            if ( DomainOfElement(nb) == myDomain ) cycle
 
-      nZones = zoneNameDictionary % COUNT()
-      allocate( zones(nZones), zonePair(nZones), zoneSign(nZones), bc2zone(nBCs) )
-      zonePair = 0
-      zoneSign = 0
-      bc2zone  = 0
-      nPairs   = 0
-
-      if (nZones > 0) then
-         zoneNames => zoneNameDictionary % allKeys()
-         do k = 1, nZones
-            call toLower(zoneNames(k))
-            call zones(k) % Initialize(k, zoneNames(k))
-            call zones(k) % ConstructZoneTypes()
-         end do
-
-         do k = 1, nBCs
-            do zP = 1, nZones
-               if ( trim(BCNames(k)) == trim(zoneNames(zP)) ) bc2zone(k) = zP
-            end do
-         end do
-         deallocate(zoneNames)
-
-         do zP = 1, nZones
-            if ( zones(zP) % zoneBCName .ne. "periodic" ) cycle
-            if ( zones(zP) % toBeDeleted ) cycle
-            do zM = 1, nZones
-               if ( trim(zones(zP) % assocPeriodZone) .eq. trim(zones(zM) % Name) ) then
-                  zones(zM) % toBeDeleted = .true.
-                  nPairs = nPairs + 1
-                  zonePair(zM) = nPairs
-                  zoneSign(zM) = -1
-                  zonePair(zP) = nPairs
-                  zoneSign(zP) = 1
-                  exit
-               end if
-            end do
-         end do
-      end if
-!
-!     ------------------------------------------------------------
-!     Gather the faces in partition boundaries and periodic zones
-!     ------------------------------------------------------------
-!
-      allocate( int_elem(FACES_PER_ELEMENT*no_of_elements), int_side(FACES_PER_ELEMENT*no_of_elements) )
-      allocate( int_nbElem(FACES_PER_ELEMENT*no_of_elements), int_nbSide(FACES_PER_ELEMENT*no_of_elements) )
-      allocate( int_domain(FACES_PER_ELEMENT*no_of_elements), int_nodes(4,FACES_PER_ELEMENT*no_of_elements) )
-      allocate( per_intLoc(4,FACES_PER_ELEMENT*no_of_elements), per_xLoc(NDIM,4,FACES_PER_ELEMENT*no_of_elements) )
-      allocate( cornerIDs(NODES_PER_ELEMENT*no_of_elements) )
-
-      nIntFaces = 0
-      nPerLoc   = 0
-      do eID = first_elem, last_elem
-!
-!        Corner nodes
-!        ------------
-         do k = 1, NODES_PER_ELEMENT
-            cornerIDs((eID-first_elem)*NODES_PER_ELEMENT + k) = GlobalNodeIDs(ElemInfo(ELEM_FirstNodeInd,eID) + HCornerMap(k))
-         end do
-!
-!        Sides
-!        -----
-         do side = 1, FACES_PER_ELEMENT
-            sideIdx = ElemInfo(ELEM_FirstSideInd,eID) + HSideMap(side)
-            do j = 1, 4
-               fNodes(j) = GlobalNodeIDs(ElemInfo(ELEM_FirstNodeInd,eID) + HCornerMap(localFaceNode(j,side)))
-            end do
-
-            if ( SideInfo(5,sideIdx) == 0 ) then
-!
-!              Inner side: check if the neighbor is in another partition
-!              ---------------------------------------------------------
-               nb = SideInfo(3,sideIdx)
-               if ( nb <= 0 .or. nb > no_of_allElements ) then
-                  write(STD_OUT,*) 'ERROR :: Side ', side, ' of element ', eID, ' has no neighbor and no boundary condition.'
-                  error stop
-               end if
-               if ( elementsDomain(nb) == myDomain ) cycle
-
-               nIntFaces = nIntFaces + 1
-               int_elem  (nIntFaces) = eID
-               int_side  (nIntFaces) = side
-               int_nbElem(nIntFaces) = nb
-               int_nbSide(nIntFaces) = HOPR2HSide( SideInfo(4,sideIdx) / 10 )
-               int_domain(nIntFaces) = elementsDomain(nb)
-               int_nodes(:,nIntFaces) = fNodes
-
-            else if ( zonePair(bc2zone(SideInfo(5,sideIdx))) > 0 ) then
-!
-!              Periodic side
-!              -------------
-               nPerLoc = nPerLoc + 1
-               per_intLoc(1,nPerLoc) = zonePair(bc2zone(SideInfo(5,sideIdx)))
-               per_intLoc(2,nPerLoc) = zoneSign(bc2zone(SideInfo(5,sideIdx)))
-               per_intLoc(3,nPerLoc) = eID
-               per_intLoc(4,nPerLoc) = side
-               do j = 1, 4
-                  HOPRNodeID = ElemInfo(ELEM_FirstNodeInd,eID) + HCornerMap(localFaceNode(j,side))
-                  per_xLoc(:,j,nPerLoc) = NodeCoords(:,HOPRNodeID) / Lref
-               end do
-            end if
+            nbSide = HOPR2HSide(SideInfo(4,sideIdx) / 10)
+            flip   = mod(SideInfo(4,sideIdx), 10)
+            isLeft = (gID < nb)   ! The left element is the one with lower ID (as in ConstructFaces)
+            nFaces = nFaces + 1
+            fInt(:,nFaces) = [gID, side, nbSide, RotationFromFlip(merge(side,nbSide,isLeft), merge(nbSide,side,isLeft), flip), &
+                              merge(1,2,isLeft), DomainOfElement(nb)]
+            fKey(nFaces)   = merge(6_8 * gID + side, 6_8 * nb + nbSide, isLeft)
+            fAngle(nFaces) = 0.0_RP
          end do
       end do
 !
-!     -----------------------------------------------------------------------
-!     Exchange the corner node IDs of the faces shared with other partitions
-!     -> Both sides sort the shared faces with the same key: (left element, side on left element),
-!        where the left element is the one with the lowest global ID (as in ConstructFaces)
-!     -----------------------------------------------------------------------
+!     ******************
+!     Periodic MPI faces
+!     ******************
 !
-      allocate( int_key(nIntFaces), int_nbNodes(4,nIntFaces), int_rotation(nIntFaces) )
-      do i = 1, nIntFaces
-         if ( int_elem(i) < int_nbElem(i) ) then
-            int_key(i) = int(int_elem(i)  ,8) * 8_8 + int(int_side(i)  ,8)
-         else
-            int_key(i) = int(int_nbElem(i),8) * 8_8 + int(int_nbSide(i),8)
-         end if
+!     Get the periodic pairs of zones (periodic+, periodic-) as in ConstructPeriodicFaces
+!     -----------------------------------------------------------------------------------
+      allocate( pairZones(2, size(self % zones)) )
+      nPairs = 0
+      do zP = 1, size(self % zones)
+         if ( self % zones(zP) % zoneBCName .ne. "periodic" .or. self % zones(zP) % toBeDeleted ) cycle
+         nPairs = nPairs + 1
+         pairZones(:,nPairs) = [zP, PeriodicPairZone(self % zones, zP)]
       end do
-
-      allocate( perm(nIntFaces) )
-      call SortWithPermutation(int_key, perm)
-
-      allocate( nFacesWithDomain(no_of_domains) )
-      nFacesWithDomain = 0
-      do i = 1, nIntFaces
-         nFacesWithDomain(int_domain(i)) = nFacesWithDomain(int_domain(i)) + 1
-      end do
-
-      allocate( sendBuf(4,nIntFaces), recvBuf(4,nIntFaces), reqs(2*no_of_domains) )
-!
-!     Pack the buffers ordered by domain and key
-!     ------------------------------------------
-      n = 0
-      do domain = 1, no_of_domains
-         if ( nFacesWithDomain(domain) == 0 ) cycle
-         do m = 1, nIntFaces
-            i = perm(m)
-            if ( int_domain(i) /= domain ) cycle
-            n = n + 1
-            sendBuf(:,n) = int_nodes(:,i)
-         end do
-      end do
-
-      nReqs = 0
-      n = 1
-      do domain = 1, no_of_domains
-         if ( nFacesWithDomain(domain) == 0 ) cycle
-         nReqs = nReqs + 1
-         call mpi_irecv(recvBuf(1,n), 4*nFacesWithDomain(domain), MPI_INTEGER, domain-1, 0, MPI_COMM_WORLD, reqs(nReqs), ierr)
-         nReqs = nReqs + 1
-         call mpi_isend(sendBuf(1,n), 4*nFacesWithDomain(domain), MPI_INTEGER, domain-1, 0, MPI_COMM_WORLD, reqs(nReqs), ierr)
-         n = n + nFacesWithDomain(domain)
-      end do
-      call mpi_waitall(nReqs, reqs, MPI_STATUSES_IGNORE, ierr)
-!
-!     Unpack and compute the face rotations
-!     -------------------------------------
-      n = 0
-      do domain = 1, no_of_domains
-         if ( nFacesWithDomain(domain) == 0 ) cycle
-         do m = 1, nIntFaces
-            i = perm(m)
-            if ( int_domain(i) /= domain ) cycle
-            n = n + 1
-            int_nbNodes(:,i) = recvBuf(:,n)
-
-            do j = 1, 4
-               if ( all(int_nbNodes(:,i) /= int_nodes(j,i)) ) then
-                  write(STD_OUT,*) 'ERROR :: Inconsistent MPI face between elements ', int_elem(i), ' and ', int_nbElem(i)
-                  error stop
-               end if
-            end do
-
-            if ( int_elem(i) < int_nbElem(i) ) then
-               int_rotation(i) = faceRotation(masterNodeIDs = int_nodes(:,i), slaveNodeIDs = int_nbNodes(:,i))
-            else
-               int_rotation(i) = faceRotation(masterNodeIDs = int_nbNodes(:,i), slaveNodeIDs = int_nodes(:,i))
-            end if
-         end do
-      end do
-
-      deallocate( perm, sendBuf, recvBuf, reqs, nFacesWithDomain )
-!
-!     ------------------------------------------------------------------------
-!     Periodic faces: gather the faces of the periodic boundaries in all ranks
-!     ------------------------------------------------------------------------
-!
-      nPerMPI = 0
-      allocate( per_elem(nPerLoc), per_side(nPerLoc), per_sideOther(nPerLoc), per_rotation(nPerLoc) )
-      allocate( per_eSide(nPerLoc), per_domain(nPerLoc), per_angle(nPerLoc), per_key(nPerLoc) )
 
       if ( nPairs > 0 ) then
-         allocate( perCounts(no_of_domains), perDispls(no_of_domains) )
-         call mpi_allgather(nPerLoc, 1, MPI_INTEGER, perCounts, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
-         nPerAll = sum(perCounts)
-         allocate( per_intAll(4,nPerAll), per_xAll(NDIM,4,nPerAll) )
-
-         perDispls(1) = 0
-         do domain = 2, no_of_domains
-            perDispls(domain) = perDispls(domain-1) + perCounts(domain-1)
-         end do
-
-         call mpi_allgatherv(per_intLoc, 4*nPerLoc, MPI_INTEGER, per_intAll, 4*perCounts, 4*perDispls, &
-                             MPI_INTEGER, MPI_COMM_WORLD, ierr)
-         call mpi_allgatherv(per_xLoc, 12*nPerLoc, MPI_DOUBLE_PRECISION, per_xAll, 12*perCounts, 12*perDispls, &
-                             MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, ierr)
 !
-!        Lists of periodic+ (1) and periodic- (2) faces of each pair (in the global face order)
-!        -------------------------------------------------------------------------------------
-         allocate( perListSize(2,nPairs), perList(nPerAll,2), pairCoord(nPairs) )
-         perListSize = 0
-         do iPer = 1, nPerAll
-            p = per_intAll(1,iPer)
-            k = merge(1, 2, per_intAll(2,iPer) == 1)
-            perListSize(k,p) = perListSize(k,p) + 1
-         end do
-!
-!        Get the non-shared coordinate of each pair (as in ConstructPeriodicFaces)
-!        -------------------------------------------------------------------------
+!        Local faces of the periodic zones: [pair, +1/-1, element, side] and corner coordinates
+!        --------------------------------------------------------------------------------------
+         nPer = 0
          do p = 1, nPairs
-            call GetPairLists(p)
-
-            if ( rotationParams % periodicEnabled ) then
-               pairCoord(p) = RotationAxisIndex()
-            else
-               pairCoord(p) = 0
-               if ( perListSize(1,p) > 0 ) then
-                  iPer = perList(1,1)
-coordloop:        do m = 1, perListSize(2,p)
-                     jPer = perList(m,2)
-                     do coord = 1, NDIM
-                        if ( PeriodicFacesMatch(per_xAll(:,:,iPer), per_xAll(:,:,jPer), coord) ) then
-                           pairCoord(p) = coord
-                           exit coordloop
-                        end if
-                     end do
-                  end do coordloop
-               end if
-            end if
+            nPer = nPer + self % zones(pairZones(1,p)) % no_of_faces + self % zones(pairZones(2,p)) % no_of_faces
+         end do
+         allocate( perInt(4,nPer), perX(NDIM,4,nPer) )
+         nPer = 0
+         do p = 1, nPairs ; do k = 1, 2
+            associate( zone => self % zones(pairZones(k,p)) )
+            do i = 1, zone % no_of_faces
+               associate( f => self % faces(zone % faces(i)) )
+               nPer = nPer + 1
+               perInt(:,nPer) = [p, 3-2*k, self % elements(f % elementIDs(1)) % globID, f % elementSide(1)]
+               do j = 1, 4
+                  perX(:,j,nPer) = self % nodes(f % nodeIDs(j)) % x
+               end do
+               end associate
+            end do
+            end associate
+         end do ; end do
 !
-!           Match the local periodic faces
-!           ------------------------------
-            do iPer = perDispls(myDomain) + 1, perDispls(myDomain) + nPerLoc
-               if ( per_intAll(1,iPer) /= p ) cycle
-               coord = pairCoord(p)
+!        Gather the periodic faces of all ranks
+!        --------------------------------------
+         allocate( perCounts(nProcs), perDispls(nProcs) )
+         call mpi_allgather(nPer, 1, MPI_INTEGER, perCounts, 1, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+         perDispls = [(sum(perCounts(1:k-1)), k = 1, nProcs)]
+         nPerAll = sum(perCounts)
+         allocate( perIntAll(4,nPerAll), perXAll(NDIM,4,nPerAll) )
+         call mpi_allgatherv(perInt, 4*nPer, MPI_INTEGER, perIntAll, 4*perCounts, 4*perDispls, MPI_INTEGER, MPI_COMM_WORLD, ierr)
+         call mpi_allgatherv(perX, 4*NDIM*nPer, MPI_DOUBLE_PRECISION, perXAll, 4*NDIM*perCounts, 4*NDIM*perDispls, &
+                             MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, ierr)
+!        -> For each zone, the gathered faces are sorted by element and side (as in the serial mesh)
 
-               iMatch = 0
-               if ( per_intAll(2,iPer) == 1 ) then
-!                 This is a periodic+ face: look for the first periodic- face that matches
-                  do m = 1, perListSize(2,p)
-                     if ( PeriodicFacesMatch(per_xAll(:,:,iPer), per_xAll(:,:,perList(m,2)), coord) ) then
-                        iMatch = perList(m,2)
-                        exit
-                     end if
-                  end do
-               else
-!                 This is a periodic- face: look for the periodic+ face that matches
-                  do m = 1, perListSize(1,p)
-                     if ( PeriodicFacesMatch(per_xAll(:,:,perList(m,1)), per_xAll(:,:,iPer), coord) ) then
-                        iMatch = perList(m,1)
-                        exit
-                     end if
-                  end do
-               end if
+         do p = 1, nPairs
+!
+!           Get the non-shared coordinate with the first periodic+ face (as in ConstructPeriodicFaces)
+!           -------------------------------------------------------------------------------------------
+            coord = 0
+            if ( rotationParams % periodicEnabled ) coord = RotationAxisIndex()
+            i = findloc( perIntAll(1,:) == p .and. perIntAll(2,:) == 1, .true., dim=1 )
+            do j = 1, nPerAll
+               if ( coord /= 0 .or. i == 0 ) exit
+               if ( perIntAll(1,j) /= p .or. perIntAll(2,j) /= -1 ) cycle
+               do k = 1, 3
+                  if ( PeriodicFacesMatch(perXAll(:,:,i), perXAll(:,:,j), k, periodRelative, .false.) ) coord = k
+                  if ( coord /= 0 ) exit
+               end do
+            end do
+!
+!           Match the local faces with the faces of the coupled zone
+!           --------------------------------------------------------
+            do m = perDispls(myDomain) + 1, perDispls(myDomain) + nPer
+               if ( perIntAll(1,m) /= p ) cycle
+               isLeft = (perIntAll(2,m) == 1)   ! periodic+ is the left (master) side
 
-               if ( iMatch == 0 ) then
-                  write(STD_OUT,'(A,I0,A,I0,A)') "ERROR :: When constructing periodic boundary conditions, side ", &
-                        per_intAll(4,iPer), " of element ", per_intAll(3,iPer), " was not able to find a partner."
+               do j = 1, nPerAll
+                  if ( perIntAll(1,j) /= p .or. perIntAll(2,j) /= -perIntAll(2,m) ) cycle
+                  if ( PeriodicFacesMatch(perXAll(:,:,merge(m,j,isLeft)), perXAll(:,:,merge(j,m,isLeft)), coord, periodRelative, &
+                                         rotationParams % periodicEnabled) ) exit
+               end do
+               if ( j > nPerAll ) then
+                  write(STD_OUT,'(A,I0,A,I0,A)') "When constructing periodic boundary conditions, side ", perIntAll(4,m), &
+                                                 " of element ", perIntAll(3,m), " was not able to find a partner."
+                  errorMessage(STD_OUT)
                   error stop
                end if
 !
-!              Cycle if both faces belong to the same partition (the mesh reader will connect them)
-!              -------------------------------------------------------------------------------------
-               domain = elementsDomain(per_intAll(3,iMatch))
-               if ( domain == myDomain ) cycle
-!
-!              Get the rotation and the rotary angle (periodic+ is always the master/left side)
-!              --------------------------------------------------------------------------------
-               if ( per_intAll(2,iPer) == 1 ) then
-                  call PeriodicFaceRotation(per_xAll(:,:,iPer), per_xAll(:,:,iMatch), coord, rot, angle)
-               else
-                  call PeriodicFaceRotation(per_xAll(:,:,iMatch), per_xAll(:,:,iPer), coord, rot, angle)
-               end if
+!              Faces of the same partition are connected later by ConstructPeriodicFaces
+!              -------------------------------------------------------------------------
+               if ( DomainOfElement(perIntAll(3,j)) == myDomain ) cycle
 
-               nPerMPI = nPerMPI + 1
-               per_elem     (nPerMPI) = per_intAll(3,iPer)
-               per_side     (nPerMPI) = per_intAll(4,iPer)
-               per_sideOther(nPerMPI) = per_intAll(4,iMatch)
-               per_rotation (nPerMPI) = rot
-               per_eSide    (nPerMPI) = merge(1, 2, per_intAll(2,iPer) == 1)
-               per_domain   (nPerMPI) = domain
-               per_angle    (nPerMPI) = angle
-               if ( per_intAll(2,iPer) == 1 ) then
-                  per_key(nPerMPI) = int(per_intAll(3,iPer)  ,8) * 8_8 + int(per_intAll(4,iPer)  ,8)
-               else
-                  per_key(nPerMPI) = int(per_intAll(3,iMatch),8) * 8_8 + int(per_intAll(4,iMatch),8)
-               end if
+               iL = merge(m,j,isLeft) ; iR = merge(j,m,isLeft)
+               nFaces = nFaces + 1
+               fInt(:,nFaces) = [perIntAll(3,m), perIntAll(4,m), perIntAll(4,j), &
+                                 PeriodicFaceRotation(perXAll(:,:,iL), perXAll(:,:,iR), coord, periodRelative), &
+                                 merge(1,2,isLeft), DomainOfElement(perIntAll(3,j))]
+               fKey(nFaces)   = 6_8 * perIntAll(3,iL) + perIntAll(4,iL)
+               fAngle(nFaces) = 0.0_RP
+               if ( rotationParams % periodicEnabled ) fAngle(nFaces) = SectorAngle(0.25_RP*sum(perXAll(:,:,iL),dim=2), &
+                                                                                   0.25_RP*sum(perXAll(:,:,iR),dim=2))
             end do
          end do
-
-         deallocate( perCounts, perDispls, per_intAll, per_xAll, perListSize, perList, pairCoord )
       end if
 !
-!     -----------------------------------------------------------------------------------
-!     Construct the partition. The MPI faces are sorted with the same key as above, so that
-!     both partitions sharing a face store it in the same order.
-!     -----------------------------------------------------------------------------------
+!     ***********************************
+!     Store the MPI faces in the partition
+!     ***********************************
 !
-      mpi_partition % no_of_elements = no_of_elements
-      mpi_partition % no_of_mpifaces = nIntFaces + nPerMPI
-
-      allocate( mpi_partition % elementIDs(no_of_elements) )
-      mpi_partition % elementIDs = [(eID, eID = first_elem, last_elem)]
-!
-!     Nodes: the global node IDs are the unique node IDs of the HDF5 file
-!     -------------------------------------------------------------------
-      allocate( keys(size(cornerIDs)), perm(size(cornerIDs)) )
-      keys = int(cornerIDs,8)
-      call SortWithPermutation(keys, perm)
-      n = 0
-      do m = 1, size(cornerIDs)
-         if ( m > 1 ) then
-            if ( cornerIDs(perm(m)) == cornerIDs(perm(m-1)) ) cycle
-         end if
-         n = n + 1
-      end do
-      mpi_partition % no_of_nodes = n
-      allocate( mpi_partition % nodeIDs(n), mpi_partition % HOPRnodeIDs(n) )
-      n = 0
-      do m = 1, size(cornerIDs)
-         if ( m > 1 ) then
-            if ( cornerIDs(perm(m)) == cornerIDs(perm(m-1)) ) cycle
-         end if
-         n = n + 1
-         mpi_partition % HOPRnodeIDs(n) = cornerIDs(perm(m))
-      end do
-      mpi_partition % nodeIDs = mpi_partition % HOPRnodeIDs
-      deallocate( keys, perm )
-!
-!     MPI faces
-!     ---------
-      associate( nFaces => mpi_partition % no_of_mpifaces )
-      allocate( mpi_partition % mpiface_elements        (nFaces) )
-      allocate( mpi_partition % element_mpifaceSide     (nFaces) )
-      allocate( mpi_partition % element_mpifaceSideOther(nFaces) )
-      allocate( mpi_partition % mpiface_rotation        (nFaces) )
-      allocate( mpi_partition % mpiface_elementSide     (nFaces) )
-      allocate( mpi_partition % mpiface_sharedDomain    (nFaces) )
-      allocate( mpi_partition % mpiface_rotaryAngle     (nFaces) )
-
-      allocate( keys(nFaces), perm(nFaces) )
-      keys(1:nIntFaces) = int_key
-      keys(nIntFaces+1:nFaces) = per_key(1:nPerMPI)
-      call SortWithPermutation(keys, perm)
-
-      do m = 1, nFaces
-         i = perm(m)
-         if ( i <= nIntFaces ) then
-            mpi_partition % mpiface_elements        (m) = int_elem(i)
-            mpi_partition % element_mpifaceSide     (m) = int_side(i)
-            mpi_partition % element_mpifaceSideOther(m) = int_nbSide(i)
-            mpi_partition % mpiface_rotation        (m) = int_rotation(i)
-            mpi_partition % mpiface_elementSide     (m) = merge(1, 2, int_elem(i) < int_nbElem(i))
-            mpi_partition % mpiface_sharedDomain    (m) = int_domain(i)
-            mpi_partition % mpiface_rotaryAngle     (m) = 0.0_RP
-         else
-            i = i - nIntFaces
-            mpi_partition % mpiface_elements        (m) = per_elem(i)
-            mpi_partition % element_mpifaceSide     (m) = per_side(i)
-            mpi_partition % element_mpifaceSideOther(m) = per_sideOther(i)
-            mpi_partition % mpiface_rotation        (m) = per_rotation(i)
-            mpi_partition % mpiface_elementSide     (m) = per_eSide(i)
-            mpi_partition % mpiface_sharedDomain    (m) = per_domain(i)
-            mpi_partition % mpiface_rotaryAngle     (m) = per_angle(i)
-         end if
-      end do
-      deallocate( keys, perm )
-      end associate
-
-      mpi_partition % Constructed = .true.
-!
-!     Finish up
-!     ---------
-      deallocate( ElemInfo, SideInfo, GlobalNodeIDs, NodeCoords, BCNames, cornerIDs )
-      deallocate( zones, zonePair, zoneSign, bc2zone )
-      deallocate( int_elem, int_side, int_nbElem, int_nbSide, int_domain, int_nodes, int_nbNodes, int_rotation, int_key )
-      deallocate( per_intLoc, per_xLoc, per_elem, per_side, per_sideOther, per_rotation, per_eSide, per_domain, per_angle, per_key )
+      allocate( perm(nFaces) )
+      call SortWithPermutation(fKey(1:nFaces), perm)
+      mpi_partition % no_of_mpifaces           = nFaces
+      mpi_partition % mpiface_elements         = fInt(1,perm)
+      mpi_partition % element_mpifaceSide      = fInt(2,perm)
+      mpi_partition % element_mpifaceSideOther = fInt(3,perm)
+      mpi_partition % mpiface_rotation         = fInt(4,perm)
+      mpi_partition % mpiface_elementSide      = fInt(5,perm)
+      mpi_partition % mpiface_sharedDomain     = fInt(6,perm)
+      mpi_partition % mpiface_rotaryAngle      = fAngle(perm)
 
    contains
 !
-!     Fill perList with the periodic+ and periodic- faces of pair p
-!     --------------------------------------------------------------
-      subroutine GetPairLists(p)
+!     Domain of an element for contiguous element ranges (SFC)
+!     --------------------------------------------------------
+      integer function DomainOfElement(e)
          implicit none
-         integer, intent(in) :: p
-         integer :: iF, kk, cnt(2)
-
-         cnt = 0
-         do iF = 1, nPerAll
-            if ( per_intAll(1,iF) /= p ) cycle
-            kk = merge(1, 2, per_intAll(2,iF) == 1)
-            cnt(kk) = cnt(kk) + 1
-            perList(cnt(kk),kk) = iF
-         end do
-      end subroutine GetPairLists
-!
-!     Compare two nodes for periodic boundaries (as in ConstructPeriodicFaces)
-!     -------------------------------------------------------------------------
-      logical function PeriodicNodesMatch(x1, x2, coordIn, minEdge)
-         implicit none
-         real(kind=RP), intent(in) :: x1(NDIM), x2(NDIM)
-         integer      , intent(in) :: coordIn
-         real(kind=RP), intent(in) :: minEdge
-         real(kind=RP) :: y1(NDIM), y2(NDIM), y0(NDIM), le
-         integer       :: c
-
-         y1 = x1 ; y2 = x2 ; c = coordIn ; le = minEdge
-         if ( rotationParams % periodicEnabled ) then
-            y0 = rotationParams % center
-            if ( periodRelative ) then
-               call CompareTwoNodesRevolRelax(y1, y2, PeriodicNodesMatch, c, y0, le)
+         integer, intent(in) :: e
+         integer :: lo, hi, mid
+         lo = 1 ; hi = nProcs
+         do while (lo < hi)
+            mid = (lo + hi + 1) / 2
+            if ( mpi_partition % firstElemOfDomain(mid) <= e ) then
+               lo = mid
             else
-               call CompareTwoNodesRevol(y1, y2, PeriodicNodesMatch, c, y0)
+               hi = mid - 1
             end if
-         else
-            if ( periodRelative ) then
-               call CompareTwoNodesRelax(y1, y2, PeriodicNodesMatch, c, le)
-            else
-               call CompareTwoNodes(y1, y2, PeriodicNodesMatch, c)
-            end if
-         end if
-      end function PeriodicNodesMatch
-!
-!     Minimum edge length of a face (for the relaxed comparison)
-!     ----------------------------------------------------------
-      real(kind=RP) function MinEdgeLength(x)
-         implicit none
-         real(kind=RP), intent(in) :: x(NDIM,4)
-         MinEdgeLength = min( norm2(x(:,1)-x(:,2)), norm2(x(:,2)-x(:,3)), norm2(x(:,3)-x(:,4)), norm2(x(:,4)-x(:,1)) )
-      end function MinEdgeLength
-!
-!     Check if the periodic+ face xP matches the periodic- face xM
-!     -------------------------------------------------------------
-      logical function PeriodicFacesMatch(xP, xM, coordIn)
-         implicit none
-         real(kind=RP), intent(in) :: xP(NDIM,4), xM(NDIM,4)
-         integer      , intent(in) :: coordIn
-         logical       :: master_matched(4), slave_matched(4)
-         real(kind=RP) :: minEdge
-         integer       :: kk, ll
-
-         minEdge = MinEdgeLength(xP)
-         master_matched = .false.
-         slave_matched  = .false.
-         do kk = 1, 4
-            do ll = 1, 4
-               if ( .not. slave_matched(ll) ) then
-                  master_matched(kk) = PeriodicNodesMatch(xP(:,kk), xM(:,ll), coordIn, minEdge)
-                  if ( master_matched(kk) ) then
-                     slave_matched(ll) = .true.
-                     exit
-                  end if
-               end if
-            end do
-            if ( .not. master_matched(kk) ) exit
          end do
-         PeriodicFacesMatch = all(master_matched)
-      end function PeriodicFacesMatch
+         DomainOfElement = lo
+      end function DomainOfElement
 !
-!     Rotation and rotary angle of a periodic face pair (as in ConstructPeriodicFaces)
-!     ---------------------------------------------------------------------------------
-      subroutine PeriodicFaceRotation(xP, xM, coordIn, rotation, rotaryAngle)
+!     HORSES3D face rotation from the HOPR flip.
+!     -> HOPR: the side nodes follow the CGNS convention (ordered around the outward normal), and
+!        flip = position of the first node of a side in the neighbor side. Hence, only 4 flips.
+!     -> HORSES3D: the face nodes follow localFaceNode, whose orientation is not always outwards
+!        (8 rotations). We map the corners of both sides through their CGNS positions.
+!     ------------------------------------------------------------------------------------------
+      integer function RotationFromFlip(sideL, sideR, flipLR)
          implicit none
-         real(kind=RP), intent(in)  :: xP(NDIM,4), xM(NDIM,4)
-         integer      , intent(in)  :: coordIn
-         integer      , intent(out) :: rotation
-         real(kind=RP), intent(out) :: rotaryAngle
-         integer       :: kk, ll, slaveIDs(4)
-         real(kind=RP) :: minEdge
+         integer, intent(in) :: sideL, sideR, flipLR    ! HORSES3D sides of the left and right elements
+         integer :: posL(4), posR(4), slaveNodeIDs(4), jj
 
-         minEdge  = MinEdgeLength(xP)
-         slaveIDs = 0
-         do kk = 1, 4
-            do ll = 1, 4
-               if ( PeriodicNodesMatch(xP(:,kk), xM(:,ll), coordIn, minEdge) ) slaveIDs(ll) = kk
-            end do
+         do jj = 1, 4
+            posL(jj) = findloc(CGNSSideCorners(:,HSideMap(sideL)), localFaceNode(jj,sideL), dim=1)
+            posR(jj) = findloc(CGNSSideCorners(:,HSideMap(sideR)), localFaceNode(jj,sideR), dim=1)
          end do
-         rotation = faceRotation(masterNodeIDs = [1,2,3,4], slaveNodeIDs = slaveIDs)
-
-         rotaryAngle = 0.0_RP
-         if ( rotationParams % periodicEnabled ) then
-            rotaryAngle = SectorAngle( 0.25_RP * sum(xP,dim=2), 0.25_RP * sum(xM,dim=2) )
-         end if
-      end subroutine PeriodicFaceRotation
-#else
-      error stop ':: The parallel partitioning of HDF5 meshes needs HDF5 and MPI'
+         do jj = 1, 4
+            slaveNodeIDs( findloc(posR, modulo(flipLR - posL(jj), 4) + 1, dim=1) ) = jj
+         end do
+         RotationFromFlip = faceRotation([1,2,3,4], slaveNodeIDs)
+      end function RotationFromFlip
 #endif
-   end subroutine ConstructPartition_FromHDF5File
+   end subroutine GetMPIFacesFromHDF5File
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-!  -------------------------------------------------------------------------
+!  -----------------------------------------------------------------------------
 !  Stable merge sort of 64-bit keys: on exit, keys(perm) is sorted ascending
-!  -------------------------------------------------------------------------
+!  -----------------------------------------------------------------------------
    subroutine SortWithPermutation(keys, perm)
       implicit none
       integer(kind=8), intent(in)  :: keys(:)
@@ -1591,7 +1201,6 @@ coordloop:        do m = 1, perListSize(2,p)
          perm = tmp
          width = 2*width
       end do
-      deallocate(tmp)
    end subroutine SortWithPermutation
 #ifdef HAS_HDF5
 !

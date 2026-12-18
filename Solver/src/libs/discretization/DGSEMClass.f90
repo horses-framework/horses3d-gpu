@@ -133,6 +133,7 @@ Module DGSEMClass
       logical                     :: MeshInnerCurves                    ! The inner survaces of the mesh have curves?
       logical                     :: useRelaxPeriodic                   ! The periodic construction in direction z use a relative tolerance
       logical                     :: useWeightsPartition                ! Partitioning mesh using DOF of elements as weights
+      logical                     :: parallelPartitioning               ! Each rank computes its partition without serial mesh read-in
       real(kind=RP)               :: QbaseUniform(1:NCONS)
       character(len=*), parameter :: TWOD_OFFSET_DIR_KEY = "2d mesh offset direction"
 #if (!defined(NAVIERSTOKES))
@@ -267,58 +268,54 @@ Module DGSEMClass
 !
 !     Initialization
 !     --------------
-      if (.not. self % mesh % child) then
-         if (controlVariables % logicalValueForKey(readPartitioningKey)) then
-!
-!           Read partitioning information from files (in parallel)
-!           ------------------------------------------------------
-            if ( MPI_Process % doMPIAction ) then
-               call ReadMeshPartitioningFile(MPI_Process % nProcs, self % mesh % meshFileName)
-            end if
-         else
+      if(controlVariables % logicalValueForKey(readPartitioningKey)) then
+         ! Read partitioning information from files (in parallel)
+         if ( MPI_Process % doMPIAction ) then
+            call ReadMeshPartitioningFile(MPI_Process % nProcs, self % mesh % meshFileName)
+         end if
+      else
+         ! Read-in mesh in master rank, partition there and send partitioning information to all ranks
+         if (.not. self % mesh % child) then
             call Initialize_MPI_Partitions ( trim(controlVariables % stringValueForKey('partitioning', requestedLength = LINE_LENGTH)) )
-
-            if ( MPI_Process % doMPIAction .and. (MPI_Partitioning == SFC_PARTITIONING)                       &
-                                           .and. (MeshFileType(self % mesh % meshFileName) == HOPRMESH)       &
-                                           .and. controlVariables % getValueOrDefault("parallel mesh partitioning", .true.) ) then
 !
-!              Every rank computes its own partition reading only its part of the mesh (no serial mesh read-in)
-!              -------------------------------------------------------------------------------------------------
+!           SFC partitioning of HDF5 meshes: each rank computes its partition without reading the mesh in serial
+!           -----------------------------------------------------------------------------------------------------
+            parallelPartitioning = MPI_Process % doMPIAction .and. (MPI_Partitioning == SFC_PARTITIONING) .and. &
+                                   (MeshFileType(self % mesh % meshFileName) == HOPRMESH) .and. &
+                                   controlVariables % getValueOrDefault("parallel mesh partitioning", .true.)
+            if ( parallelPartitioning ) then
                call PerformMeshPartitioningInParallel(self % mesh % meshFileName, nTotalElem, MPI_Process % nProcs, &
-                                                      useWeightsPartition, Nx, Ny, Nz, useRelaxPeriodic)
-            else
-!
-!              Read-in mesh in master rank, partition there and send partitioning information to all ranks
-!              --------------------------------------------------------------------------------------------
-!
-!              Prepare the processes to receive the partitions
-!              -----------------------------------------------
-               if ( MPI_Process % doMPIAction ) then
-                  call RecvPartitionMPI( MeshFileType(self % mesh % meshFileName) == HOPRMESH )
-               end if
-!
-!              Read the mesh by the root rank to perform the partitioning
-!              ----------------------------------------------------------
-               if ( MPI_Process % doMPIRootAction ) then
-!
-!                 Construct the "full" mesh
-!                 -------------------------
-                  call constructMeshFromFile( self % mesh, self % mesh % meshFileName, CurrentNodes, Nx, Ny, Nz, MeshInnerCurves , dir2D, useRelaxPeriodic, success )
-!
-!                 Perform the partitioning
-!                 ------------------------
-                  call PerformMeshPartitioning  (self % mesh, nTotalElem, MPI_Process % nProcs, mpi_allPartitions, useWeightsPartition, Nx, Ny, Nz)
-!
-!                 Send the partitions
-!                 -------------------
-                  call SendPartitionsMPI( MeshFileType(self % mesh % meshFileName) == HOPRMESH )
-!
-!                 Destruct the full mesh
-!                 ----------------------
-                  call self % mesh % Destruct()
-
-               end if
+                                                      useWeightsPartition, Nx, Ny, Nz)
             end if
+!
+!           Prepare the processes to receive the partitions
+!           -----------------------------------------------
+            if ( MPI_Process % doMPIAction .and. (.not. parallelPartitioning) ) then
+               call RecvPartitionMPI( MeshFileType(self % mesh % meshFileName) == HOPRMESH )
+            end if
+!
+!           Read the mesh by the root rank to perform the partitioning
+!           ----------------------------------------------------------
+            if ( MPI_Process % doMPIRootAction .and. (.not. parallelPartitioning) ) then
+!
+!              Construct the "full" mesh
+!              -------------------------
+               call constructMeshFromFile( self % mesh, self % mesh % meshFileName, CurrentNodes, Nx, Ny, Nz, MeshInnerCurves , dir2D, useRelaxPeriodic, success )
+!
+!              Perform the partitioning
+!              ------------------------
+               call PerformMeshPartitioning  (self % mesh, nTotalElem, MPI_Process % nProcs, mpi_allPartitions, useWeightsPartition, Nx, Ny, Nz)
+!
+!              Send the partitions
+!              -------------------
+               call SendPartitionsMPI( MeshFileType(self % mesh % meshFileName) == HOPRMESH )
+!
+!              Destruct the full mesh
+!              ----------------------
+               call self % mesh % Destruct()
+
+            end if
+
          end if
       end if
 !
@@ -329,6 +326,10 @@ Module DGSEMClass
       if (MPI_Process % isRoot) write(STD_OUT,'(/,5X,A)') "Reading mesh..."
       CALL constructMeshFromFile( self % mesh, self % mesh % meshFileName, CurrentNodes, Nx, Ny, Nz, MeshInnerCurves , dir2D, useRelaxPeriodic, success )
       if (.not. self % mesh % child) call mpi_partition % ConstructGeneralInfo (self % mesh % no_of_allElements)   
+      if ( (.not. self % mesh % child) .and. mpi_partition % built_by_mesh_reader ) then
+         call WriteMeshPartitioningFile(self % mesh % meshFileName, MPI_Process % nProcs, MPI_Process % rank + 1, &
+                                        MPI_Process % rank + 1, [mpi_partition], .true.)
+      end if
 !     
 !     Construct Boundary conditions
 !     -----------------------------------
