@@ -32,6 +32,9 @@ module EllipticBR2
          procedure      :: ComputeGradient    => BR2_ComputeGradient
          ! procedure      :: ComputeInnerFluxes => BR2_ComputeInnerFluxes
          procedure      :: RiemannSolver      => BR2_RiemannSolver
+#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+         procedure      :: RiemannSolver_Jacobians => BR2_RiemannSolver_Jacobians
+#endif
          procedure      :: Describe           => BR2_Describe
          procedure      :: CreateDeviceData   => BR2_CreateDeviceData
    end type BassiRebay2_t
@@ -904,4 +907,58 @@ flux )
 #endif
 
       end subroutine BR2_RiemannSolver
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!     -----------------------------------------------------------------------------
+!     Jacobians of the BR2 viscous face flux, F* = 1/2 (Fv(q⁺,∇q⁺) + Fv(q⁻,∇q⁻))·n,
+!     with respect to the face values of q and ∇q of each side (as IP, without the
+!     penalty term):
+!     -> f % storage(side) % dFv_dGradQF(:,:,:,i,j): dF*/d∇q (Cartesian ∇q components)
+!     -> f % storage(side) % dFStar_dqF (:,:,i,j)  : the viscous part is subtracted
+!     The dependence of the face gradients on the jump of q (eta * r_f([[q]])) is added
+!     in the analytical Jacobian (AnalyticalJacobian: AddBR2FaceLiftingJacobian)
+!     -----------------------------------------------------------------------------
+#if defined(NAVIERSTOKES) && !(SPALARTALMARAS)
+      subroutine BR2_RiemannSolver_Jacobians( self, f)
+         use FaceClass
+         use Utilities, only: dot_product
+         use Physics
+         use PhysicsStorage
+         implicit none
+         !--------------------------------------------
+         class(BassiRebay2_t), intent(in)    :: self
+         type(Face)          , intent(inout) :: f
+         !--------------------------------------------
+         real(kind=RP), dimension(NCONS,NCONS,NDIM,NDIM) :: df_dgradq   ! Cartesian Jacobian tensor
+         real(kind=RP), dimension(NCONS,NCONS,NDIM)      :: dfdq_
+         integer :: i, j, n, m, side
+         !--------------------------------------------
+
+         do side = 1, 2
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+               associate( Q             => f % storage(side) % Q  (:,i,j)          , &
+                          U_x           => f % storage(side) % U_x(:,i,j)          , &
+                          U_y           => f % storage(side) % U_y(:,i,j)          , &
+                          U_z           => f % storage(side) % U_z(:,i,j)          , &
+                          nHat          => f % geom % normal(:,i,j)                , &
+                          dFStar_dq     => f % storage(side) % dFStar_dqF(:,:,i,j) , &
+                          dF_dGradQ_out => f % storage(side) % dFv_dGradQF(:,:,:,i,j) )
+
+               call ViscousJacobian(Q, U_x, U_y, U_z, df_dgradq, dfdq_)
+
+               dF_dGradQ_out = 0._RP
+               do m = 1, NDIM ; do n = 1, NDIM
+                  dF_dGradQ_out(:,:,n) = dF_dGradQ_out(:,:,n) + df_dgradq(:,:,n,m) * nHat(m)
+               end do          ; end do
+
+!              Multiply by 1/2 (average) and the surface jacobian
+               dF_dGradQ_out = dF_dGradQ_out * 0.5_RP * f % geom % jacobian(i,j)
+               dFStar_dq     = dFStar_dq - 0.5_RP * f % geom % jacobian(i,j) * dot_product( dfdq_, nHat )
+               end associate
+            end do              ; end do
+         end do
+
+      end subroutine BR2_RiemannSolver_Jacobians
+#endif
 end module EllipticBR2
