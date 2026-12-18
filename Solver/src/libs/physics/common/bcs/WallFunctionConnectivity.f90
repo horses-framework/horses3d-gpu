@@ -32,6 +32,7 @@ Module WallFunctionConnectivity  !
 !  ******************
 !
     public Initialize_WallConnection, WallUpdateMeanV, WallStartMeanV, WallGetFaceConnectedQ, meanVelocity
+    public WallFunctionZoneOffset, wallFaceOppositeID, wallSideID
 !
     logical                                                          :: useWallFunc
     character(len=BC_STRING_LENGTH), dimension(:), allocatable       :: wallFunBCs
@@ -241,6 +242,37 @@ Module WallFunctionConnectivity  !
 
 
     End Subroutine Initialize_WallConnection
+
+    integer function WallFunctionZoneOffset(mesh, zoneID) result(offset)
+!
+!        *******************************************************************
+!        Returns the offset of the zone zoneID in the wall function arrays
+!        (wallFaceID, wallFaceOppositeID, wallSideID, meanVelocity). Faces
+!        are stored following the order of "wall function boundaries", so
+!        face zonefID of zone zoneID has the index offset + zonefID.
+!        *******************************************************************
+!
+        implicit none
+        type(HexMesh), intent(in)  :: mesh
+        integer,       intent(in)  :: zoneID
+!
+!       Local variables
+        integer :: i, nz
+
+        offset = 0
+        if (.not. allocated(wallFunBCs)) return
+
+        do i = 1, size(wallFunBCs)
+            if (trim(mesh % zones(zoneID) % Name) .eq. trim(wallFunBCs(i))) return
+            do nz = 1, size(mesh % zones)
+                if (trim(mesh % zones(nz) % Name) .eq. trim(wallFunBCs(i))) then
+                    offset = offset + mesh % zones(nz) % no_of_faces
+                    exit
+                end if
+            end do
+        end do
+
+    end function WallFunctionZoneOffset
 
     Subroutine WallGetFaceConnectedQ(mesh,f,Q,x,faceIndex,i,j)
         !$acc routine seq
