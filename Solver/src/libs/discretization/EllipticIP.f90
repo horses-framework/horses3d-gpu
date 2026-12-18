@@ -946,11 +946,10 @@ flux )
 !            
 !              Construct face point Jacobians
 !              ------------------------------
+!              Cartesian ∇q components: the elements contract them with their own volume metrics
                dF_dGradQ_out = 0._RP
                do m = 1, NDIM ; do n = 1, NDIM
-                  dF_dGradQ_out(:,:,1) = dF_dGradQ_out(:,:,1) + df_dgradq(:,:,n,m) * f % geom % GradXi  (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,2) = dF_dGradQ_out(:,:,2) + df_dgradq(:,:,n,m) * f % geom % GradEta (n,i,j) * nHat(m)
-                  dF_dGradQ_out(:,:,3) = dF_dGradQ_out(:,:,3) + df_dgradq(:,:,n,m) * f % geom % GradZeta(n,i,j) * nHat(m)
+                  dF_dGradQ_out(:,:,n) = dF_dGradQ_out(:,:,n) + df_dgradq(:,:,n,m) * nHat(m)
                end do          ; end do
                
 !              Multiply by 1/2 (IP scheme) and the jacobian (surface integral) 
