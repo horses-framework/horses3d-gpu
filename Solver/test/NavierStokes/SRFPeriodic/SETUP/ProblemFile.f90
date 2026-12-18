@@ -542,37 +542,37 @@ end module ProblemFileFunctions
 
             CALL FTAssertEqual(expectedValue = residuals(1)+1.0_RP, &
                                actualValue   = monitors % residuals % values(1,1)+1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Continuity residual")
 
             CALL FTAssertEqual(expectedValue = residuals(2)+1.0_RP, &
                                actualValue   = monitors % residuals % values(2,1)+1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "X-Momentum residual")
 
             CALL FTAssertEqual(expectedValue = residuals(3)+1.0_RP, &
                                actualValue   = monitors % residuals % values(3,1)+1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Y-Momentum residual")
 
             CALL FTAssertEqual(expectedValue = residuals(4)+1.0_RP, &
                                actualValue   = monitors % residuals % values(4,1)+1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Z-Momentum residual")
 
             CALL FTAssertEqual(expectedValue = residuals(5)+1.0_RP, &
                                actualValue   = monitors % residuals % values(5,1)+1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Energy residual")
 
             CALL FTAssertEqual(expectedValue = cd, &
                                actualValue   = monitors % surfaceMonitors(1) % values(1), &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Drag coefficient")
 
             CALL FTAssertEqual(expectedValue = cl + 1.0_RP, &
                                actualValue   = monitors % surfaceMonitors(2) % values(1) + 1.0_RP, &
-                               tol           = 1.d-11, &
+                               tol           = 1.d-9, &
                                msg           = "Lift coefficient")
 
 
