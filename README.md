@@ -112,7 +112,7 @@ Gradient Variables     = Energy
 
 viscous discretization = IP
 
-The BR2 viscous discretization (`viscous discretization = BR2`) is available for the Navier Stokes solver (*.ns), tested with the CylinderBR2 and TaylorGreenKEP_BR2 cases.
+The BR2 viscous discretization (`viscous discretization = BR2`) is available for the Navier Stokes solver (*.ns), but it has only been tested on CPUs (CylinderBR2 and TaylorGreenKEP_BR2 cases); it has not been run on GPUs yet.
 
 
 ## Acknowledgments

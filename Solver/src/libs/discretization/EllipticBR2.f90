@@ -1,4 +1,10 @@
 #include "Includes.h"
+!
+!  BR2 viscous discretization.
+!  NOTE: BR2 has only been tested on CPUs (gfortran + MPI: NavierStokes/CylinderBR2 and
+!  NavierStokes/TaylorGreenKEP_BR2). Its OpenACC kernels compile with nvfortran, but have not been run on GPUs.
+!  The HO_Elements path (local time stepping in the Euler RK3 method) is not ported, as in BR1 and IP.
+!
 module EllipticBR2
    use SMConstants
    use Headers

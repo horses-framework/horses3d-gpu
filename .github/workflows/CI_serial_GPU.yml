@@ -376,18 +376,19 @@ jobs:
 #
 # 1c) CYLINDER IP + BDF2 (analytical Jacobian, Block-Jacobi preconditioner)
 # --------------------------------------------------------------------------
+# NOTE: not run on GPUs yet; BR2 has only been tested on CPUs (CI_parallel_NS)
 
-      - name: Build NSCylinderIP_BDF2
-        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
+      - name: Build NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
           make clean || true
           make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
         if: '!cancelled()'
 
-      - name: Run NSCylinderIP_BDF2
-        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_BDF2_Serial ./horses3d.ns CylinderIP_BDF2.control
+      - name: Run NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderBR2_Serial ./horses3d.ns CylinderBR2.control
         if: '!cancelled()'
 
 #

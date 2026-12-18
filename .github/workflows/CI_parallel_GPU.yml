@@ -331,6 +331,7 @@ jobs:
 #
 # 1c) CYLINDER BR2 (Bassi-Rebay 2 viscous discretization)
 # -------------------------------------------------------
+# NOTE: not run on GPUs yet; BR2 has only been tested on CPUs (CI_parallel_NS)
 
       - name: Build NSCylinderBR2
         working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
