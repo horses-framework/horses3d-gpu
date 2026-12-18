@@ -56,11 +56,6 @@ jobs:
       # Run directory: inside the workspace (shared with the compute nodes,
       # removed by the next checkout)
       CI_RUN_DIR: ${{ github.workspace }}/.gpu-ci-run
-      # The workspace belongs to the cluster account (the GPU workflows chown it)
-      # and the runner is root: let git use it (command-line scope, this job only)
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: safe.directory
-      GIT_CONFIG_VALUE_0: "*"
 
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +67,12 @@ jobs:
           IN_FILTER: ${{ inputs.filter || '' }}
           IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait || '8:00:00' }}
         run: |
+          # The workspace belongs to the cluster account (the GPU workflows chown
+          # it) and the runner is root: let git use it. A global config file for
+          # this job only (GIT_CONFIG_COUNT is not passed to the local clone's
+          # upload-pack, GIT_CONFIG_GLOBAL is)
+          git config --file "$RUNNER_TEMP/gitconfig" safe.directory '*'
+          export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/gitconfig"
           rm -rf "$CI_RUN_DIR"
           args=(--workflows "$IN_WORKFLOWS"
                 --ref HEAD
