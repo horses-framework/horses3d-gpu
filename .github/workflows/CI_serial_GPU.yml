@@ -588,14 +588,14 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSFavreStatistics_Sine ./horses3d.ns FavreStatistics_Sine.control
         if: '!cancelled()'
 
-      - name: TEMP NSFavreStatistics case A, 15 steps
+      - name: TEMP NSFavreStatistics with glibc heap checks
         working-directory: ./Solver/test/NavierStokes/FavreStatistics
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpA15 NVCOMPILER_TERM=trace,signal ./horses3d.ns TmpA15.control
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpMalloc "hostname; nvidia-smi -L; MALLOC_CHECK_=3 MALLOC_PERTURB_=165 NVCOMPILER_TERM=trace,signal ./horses3d.ns FavreStatistics.control"
         if: '!cancelled()'
 
-      - name: TEMP NSFavreStatistics periodic signal, 3 steps
+      - name: TEMP NSFavreStatistics under valgrind
         working-directory: ./Solver/test/NavierStokes/FavreStatistics
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpSine3 NVCOMPILER_TERM=trace,signal ./horses3d.ns TmpSine3.control
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpValgrind "command -v valgrind && valgrind --error-limit=no --num-callers=30 ./horses3d.ns FavreStatistics.control"
         if: '!cancelled()'
 
 #
