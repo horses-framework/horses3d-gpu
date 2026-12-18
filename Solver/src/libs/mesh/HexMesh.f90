@@ -40,6 +40,7 @@ MODULE HexMeshClass
       public      GetOriginalNumberOfFaces
       public      ConstructFaces, ConstructPeriodicFaces
       public      DeletePeriodicMinusFaces, GetElementsFaceIDs
+      public      faceRotation, PeriodicPairZone, PeriodicFacesMatch, PeriodicFaceRotation
       public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables, no_of_sgs_variables
       public      HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
       public      HexMesh_UpdateMPIFacesSolution, HexMesh_UpdateMPIFacesGradients
@@ -543,13 +544,12 @@ MODULE HexMeshClass
 !--------------------
 !
 !
-      REAL(KIND=RP)              :: x1(NDIM), x2(NDIM), edge_length(4), min_edge_length
-      LOGICAL                    :: master_matched(4), slave_matched(4), success, found
-      INTEGER                    :: coord, slaveNodeIDs(4), localCoord
+      REAL(KIND=RP)              :: xi(NDIM,4), xj(NDIM,4)
+      LOGICAL                    :: success
+      INTEGER                    :: coord, localCoord
 
-      INTEGER                    :: i,j,k,l
+      INTEGER                    :: i,j,k
       integer                    :: zIDplus, zIDMinus, iFace, jFace
-      character(len=LINE_LENGTH) :: associatedBname
       real(kind=RP)              :: printAngle       ! Magnitude of the rotary angle, for the summary
       integer                    :: ierr
 !
@@ -582,22 +582,7 @@ MODULE HexMeshClass
 !
 !        Get the marker of the associated zone
 !        -------------------------------------
-         found = .false.
-         do zIDMinus = 1, size(self % zones)
-            !call BCs(zIDPlus) % bc % GetPeriodicPair(associatedBname)
-            associatedBname = self % zones(zIDPlus) % assocPeriodZone
-            if ( trim(associatedBname) .eq. trim(self % zones(zIDMinus) % Name) ) then
-               found = .true.
-               self % zones(zIDMinus) % toBeDeleted = .true.
-               exit
-            end if
-         end do
-
-         if ( .not. found ) then
-            print*, 'coupled boundary "',trim(associatedBname),' for boundary "',trim(self % zones(zIDPlus) % Name),'" not found.'
-            errorMessage(STD_OUT)
-            error stop
-         end if
+         zIDMinus = PeriodicPairZone(self % zones, zIDPlus)
 !
 !        Loop faces in the periodic+ zone
 !        --------------------------------
@@ -630,82 +615,27 @@ mloop:      do jFace = 1, self % zones(zIDMinus) % no_of_faces
 !              in all the corners are shared. The non-shared coordinate has to be always the same one.
 !              ---------------------------------------------------------------------------------------
 !
-               master_matched(:)   = .FALSE.     ! True if the master corner finds a partner
-               slave_matched(:)    = .FALSE.     ! True if the slave corner finds a partner
-
-               ! compute minimum edge length to make matching tolerance relative to element size. Assumes that the periodic
-               ! coordinate of all the nodes not vary significativelly compared to the other two coordinates.
-               if (useRelaxTol) then
-                   edge_length(1)=NORM2(self % nodes(self % faces(i) % nodeIDs(1)) % x - self % nodes(self % faces(i) % nodeIDs(2)) % x)
-                   edge_length(2)=NORM2(self % nodes(self % faces(i) % nodeIDs(2)) % x - self % nodes(self % faces(i) % nodeIDs(3)) % x)
-                   edge_length(3)=NORM2(self % nodes(self % faces(i) % nodeIDs(3)) % x - self % nodes(self % faces(i) % nodeIDs(4)) % x)
-                   edge_length(4)=NORM2(self % nodes(self % faces(i) % nodeIDs(4)) % x - self % nodes(self % faces(i) % nodeIDs(1)) % x)
-                   min_edge_length=minval(edge_length)
-               end if
+               do k = 1, 4
+                  xi(:,k) = self % nodes(self % faces(i) % nodeIDs(k)) % x
+                  xj(:,k) = self % nodes(self % faces(j) % nodeIDs(k)) % x
+               end do
 
                if ( coord .eq. 0 ) then
 !
 !                 Check all coordinates
 !                 ---------------------
                   do localCoord = 1, 3
-                     master_matched = .false.
-                     slave_matched = .false.
-mastercoord:         DO k = 1, 4
-                        x1 = self%nodes(self%faces(i)%nodeIDs(k))%x
-slavecoord:             DO l = 1, 4
-                           IF (.NOT.slave_matched(l)) THEN
-                              x2 = self%nodes(self%faces(j)%nodeIDs(l))%x
-                              IF (useRelaxTol) THEN
-                                  CALL CompareTwoNodesRelax(x1, x2, master_matched(k), localCoord, min_edge_length)
-                              ELSE
-                                  CALL CompareTwoNodes(x1, x2, master_matched(k), localCoord)
-                              END IF
-                              IF (master_matched(k)) THEN
-                                 slave_matched(l) = .TRUE.
-                                 EXIT  slavecoord
-                              ENDIF
-                           ENDIF
-                        ENDDO    slavecoord
-                        IF (.NOT.master_matched(k)) EXIT mastercoord
-                     ENDDO mastercoord
-
-                     if ( all(master_matched) ) exit
+                     if ( PeriodicFacesMatch(xi, xj, localCoord, useRelaxTol, .false.) ) exit
                   end do
-
+                  success = (localCoord .le. 3)
                else
 !
 !                 Check only the shared coordinates
 !                 ---------------------------------
-                  DO k = 1, 4
-                     x1 = self%nodes(self%faces(i)%nodeIDs(k))%x
-                     DO l = 1, 4
-                        IF (.NOT.slave_matched(l)) THEN
-                           x2 = self%nodes(self%faces(j)%nodeIDs(l))%x
-                           IF (rotationParams % periodicEnabled) THEN
-                               IF (useRelaxTol) THEN
-                                  CALL CompareTwoNodesRevolRelax(x1, x2, master_matched(k), coord, rotationParams % center, min_edge_length)
-                               ELSE
-                                  CALL CompareTwoNodesRevol(x1, x2, master_matched(k), coord, rotationParams % center)
-                               END IF
-                           ELSE
-                               IF (useRelaxTol) THEN
-                                  CALL CompareTwoNodesRelax(x1, x2, master_matched(k), coord, min_edge_length)
-                               ELSE
-                                  CALL CompareTwoNodes(x1, x2, master_matched(k), coord)
-                               END IF
-                           END IF
-                           IF (master_matched(k)) THEN
-                              slave_matched(l) = .TRUE.
-                              EXIT
-                           ENDIF
-                        ENDIF
-                     ENDDO
-                     IF (.NOT.master_matched(k)) EXIT
-                  ENDDO
-
+                  success = PeriodicFacesMatch(xi, xj, coord, useRelaxTol, rotationParams % periodicEnabled)
                end if
 
-               IF ( all(master_matched) ) THEN
+               IF ( success ) THEN
                   if ( coord .eq. 0 ) coord = localCoord
                   self % faces(i) % boundaryName   = emptyBCName
                   self % faces(i) % elementIDs(2)  = self % faces(j) % elementIDs(1)
@@ -714,13 +644,7 @@ slavecoord:             DO l = 1, 4
                   if (rotationParams % periodicEnabled) then
 !                    Angle that rotates face i (kept, side 1) onto face j (side 2), from the face centroids:
 !                    each pair keeps its own sign, and a centroid is never on the rotation axis
-                     x1 = 0.0_RP
-                     x2 = 0.0_RP
-                     do k = 1, 4
-                        x1 = x1 + 0.25_RP * self % nodes(self % faces(i) % nodeIDs(k)) % x
-                        x2 = x2 + 0.25_RP * self % nodes(self % faces(j) % nodeIDs(k)) % x
-                     end do
-                     self % faces(i) % rotaryAngle = SectorAngle(x1, x2)
+                     self % faces(i) % rotaryAngle = SectorAngle(0.25_RP * sum(xi, dim=2), 0.25_RP * sum(xj, dim=2))
                      printAngle = abs(self % faces(i) % rotaryAngle)
                   end if
                   self % elements(self % faces(i) % elementIDs(1)) % boundaryName(self % faces(i) % elementSide(1)) = emptyBCName
@@ -728,30 +652,7 @@ slavecoord:             DO l = 1, 4
 !
 !                 To obtain the face rotation, we traduce the right element node IDs to the left
 !                 ------------------------------------------------------------------------------
-                  do k = 1, 4
-                     x1 = self % nodes ( self % faces(i) % nodeIDs(k)) % x
-                     do l = 1, 4
-                        x2 = self % nodes ( self % faces(j) % nodeIDs(l) ) % x
-                        IF (rotationParams % periodicEnabled) THEN
-                            IF (useRelaxTol) THEN
-                               CALL CompareTwoNodesRevolRelax(x1, x2, success, coord, rotationParams % center, min_edge_length)
-                            ELSE
-                               CALL CompareTwoNodesRevol(x1, x2, success, coord, rotationParams % center)
-                            END IF
-                        ELSE
-                            IF (useRelaxTol) THEN
-                               CALL CompareTwoNodesRelax(x1, x2, success, coord, min_edge_length)
-                            ELSE
-                               CALL CompareTwoNodes(x1, x2, success, coord)
-                            END IF
-                        END IF
-                        if ( success ) then
-                           slaveNodeIDs(l) = self % faces(i) % nodeIDs(k)
-                        end if
-                     end do
-                  end do
-                  self % faces(i) % rotation = faceRotation(self % faces(i) % nodeIDs, &
-                                                            slaveNodeIDs)
+                  self % faces(i) % rotation = PeriodicFaceRotation(xi, xj, coord, useRelaxTol)
                   cycle ploop
 
                ENDIF
@@ -781,6 +682,123 @@ slavecoord:             DO l = 1, 4
          end if
 
       END SUBROUTINE ConstructPeriodicFaces
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Get the zone coupled to the periodic+ zone zIDPlus, and mark it to be deleted (periodic-)
+!     -----------------------------------------------------------------------------------------
+      integer function PeriodicPairZone(zones, zIDPlus)
+         implicit none
+         type(Zone_t), intent(inout) :: zones(:)
+         integer     , intent(in)    :: zIDPlus
+
+         do PeriodicPairZone = 1, size(zones)
+            if ( trim(zones(zIDPlus) % assocPeriodZone) .eq. trim(zones(PeriodicPairZone) % Name) ) then
+               zones(PeriodicPairZone) % toBeDeleted = .true.
+               return
+            end if
+         end do
+
+         print*, 'coupled boundary "',trim(zones(zIDPlus) % assocPeriodZone),' for boundary "',trim(zones(zIDPlus) % Name),'" not found.'
+         errorMessage(STD_OUT)
+         error stop
+      end function PeriodicPairZone
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Compare two nodes of periodic faces (see CompareTwoNodes and CompareTwoNodesRevol)
+!     -----------------------------------------------------------------------------------
+      logical function PeriodicNodesMatch(x1, x2, coord, useRelaxTol, min_edge_length, revol)
+         USE Physics
+         implicit none
+         real(kind=RP), intent(in) :: x1(NDIM), x2(NDIM), min_edge_length
+         integer      , intent(in) :: coord
+         logical      , intent(in) :: useRelaxTol
+         logical      , intent(in) :: revol       ! Compare the nodes as rotary periodic
+         real(kind=RP) :: y1(NDIM), y2(NDIM), x0(NDIM), le
+         integer       :: c
+
+         y1 = x1 ; y2 = x2 ; c = coord ; le = min_edge_length ; x0 = rotationParams % center
+         IF (revol) THEN
+            IF (useRelaxTol) THEN
+               CALL CompareTwoNodesRevolRelax(y1, y2, PeriodicNodesMatch, c, x0, le)
+            ELSE
+               CALL CompareTwoNodesRevol(y1, y2, PeriodicNodesMatch, c, x0)
+            END IF
+         ELSE
+            IF (useRelaxTol) THEN
+               CALL CompareTwoNodesRelax(y1, y2, PeriodicNodesMatch, c, le)
+            ELSE
+               CALL CompareTwoNodes(y1, y2, PeriodicNodesMatch, c)
+            END IF
+         END IF
+      end function PeriodicNodesMatch
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Minimum edge length of a face, to make the matching tolerance relative to the element size. Assumes that the
+!     periodic coordinate of all the nodes does not vary significantly compared to the other two coordinates.
+!     -----------------------------------------------------------------------------------------------------------
+      real(kind=RP) function FaceMinEdgeLength(x)
+         implicit none
+         real(kind=RP), intent(in) :: x(NDIM,4)
+         FaceMinEdgeLength = min( NORM2(x(:,1)-x(:,2)), NORM2(x(:,2)-x(:,3)), NORM2(x(:,3)-x(:,4)), NORM2(x(:,4)-x(:,1)) )
+      end function FaceMinEdgeLength
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Check if all the corners (x1) of a periodic+ face find a partner in the corners (x2) of a periodic- face
+!     ---------------------------------------------------------------------------------------------------------
+      logical function PeriodicFacesMatch(x1, x2, coord, useRelaxTol, revol)
+         implicit none
+         real(kind=RP), intent(in) :: x1(NDIM,4), x2(NDIM,4)
+         integer      , intent(in) :: coord
+         logical      , intent(in) :: useRelaxTol, revol
+         logical       :: master_matched(4), slave_matched(4)
+         real(kind=RP) :: min_edge_length
+         integer       :: k, l
+
+         min_edge_length = FaceMinEdgeLength(x1)
+         master_matched  = .FALSE.     ! True if the master corner finds a partner
+         slave_matched   = .FALSE.     ! True if the slave corner finds a partner
+         DO k = 1, 4
+            DO l = 1, 4
+               IF (.NOT.slave_matched(l)) THEN
+                  master_matched(k) = PeriodicNodesMatch(x1(:,k), x2(:,l), coord, useRelaxTol, min_edge_length, revol)
+                  IF (master_matched(k)) THEN
+                     slave_matched(l) = .TRUE.
+                     EXIT
+                  ENDIF
+               ENDIF
+            ENDDO
+            IF (.NOT.master_matched(k)) EXIT
+         ENDDO
+         PeriodicFacesMatch = all(master_matched)
+      end function PeriodicFacesMatch
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     Rotation of a periodic face pair: translate the periodic- (slave) corners to the periodic+ (master) ones
+!     --------------------------------------------------------------------------------------------------------
+      integer function PeriodicFaceRotation(x1, x2, coord, useRelaxTol)
+         USE Physics
+         implicit none
+         real(kind=RP), intent(in) :: x1(NDIM,4), x2(NDIM,4)
+         integer      , intent(in) :: coord
+         logical      , intent(in) :: useRelaxTol
+         integer       :: k, l, slaveNodeIDs(4)
+         real(kind=RP) :: min_edge_length
+
+         min_edge_length = FaceMinEdgeLength(x1)
+         slaveNodeIDs = 0
+         do k = 1, 4
+            do l = 1, 4
+               if ( PeriodicNodesMatch(x1(:,k), x2(:,l), coord, useRelaxTol, min_edge_length, &
+                                    rotationParams % periodicEnabled) ) slaveNodeIDs(l) = k
+            end do
+         end do
+         PeriodicFaceRotation = faceRotation([1,2,3,4], slaveNodeIDs)
+      end function PeriodicFaceRotation
 !
 !////////////////////////////////////////////////////////////////////////
 !

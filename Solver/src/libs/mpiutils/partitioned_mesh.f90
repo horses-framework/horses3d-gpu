@@ -15,6 +15,7 @@ module PartitionedMeshClass
    type PartitionedMesh_t
       logical              :: Constructed
       logical              :: read_from_file = .false.
+      logical              :: built_by_mesh_reader = .false.  ! Nodes and MPI faces are computed by the (HDF5) mesh reader of each rank
       integer              :: ID
       integer              :: no_of_nodes
       integer              :: no_of_elements
@@ -33,6 +34,7 @@ module PartitionedMeshClass
       
       integer, allocatable :: mpiface_sharedDomain(:)    
       real(kind=RP), allocatable :: mpiface_rotaryAngle(:)  ! Rotary angle of the face on the serial mesh (0: not rotary periodic)
+      integer, allocatable :: firstElemOfDomain(:)       ! Contiguous partitionings (SFC): first element of each domain (size nProcs+1)
       contains
          procedure   :: Destruct             => PartitionedMesh_Destruct
          procedure   :: ConstructGeneralInfo => PartitionedMesh_ConstructGeneralInfo
@@ -371,6 +373,7 @@ module PartitionedMeshClass
          safedeallocate(self % mpiface_rotaryAngle   )
          safedeallocate(self % global2localeID           )
          safedeallocate(self % global2localeIDwith0      )
+         safedeallocate(self % firstElemOfDomain         )
 
       end subroutine PartitionedMesh_Destruct
    
