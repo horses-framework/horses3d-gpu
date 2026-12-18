@@ -56,6 +56,11 @@ jobs:
       # Run directory: inside the workspace (shared with the compute nodes,
       # removed by the next checkout)
       CI_RUN_DIR: ${{ github.workspace }}/.gpu-ci-run
+      # The workspace belongs to the cluster account (the GPU workflows chown it)
+      # and the runner is root: let git use it (command-line scope, this job only)
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: "*"
 
     steps:
       - uses: actions/checkout@v4
