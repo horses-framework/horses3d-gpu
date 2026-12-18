@@ -40,6 +40,7 @@ MODULE HexMeshClass
       public      GetOriginalNumberOfFaces
       public      ConstructFaces, ConstructPeriodicFaces
       public      DeletePeriodicMinusFaces, GetElementsFaceIDs
+      public      faceRotation, CompareTwoNodes, CompareTwoNodesRelax
       public      no_of_stats_variables, no_of_reynolds_variables, no_of_favre_variables, no_of_sgs_variables
       public      HexMesh_ProlongSolToFaces, HexMesh_ProlongGradientsToFaces
       public      HexMesh_UpdateMPIFacesSolution, HexMesh_UpdateMPIFacesGradients

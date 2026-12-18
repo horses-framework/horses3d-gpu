@@ -194,7 +194,9 @@ partitioning  & \textit{CHARACTER}: Specifies the method for partitioning the me
 
 partitioning with weights & \textit{LOGICAL}: Specifies if the method for partitioning the mesh in MPI simulations takes the local polynomial order as weights. Necessary for local polynomial refinement & .TRUE. \\ \hline
 
-read partitioning from files & \textit{LOGICAL}: Specifies if the solver should read the partitioning information from files instead of performing the mesh partitioning. When \texttt{.FALSE.}, the solver reads the mesh file in serial at preprocessing, partitions the mesh, and writes the partitioning information to files in \texttt{./MESH/partitioning\_NUMRANKS\_ranks} (where \texttt{NUMRANKS} is the number of ranks). When \texttt{.TRUE.}, the solver will directly try to read the files in that folder. If the files do not exist, the solver will throw an error. & .FALSE. \\ \hline
+read partitioning from files & \textit{LOGICAL}: Specifies if the solver should read the partitioning information from files instead of performing the mesh partitioning. When \texttt{.FALSE.}, the solver partitions the mesh (see \texttt{parallel mesh partitioning}) and writes the partitioning information to files in \texttt{./MESH/partitioning\_NUMRANKS\_ranks} (where \texttt{NUMRANKS} is the number of ranks). When \texttt{.TRUE.}, the solver will directly try to read the files in that folder. If the files do not exist, the solver will throw an error. & .FALSE. \\ \hline
+
+parallel mesh partitioning & \textit{LOGICAL}: For HDF5 (HOPR/PyHOPE) meshes with \texttt{partitioning = SFC}, every rank computes its own partition reading only its part of the mesh file (the mesh is never read in serial). When \texttt{.FALSE.}, the mesh is read and partitioned in serial by the root rank. & .TRUE. \\ \hline
 
 manufactured solution & \textit{CHARACTER}: Must have the value '2D' or '3D'. When this keyword is used, the program will add source terms for the conservative variables taken into account an exact analytic solution for each primitive variable j ($\rho$, $u$, $v$, $w$, $p$) of the form:\
 

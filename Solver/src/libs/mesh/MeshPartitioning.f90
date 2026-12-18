@@ -7,7 +7,7 @@ module MeshPartitioning
    use FileReadingUtilities            , only: RemovePath, getFileName
 
    private
-   public   PerformMeshPartitioning, ReadMeshPartitioningFile
+   public   PerformMeshPartitioning, PerformMeshPartitioningInParallel, ReadMeshPartitioningFile
 
    contains
       subroutine PerformMeshPartitioning(mesh, no_of_allElements, no_of_domains, partitions, useWeights, Nx, Ny, Nz)
@@ -43,10 +43,75 @@ module MeshPartitioning
 !
 !        Export partitions file
 !        ----------------------
-         call WritePartitionsFile(mesh, elementsDomain)
-         call WriteMeshPartitioningFile(mesh, no_of_domains, partitions)
+         call CreatePartitioningFolder(no_of_domains)
+         call WritePartitionsFile(mesh % meshFileName, mesh % no_of_elements, elementsDomain)
+         do domain = 1, no_of_domains
+            call WriteMeshPartitioningFile(mesh % meshFileName, no_of_domains, domain, partitions(domain), &
+                                           allocated(mesh % HOPRnodeIDs))
+         end do
 
       end subroutine PerformMeshPartitioning
+!
+!////////////////////////////////////////////////////////////////////////
+!
+!     -----------------------------------------------------------------------------
+!     Mesh partitioning without reading the mesh in serial: each rank computes its
+!     own partition (mpi_partition) reading only its part of the mesh file.
+!     -> Only for HDF5 (HOPR) meshes and SFC partitioning
+!     -> The partitioning information is written to files as in PerformMeshPartitioning
+!     -----------------------------------------------------------------------------
+      subroutine PerformMeshPartitioningInParallel(meshFileName, no_of_allElements, no_of_domains, useWeights, Nx, Ny, Nz, periodRelative)
+         use MPI_Process_Info
+         use Read_HDF5Mesh_HOPR, only: ConstructPartition_FromHDF5File
+#ifdef _HAS_MPI_
+         use mpi
+#endif
+         implicit none
+         character(len=*), intent(in) :: meshFileName
+         integer,          intent(in) :: no_of_allElements
+         integer,          intent(in) :: no_of_domains
+         logical,          intent(in) :: useWeights
+         integer,          intent(in) :: Nx(no_of_allElements), Ny(no_of_allElements), Nz(no_of_allElements)
+         logical,          intent(in) :: periodRelative
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer, allocatable :: elementsDomain(:)
+         integer              :: ierr
+
+         if (MPI_Partitioning /= SFC_PARTITIONING) then
+            write(STD_OUT,*) 'ERROR :: The parallel mesh partitioning is only available for SFC partitioning.'
+            error stop
+         end if
+!
+         if (MPI_Process % isRoot) write(STD_OUT,'(/,5X,A)') "Partitioning mesh in parallel (SFC)..."
+!
+!        Get each domain elements (every rank computes the same SFC partitioning)
+!        -------------------------------------------------------------------------
+         allocate(elementsDomain(no_of_allElements))
+         call GetSFCElementsPartition(no_of_domains, no_of_allElements, elementsDomain, useWeights, Nx, Ny, Nz)
+!
+!        Construct the partition of this rank
+!        ------------------------------------
+         mpi_partition = PartitionedMesh_t(MPI_Process % rank)
+         call ConstructPartition_FromHDF5File(meshFileName, no_of_allElements, elementsDomain, periodRelative)
+!
+!        Export partitions files
+!        -----------------------
+         if (MPI_Process % isRoot) then
+            call CreatePartitioningFolder(no_of_domains)
+            call WritePartitionsFile(meshFileName, no_of_allElements, elementsDomain)
+         end if
+#ifdef _HAS_MPI_
+         call mpi_barrier(MPI_COMM_WORLD, ierr)
+#endif
+         call WriteMeshPartitioningFile(meshFileName, no_of_domains, MPI_Process % rank + 1, mpi_partition, .true.)
+
+         deallocate(elementsDomain)
+
+      end subroutine PerformMeshPartitioningInParallel
 
       subroutine GetElementsDomain(mesh, no_of_allElements, no_of_domains, elementsDomain, partitions, useWeights, Nx, Ny, Nz)
          use IntegerDataLinkedList
@@ -335,6 +400,8 @@ module MeshPartitioning
          integer, allocatable, target   :: weights(:)
          !------------------------------------------------------------
 
+         neddWeights = .false.
+
          if (useWeights) then
              allocate(weights(no_of_allElements))
              do ielem=1,no_of_allElements
@@ -402,22 +469,23 @@ module MeshPartitioning
 !     ---------------------------------
 !     Write the partitions' information
 !     ---------------------------------
-      subroutine WritePartitionsFile(mesh,elementsDomain)
+      subroutine WritePartitionsFile(meshFileName, no_of_elements, elementsDomain)
          implicit none
          !-arguments--------------------------------------------------
-         type(HexMesh), intent(in)  :: mesh
-         integer      , intent(in)  :: elementsDomain(mesh % no_of_elements)
+         character(len=*), intent(in)  :: meshFileName
+         integer         , intent(in)  :: no_of_elements
+         integer         , intent(in)  :: elementsDomain(no_of_elements)
          !-local-variables--------------------------------------------
          character(LINE_LENGTH)     :: pmeshName
          integer                    :: fID, eID
          !------------------------------------------------------------
          
-         pmeshName = "./MESH/" // trim(removePath(getFileName(mesh % meshFileName))) // ".pmesh"
+         pmeshName = "./MESH/" // trim(removePath(getFileName(meshFileName))) // ".pmesh"
          
          open(newunit = fID, file=trim(pmeshName),action='write')
          
-         write(fID,*) mesh % no_of_elements
-         do eID = 1, mesh % no_of_elements
+         write(fID,*) no_of_elements
+         do eID = 1, no_of_elements
             write(fID,*) elementsDomain(eID)
          end do
             
@@ -425,92 +493,97 @@ module MeshPartitioning
          
       end subroutine WritePartitionsFile
 
-      ! This routine writes one file per partition (in the MESH folder) containing all the
-      ! mesh partitioning information. The routine should be called by only the master rank 
-      ! after performing the partitioning. Currently, this is done in ASCII format...
+      ! Folder where the partitioning files are stored
+      function PartitioningFolder(no_of_domains) result(path)
+         implicit none
+         integer, intent(in)    :: no_of_domains
+         character(LINE_LENGTH) :: path
+
+         write(path,'(A,I0,A)') "./MESH/partitioning_", no_of_domains, "_ranks/"
+      end function PartitioningFolder
+
+      ! Create the partitioning folder if not present (call it from one rank only)
+      subroutine CreatePartitioningFolder(no_of_domains)
+         implicit none
+         integer, intent(in) :: no_of_domains
+
+         call execute_command_line("mkdir -p " // trim(PartitioningFolder(no_of_domains)))
+      end subroutine CreatePartitioningFolder
+
+      ! This routine writes the file of one partition (in the MESH folder) containing all the
+      ! mesh partitioning information. In the serial partitioning, the master rank calls it for 
+      ! every partition. In the parallel partitioning, every rank writes its own partition.
+      ! Currently, this is done in ASCII format...
       ! This could be improved by using the hdf5 library and using a single binary file.
-      subroutine WriteMeshPartitioningFile(mesh, no_of_domains, partitions)
+      subroutine WriteMeshPartitioningFile(meshFileName, no_of_domains, pID, partition, meshIsHOPR)
          implicit none
          !-arguments--------------------------------------------------
-         type(HexMesh), intent(in)  :: mesh
-         integer,       intent(in)  :: no_of_domains
-         type(PartitionedMesh_t), intent(in) :: partitions(no_of_domains)
+         character(len=*),        intent(in) :: meshFileName
+         integer,                 intent(in) :: no_of_domains
+         integer,                 intent(in) :: pID
+         type(PartitionedMesh_t), intent(in) :: partition
+         logical,                 intent(in) :: meshIsHOPR
          !-local-variables--------------------------------------------
-         character(LINE_LENGTH)     :: path
          character(LINE_LENGTH)     :: pmeshName
          character(LINE_LENGTH)     :: pID_ch
-         integer                    :: fileID, eID, pID, nID, fID
-         logical                    :: meshIsHOPR
+         integer                    :: fileID, eID, nID, fID
          !------------------------------------------------------------
+
+         write(pID_ch, '(I0)') pID
+
+         pmeshName = trim(PartitioningFolder(no_of_domains)) // trim(removePath(getFileName(meshFileName))) // "_" // trim(pID_ch) // ".partitioning"
+         open(newunit = fileID, file=trim(pmeshName),action='write')
          
-         meshIsHOPR = allocated(mesh % HOPRnodeIDs)
+         write(fileID,*) no_of_domains, pID, MPI_Partitioning
 
-         ! Create partitioning folder if not present
-         write(path,'(A,I0,A)') "./MESH/partitioning_", no_of_domains, "_ranks/"
-         call system("mkdir -p " // trim(path))
-
-         do pID = 1, no_of_domains
-            write(pID_ch, '(I0)') pID
-
-            pmeshName = trim(path) // trim(removePath(getFileName(mesh % meshFileName))) // "_" // trim(pID_ch) // ".partitioning"
-            open(newunit = fileID, file=trim(pmeshName),action='write')
-            
-            write(fileID,*) no_of_domains, pID, MPI_Partitioning
-
-            write(fileID,*) partitions(pID) % no_of_nodes, partitions(pID) % no_of_elements, partitions(pID) % no_of_mpifaces
-            ! Write nodeIDs
-            do nID = 1, partitions(pID) % no_of_nodes
-               write(fileID,*) partitions(pID) % nodeIDs(nID)
-            end do
-            ! Write elementIDs
-            do eID = 1, partitions(pID) % no_of_elements
-               write(fileID,*) partitions(pID) % elementIDs(eID)
-            end do
-            ! Write mpiface_elements
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % mpiface_elements(fID)
-            end do
-            ! Write element_mpifaceSide
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % element_mpifaceSide(fID)
-            end do
-
-            ! Write element_mpifaceSideOther
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % element_mpifaceSideOther(fID)
-            end do
-
-            ! Write mpiface_rotation
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % mpiface_rotation(fID)
-            end do
-
-            ! Write mpiface_elementSide
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % mpiface_elementSide(fID)
-            end do
-
-            ! Write mpiface_sharedDomain
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % mpiface_sharedDomain(fID)
-            end do
-
-            ! Write mpiface_rotaryAngle
-            do fID = 1, partitions(pID) % no_of_mpifaces
-               write(fileID,*) partitions(pID) % mpiface_rotaryAngle(fID)
-            end do
-            
-            write(fileID,*) "meshIsHOPR", meshIsHOPR
-
-            if (meshIsHOPR) then
-               ! Write HOPRnodeIDs
-               do nID = 1, partitions(pID) % no_of_nodes
-                  write(fileID,*) partitions(pID) % HOPRnodeIDs(nID)
-               end do
-            end if
-
-            close(fileID)
+         write(fileID,*) partition % no_of_nodes, partition % no_of_elements, partition % no_of_mpifaces
+         ! Write nodeIDs
+         do nID = 1, partition % no_of_nodes
+            write(fileID,*) partition % nodeIDs(nID)
          end do
+         ! Write elementIDs
+         do eID = 1, partition % no_of_elements
+            write(fileID,*) partition % elementIDs(eID)
+         end do
+         ! Write mpiface_elements
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % mpiface_elements(fID)
+         end do
+         ! Write element_mpifaceSide
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % element_mpifaceSide(fID)
+         end do
+         ! Write element_mpifaceSideOther
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % element_mpifaceSideOther(fID)
+         end do
+         ! Write mpiface_rotation
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % mpiface_rotation(fID)
+         end do
+         ! Write mpiface_elementSide
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % mpiface_elementSide(fID)
+         end do
+         ! Write mpiface_sharedDomain
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % mpiface_sharedDomain(fID)
+         end do
+         ! Write mpiface_rotaryAngle
+         do fID = 1, partition % no_of_mpifaces
+            write(fileID,*) partition % mpiface_rotaryAngle(fID)
+         end do
+         
+         write(fileID,*) "meshIsHOPR", meshIsHOPR
+
+         if (meshIsHOPR) then
+            ! Write HOPRnodeIDs
+            do nID = 1, partition % no_of_nodes
+               write(fileID,*) partition % HOPRnodeIDs(nID)
+            end do
+         end if
+
+         close(fileID)
             
       end subroutine WriteMeshPartitioningFile
 
@@ -538,7 +611,7 @@ module MeshPartitioning
 
          pID = MPI_Process % rank + 1
          write(pID_ch, '(I0)') pID
-         write(path,'(A,I0,A)') "./MESH/partitioning_", no_of_domains, "_ranks/"
+         path = PartitioningFolder(no_of_domains)
 
          pmeshName = trim(path) // trim(removePath(getFileName(meshFileName))) // "_" // trim(pID_ch) // ".partitioning"
          ! Throw error if partitioning files do not exist
@@ -551,7 +624,7 @@ module MeshPartitioning
          
          ! Read in no_of_domains and pID and throw error if inconsistent
          read(fileID,*) no_of_domains_in, pID_in, MPI_Partitioning
-         if ((no_of_domains_in /= no_of_domains) .or. (pID_in /= pID_in)) then
+         if ((no_of_domains_in /= no_of_domains) .or. (pID_in /= pID)) then
             error stop ':: Inconsistent partitioning files (no_of_domains or rank)'
          end if
 
