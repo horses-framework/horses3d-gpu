@@ -26,6 +26,10 @@ on:
         description: "Cancel the SLURM job if it is still pending after this time (H:MM:SS)"
         default: "8:00:00"
         required: true
+  # TEMPORARY, to try this workflow before it exists on the default branch
+  # (workflow_dispatch needs that): remove before merging.
+  push:
+    branches: [arr/GPU_CI_script]
 
 # Only one GPU CI run at a time on nibbler
 concurrency:
@@ -58,9 +62,10 @@ jobs:
 
       - name: Run the GPU CI in one SLURM job
         env:
-          IN_WORKFLOWS: ${{ inputs.workflows }}
-          IN_FILTER: ${{ inputs.filter }}
-          IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait }}
+          # defaults for the push trigger, which has no inputs
+          IN_WORKFLOWS: ${{ inputs.workflows || 'serial,parallel' }}
+          IN_FILTER: ${{ inputs.filter || '' }}
+          IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait || '8:00:00' }}
         run: |
           # The workspace belongs to the cluster account (the GPU workflows chown
           # it) and the runner is root: let git use it. A global config file for
