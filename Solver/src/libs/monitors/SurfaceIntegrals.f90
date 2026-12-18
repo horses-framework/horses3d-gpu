@@ -9,6 +9,10 @@ module SurfaceIntegrals
    use HexMeshClass
    use VariableConversion, only: Pressure
    use NodalStorageClass
+#if defined(NAVIERSTOKES)
+   use WallFunctionConnectivity, only: WallFunctionZoneOffset, WallGetFaceConnectedQ, meanVelocity, &
+                                       wallFaceOppositeID, wallSideID
+#endif
 #ifdef _HAS_MPI_
    use mpi
 #endif
@@ -259,7 +263,9 @@ module SurfaceIntegrals
          real(kind=RP)  :: localval(NDIM)
          real(kind=RP)  :: valx, valy, valz
          real(kind=RP)  :: localx, localy, localz
-         real(kind=RP)  :: p, tau(1:NDIM, 1:NDIM)
+         real(kind=RP)  :: p, tn(NDIM)
+         logical        :: useWM
+         integer        :: wmOffset
 !
 !        Initialization
 !        --------------
@@ -270,6 +276,19 @@ module SurfaceIntegrals
          valz = 0.0_RP
 
          call ProlongToFaces(mesh, zoneID)
+!
+!        Wall-modelled zones: the viscous stress is the one imposed by the wall model
+!        ----------------------------------------------------------------------------
+         useWM    = .false.
+         wmOffset = 0
+#if defined(NAVIERSTOKES)
+         if ( mesh % zones(zoneID) % useWallFunction .and. &
+              (integralType .eq. TOTAL_FORCE .or. integralType .eq. VISCOUS_FORCE) ) then
+            useWM    = .true.
+            wmOffset = WallFunctionZoneOffset(mesh, zoneID)
+            call ProlongWallModelFaces(mesh, zoneID, wmOffset)
+         end if
+#endif
 
          select case ( integralType )
          case ( SURFACE )
@@ -329,16 +348,15 @@ module SurfaceIntegrals
             !              F = \int p \vec{n}ds - \int tau'·\vec{n}ds
             !           ************************************************
             !
-                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, localval)
+                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tn, localval)
                         do j = 0, mesh % faces(fid) % Nf(2) ;    do i = 0, mesh % faces(fid) % Nf(1)
             !
             !              Compute the integral
             !              --------------------
                            p = Pressure(mesh % faces(fid) % storage(1) % Q(:,i,j))
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           tn = ViscousTraction(mesh, fID, useWM, wmOffset + zonefID, i, j)
             
-                           localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) ) &
+                           localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - tn ) &
                                      * mesh % faces(fid) % geom % jacobian(i,j) &
                                      * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) * NodalStorage(mesh % faces(fid) % Nf(2)) % w(j)
                            
@@ -417,15 +435,14 @@ module SurfaceIntegrals
             !              F =  - \int tau'·\vec{n}ds
             !           ************************************************
             !
-                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tau, val)
+                        !$acc loop vector collapse(2) reduction(+:localx, localy, localz) private(tn, val)
                         do j = 0, mesh % faces(fid) % Nf(2) ;    do i = 0, mesh % faces(fid) % Nf(1)
             !
             !              Compute the integral
             !              --------------------
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           tn = ViscousTraction(mesh, fID, useWM, wmOffset + zonefID, i, j)
                            
-                           val = - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) * mesh % faces(fid) % geom % jacobian(i,j) &
+                           val = - tn * mesh % faces(fid) % geom % jacobian(i,j) &
                                        * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) &
                                        * NodalStorage(mesh % faces(fid) % Nf(2)) % w(j)
             
@@ -452,6 +469,117 @@ module SurfaceIntegrals
 #endif
 
       end function VectorSurfaceIntegral
+
+      function ViscousTraction(mesh, fID, useWM, faceID_wm, i, j) result(tn)
+!
+!        -----------------------------------------------------------
+!           Viscous traction tau·n at node (i,j) of face fID.
+!           On wall-modelled zones (useWM), tau·n is the momentum
+!           viscous flux imposed by the wall model in the boundary
+!           flux, otherwise it comes from the solution gradients.
+!        -----------------------------------------------------------
+!
+         !$acc routine seq
+#if defined(NAVIERSTOKES)
+         use WallFunctionBC,          only: WallViscousFlux
+         use WallFunctionDefinitions, only: useAverageV
+         use VariableConversion,      only: get_laminar_mu_kappa
+#endif
+         implicit none
+         type(HexMesh), intent(in) :: mesh
+         integer,       intent(in) :: fID, faceID_wm, i, j
+         logical,       intent(in) :: useWM
+         real(kind=RP)             :: tn(NDIM)
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         real(kind=RP) :: tau(NDIM,NDIM)
+#if defined(NAVIERSTOKES)
+         real(kind=RP) :: Q(NCONS), x(NDIM), V(NDIM), Vavg(NDIM), flux(NCONS)
+         real(kind=RP) :: mu, kappa, dWall, utau
+
+         if ( useWM ) then
+!
+!           Same evaluation as in computeBoundaryFlux. u_tau is copied,
+!           so that the stored Newton seed is not modified by the monitor.
+!           ---------------------------------------------------------------
+            call WallGetFaceConnectedQ(mesh, mesh % faces(fID), Q, x, faceID_wm, i, j)
+            V = Q(IRHOU:IRHOW) / Q(IRHO)
+            call get_laminar_mu_kappa(Q, mu, kappa)
+            dWall = norm2(x - mesh % faces(fID) % geom % x(:,i,j))
+
+            if ( useAverageV ) then
+               Vavg = meanVelocity(:,faceID_wm,i,j)
+            else
+               Vavg = 0.0_RP
+            end if
+
+            flux = 0.0_RP
+            utau = mesh % faces(fID) % storage(1) % u_tau_NS(i,j)
+            call WallViscousFlux(V, dWall, mesh % faces(fID) % geom % normal(:,i,j), Q(IRHO), &
+                                 mu, Vavg, flux, utau)
+
+            tn = flux(IRHOU:IRHOW)
+            return
+         end if
+#endif
+         call getStressTensor(mesh % faces(fID) % storage(1) % Q(:,i,j),   &
+                              mesh % faces(fID) % storage(1) % U_x(:,i,j), &
+                              mesh % faces(fID) % storage(1) % U_y(:,i,j), &
+                              mesh % faces(fID) % storage(1) % U_z(:,i,j), tau)
+         tn = matmul(tau, mesh % faces(fID) % geom % normal(:,i,j))
+
+      end function ViscousTraction
+
+#if defined(NAVIERSTOKES)
+      subroutine ProlongWallModelFaces(mesh, zoneID, wmOffset)
+!
+!        -----------------------------------------------------------
+!           Prolong the current solution to the faces where the wall
+!           model samples the flow state, so that the wall shear is
+!           evaluated with the same solution as the rest of the monitor.
+!           Faces whose sampling element is in another MPI partition
+!           keep the values received in the last MPI exchange.
+!        -----------------------------------------------------------
+!
+         implicit none
+         type(HexMesh), intent(inout) :: mesh
+         integer,       intent(in)    :: zoneID, wmOffset
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer :: zonefID, fID, eID, side
+
+         select case ( mesh % nodeType )
+         case(1) !Gauss-Legendre
+         !$acc parallel loop gang present(mesh)
+         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+            fID  = wallFaceOppositeID(wmOffset + zonefID)
+            side = wallSideID(wmOffset + zonefID)
+            eID  = mesh % faces(fID) % elementIDs(side)
+            if ( eID .eq. 0 ) cycle
+            call HexElement_ProlongSolToFaces(mesh % elements(eID), NCONS, mesh % faces(fID), mesh % faces(fID) % elementSide(side))
+         end do
+         !$acc end parallel loop
+
+         case(2) !Gauss-Lobatto
+         !$acc parallel loop gang present(mesh)
+         do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+            fID  = wallFaceOppositeID(wmOffset + zonefID)
+            side = wallSideID(wmOffset + zonefID)
+            eID  = mesh % faces(fID) % elementIDs(side)
+            if ( eID .eq. 0 ) cycle
+            call HexElement_ProlongSolToFaces_GL(mesh % elements(eID), NCONS, mesh % faces(fID), mesh % faces(fID) % elementSide(side))
+         end do
+         !$acc end parallel loop
+         end select
+
+      end subroutine ProlongWallModelFaces
+#endif
 !
 !////////////////////////////////////////////////////////////////////////////////////////
 !
