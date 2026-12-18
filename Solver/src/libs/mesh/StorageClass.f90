@@ -68,9 +68,6 @@ module StorageClass
       type(ElementPrevSol_t),  allocatable :: PrevQ(:)           ! Previous solution
       type(RKStep_t),          allocatable :: RKSteps(:)         ! Runge-Kutta stages
 #ifdef FLOW
-      real(kind=RP),           allocatable :: FluxF(:,:,:,:,:)       ! NSE State vector
-      real(kind=RP),           allocatable :: FluxG(:,:,:,:,:)       ! NSE State vector
-      real(kind=RP),           allocatable :: FluxH(:,:,:,:,:)       ! NSE State vector
       real(kind=RP),           allocatable :: contravariantFlux(:,:,:,:,:)       ! NSE State vector
       real(kind=RP),           allocatable :: QNS(:,:,:,:)         ! NSE State vector
       real(kind=RP),           allocatable :: rho(:,:,:)           ! Temporal storage for the density
@@ -90,6 +87,7 @@ module StorageClass
 #ifndef ACOUSTIC
       real(kind=RP),           allocatable :: mu_NS(:,:,:,:)       ! (mu, beta, kappa) artificial
       real(kind=RP),           allocatable :: mu_turb_NS(:,:,:)    ! mu of LES
+      real(kind=RP),           allocatable :: LS_NS(:,:,:)         ! LES SGS length scale L_s (see LESModel_Selector)
 #endif
       real(kind=RP),           allocatable :: dF_dgradQ(:,:,:,:,:,:,:) ! NSE Jacobian with respect to gradQ
       type(Statistics_t)                   :: stats                ! NSE statistics
@@ -805,9 +803,6 @@ module StorageClass
          allocate ( self % QNS   (1:NCONS,0:Nx,0:Ny,0:Nz) )
          allocate ( self % QdotNS(1:NCONS,0:Nx,0:Ny,0:Nz) )
          allocate ( self % rho   (0:Nx,0:Ny,0:Nz) )
-         allocate ( self % FluxF (1:NCONS,0:Nx,0:Nx,0:Ny,0:Nz) )
-         allocate ( self % FluxG (1:NCONS,0:Nx,0:Ny,0:Ny,0:Nz) )
-         allocate ( self % FluxH (1:NCONS,0:Nx,0:Ny,0:Nz,0:Nz) )
          allocate ( self % contravariantFlux (1:NCONS,0:Nx,0:Ny,0:Nz,1:NDIM) ) 
 
          ! Previous solution
@@ -837,6 +832,7 @@ module StorageClass
 #ifndef ACOUSTIC
          allocate( self % mu_NS(1:3,0:Nx,0:Ny,0:Nz) )
          allocate( self % mu_turb_NS(0:Nx,0:Ny,0:Nz) )
+         allocate( self % LS_NS(0:Nx,0:Ny,0:Nz) )
 #endif
 
          if (analyticalJac) call self % constructAnJac      ! TODO: This is actually not specific for NS
@@ -894,9 +890,6 @@ module StorageClass
          self % S_NSP  = 0.0_RP
          self % QNS    = 0.0_RP
          self % QDotNS = 0.0_RP
-         self % FluxF    = 0.0_RP
-         self % FluxG    = 0.0_RP
-         self % FluxH    = 0.0_RP
          self % contravariantFlux    = 0.0_RP
          self % rho    = 0.0_RP
 #ifdef NAVIERSTOKES
@@ -905,6 +898,7 @@ module StorageClass
 #ifndef ACOUSTIC
          self % mu_NS  = 0.0_RP
          self % mu_turb_NS  = 0.0_RP
+         self % LS_NS       = 0.0_RP
 #endif
 #if defined (SPALARTALMARAS)
          self % S_SA   = 0.0_RP
@@ -1004,9 +998,6 @@ module StorageClass
 #ifdef FLOW
          to % QNS    = from % QNS
          
-         to % FluxF    = from % FluxF
-         to % FluxG    = from % FluxG
-         to % FluxH    = from % FluxH
          to % contravariantFlux = from % contravariantFlux
 
          if (to % computeGradients) then
@@ -1032,6 +1023,7 @@ module StorageClass
 #ifndef ACOUSTIC
          to % mu_NS     = from % mu_NS
          to % mu_turb_NS     = from % mu_turb_NS
+         to % LS_NS          = from % LS_NS
 #endif
          to % stats     = from % stats
 
@@ -1108,9 +1100,6 @@ module StorageClass
          safedeallocate(self % QNS)
          safedeallocate(self % QDotNS)
 
-         safedeallocate(self % FluxF)
-         safedeallocate(self % FluxG)
-         safedeallocate(self % FluxH)
          safedeallocate(self % contravariantFlux)
 
          if ( allocated(self % PrevQ) ) then
@@ -1143,6 +1132,7 @@ module StorageClass
 #ifndef ACOUSTIC
          safedeallocate(self % mu_NS)
          safedeallocate(self % mu_turb_NS)
+         safedeallocate(self % LS_NS)
 #endif
          safedeallocate(self % rho)
 
