@@ -435,6 +435,8 @@ contains
          
          this % UserDef_Ax        = .FALSE.
          this % User_MatrixAction => null()
+
+         call this % DestroyJacobian
          
       end subroutine GMRES_Destruct
 !

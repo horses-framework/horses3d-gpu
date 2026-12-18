@@ -887,6 +887,15 @@ jobs:
           make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
+      # Analytical Jacobian (Block-Jacobi preconditioner). Run on one process, as in horses3d:
+      # the Block-Jacobi preconditioner (and so the Newton/GMRES convergence) depends on the partitioning
+      - name: Run NSCylinderIP_BDF2 (Block-Jacobi)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: |
+          mpiexec --oversubscribe -n 1 ./horses3d.ns CylinderIP_BDF2.control
+        if: '!cancelled()'
+
+      # Matrix-free GMRES (no Jacobian)
       - name: Run NSCylinderIP_BDF2 (unpreconditioned GMRES)
         working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
         run: |
@@ -898,8 +907,6 @@ jobs:
         run: |
           mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
         if: '!cancelled()'
-
-      # Block-Jacobi preconditioning (CylinderIP_BDF2.control) is deactivated until the analytical Jacobian is fixed
 
 #
 # 14) CYLINDER DIFFERENT ORDERS
