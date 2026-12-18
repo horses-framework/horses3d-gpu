@@ -148,7 +148,7 @@ python3 utils/GPU_CI/run_gpu_ci_slurm.py --no-submit
 | `--sbatch-arg` | — | Extra `sbatch` argument (repeatable), e.g. `--sbatch-arg=--exclude=n001`. |
 | `--python` | the `python3` running the script | Python to use on the compute node. |
 | `--no-submit` | — | Write `job.sbatch` but do not submit it. |
-| `--wait` | — | Stay until the job ends, streaming its output; cancel the job on Ctrl-C or SIGTERM. Exit code 0 only if every step passed. |
+| `--wait` | — | Stay until the job ends, streaming its output; cancel the job on Ctrl-C or SIGTERM. At the end, print a summary in colour (progress bar per workflow, every GPU test with its result in each workflow side by side, failed steps with their log). Exit code 0 only if every step passed. |
 | `--max-queue-wait` | no limit | With `--wait`: cancel the job if it is still pending after this time (SLURM format, e.g. `8:00:00`). |
 | `--github` | — | GitHub Actions output: a log group per step, the result table in `$GITHUB_STEP_SUMMARY`, an error annotation per failed step. |
 | `--job-user` | — | Run the job as this account (`chown -R` of the run directory, then `sbatch --uid`). Only for the CI runner, which runs as root. |
@@ -170,9 +170,11 @@ python3 utils/GPU_CI/run_gpu_ci_slurm.py --ref HEAD --workdir $GITHUB_WORKSPACE/
   submitted for all the tests, so the run waits in the queue once.
 - The job's output is streamed to the Actions log, one collapsible group per
   step.
-- The run page shows a result table per workflow (and the list of failed
-  steps), every failed step gets an error annotation, and the summary files
-  and step logs are uploaded as the `gpu-ci-logs` artifact.
+- The run page shows the overall result, a progress bar per workflow, the
+  failed steps with their result in each workflow (✅ / ❌) and their log, and,
+  folded, every GPU test side by side for serial and parallel and every step
+  of each workflow. Every failed step gets an error annotation, and the
+  summary files and step logs are uploaded as the `gpu-ci-logs` artifact.
 - Inputs: `workflows` (`serial,parallel` by default), `filter` (regex on the
   test names) and `max_queue_wait` (`8:00:00` by default: the job is cancelled
   if it has not started by then). Cancelling the GitHub run cancels the SLURM
