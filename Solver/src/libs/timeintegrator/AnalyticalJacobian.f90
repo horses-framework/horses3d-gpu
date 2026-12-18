@@ -282,6 +282,17 @@ contains
 #endif
       end if
 !
+!     -------------------------------------------------------------------------------------
+!     The prolongation, the external states and the gradients above run on the device in GPU
+!     builds, while the rest of the Jacobian is assembled on the host: copy the element and
+!     face data (Q, gradients, mu_NS) to the host. Both routines wait for the device first.
+!     -------------------------------------------------------------------------------------
+!
+!$omp single
+      call sem % mesh % UpdateHostData()
+      call sem % mesh % UpdateFacesHostData()
+!$omp end single
+!
 !     ************************************************************************
 !     Compute the Jacobian of the Numerical Fluxes \hat{f}^a and \hat{f}^{\nu}
 !     ************************************************************************
@@ -708,6 +719,7 @@ contains
             Nf  = mesh % faces(fID) % Nf
             call AllocateBCJacobian(BCJacobians(fID), Nf)
             BCJacobians(fID) % Qin    = mesh % faces(fID) % storage(1) % Q    (:,0:Nf(1),0:Nf(2))
+            !$acc update self(mesh % faces(fID) % storage(2) % FStar)
             BCJacobians(fID) % FStar2 = mesh % faces(fID) % storage(2) % FStar(:,0:Nf(1),0:Nf(2))
          end do
 
