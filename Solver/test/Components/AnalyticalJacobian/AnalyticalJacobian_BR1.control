@@ -1,0 +1,68 @@
+/* Analytical (diagonal blocks) vs. numerical Jacobian, BR1 and Gauss-Lobatto nodes: 3x3x3 affine box with walls, inflow and outflow */
+Flow equations          = "NS"
+mesh file name          = "../../TestMeshes/Box27.mesh"
+Polynomial order        = 2
+Discretization nodes    = Gauss-Lobatto
+Number of time steps    = 0
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+mach number             = 0.3d0
+Reynolds number         = 20.0d0
+Prandtl number          = 0.72d0
+AOA theta               = 0.0d0
+AOA phi                 = 0.0d0
+
+solution file name      = "RESULTS/AnalyticalJacobian_BR1.hsol"
+save gradients with solution = .false.
+restart                 = .false.
+restart file name       = "RESULTS/AnalyticalJacobian_BR1.hsol"
+
+inviscid discretization = "Standard"
+riemann solver          = "lax-friedrichs"
+viscous discretization  = "BR1"
+
+simulation type         = time-accurate
+time integration        = explicit
+dt                      = 1.d-3
+
+#define jacobian
+   type = 2
+   print info = .FALSE.
+   preallocate = .FALSE.
+#end
+
+/*
+   Isothermal walls: T_wall = 1.5 T_ref, outside the range of the test state (0.7-1.3 T_ref).
+   Where T = T_wall on a wall node, both sides of the Lax-Friedrichs constant max(|v·n|+c)
+   coincide and it is not differentiable (finite differences and the analytical Jacobian
+   then legitimately differ). With Gauss-Lobatto nodes such points are on the faces.
+*/
+#define boundary left
+   type = Inflow
+#end
+
+#define boundary right
+   type = Outflow
+#end
+
+#define boundary bottom
+   type = NoSlipWall
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary top
+   type = NoSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+   wall temperature = 433.3333333333
+#end
+
+#define boundary front
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = adiabatic
+#end
+
+#define boundary back
+   type = FreeSlipWall
+   wall type (adiabatic/isothermal) = isothermal
+   wall temperature = 433.3333333333
+#end
