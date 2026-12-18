@@ -19,12 +19,14 @@
 #
 #     sbatch memory_scaling.sh                       # p = 3 5 7, 1 GPU
 #     sbatch memory_scaling.sh -p "2 3 4 5 6 7"
-#     sbatch memory_scaling.sh -t paper_table_with_FluxFGH.csv   # develop, before PR #186
+#     sbatch memory_scaling.sh -F                    # develop, FluxF/G/H still there (before PR #186)
 #     sbatch --ntasks=2 --gres=gpu:2 memory_scaling.sh -n 2      # MPI, 2 GPUs
 #
 #  and look at memory_scaling-<jobid>.out. Every run is kept in
 #  memory_runs_<jobid>/P<p>/; the report can be rebuilt with
-#     ./memory_scaling.sh -r memory_runs_<jobid> [-t CSV]
+#     ./memory_scaling.sh -r memory_runs_<jobid> [-F | -t CSV]
+#
+#  The script is self-contained: the paper table is embedded below.
 #
 #  What is measured, for every order (one after the other, same node):
 #   - GPU: nvidia-smi memory.used sampled every 200 ms; peak minus the
@@ -41,7 +43,9 @@
 #                  match --ntasks/--gres of sbatch)        (default 1, serial)
 #     -m MESH      mesh                    (default ../../TestMeshes/TaylorGreen32.mesh)
 #     -s STEPS     time steps per run                       (default 20)
-#     -t CSV       reference table                          (default paper_table.csv)
+#     -F           compare with the table WITH FluxF/G/H (current develop)
+#                  instead of the paper table (FluxF/G/H removed, PR #186)
+#     -t CSV       external reference table (order,gpu_mem_GiB,host_mem_GiB)
 #     -T TOL       tolerance of the check, in %             (default 10)
 #     -o DIR       output directory          (default memory_runs_<jobid>)
 #     -C           skip the calibration run
@@ -60,15 +64,16 @@ NP=1
 MESH="$HERE/../../TestMeshes/TaylorGreen32.mesh"
 CTX_MESH="$HERE/../../TestMeshes/TaylorGreen8.mesh"
 STEPS=20
-REFCSV="$HERE/paper_table.csv"
+REFCSV=""
+REFNAME="paper"
 TOL_PCT=10
 OUTDIR=""
 CALIB=1
 REPORT_ONLY=""
 
-usage() { sed -n '10,50p' "$HERE/memory_scaling.sh" | sed 's/^#//'; exit "${1:-0}"; }
+usage() { sed -n '/^#  memory_scaling.sh/,/^#####/p' "$0" | sed 's/^#//'; exit "${1:-0}"; }
 
-while getopts "p:n:m:s:t:T:o:r:Ch" opt; do
+while getopts "p:n:m:s:t:T:o:r:CFh" opt; do
    case $opt in
       p) ORDERS="$OPTARG" ;;
       n) NP="$OPTARG" ;;
@@ -79,10 +84,26 @@ while getopts "p:n:m:s:t:T:o:r:Ch" opt; do
       o) OUTDIR="$OPTARG" ;;
       r) REPORT_ONLY=$(readlink -f "$OPTARG") ;;
       C) CALIB=0 ;;
+      F) REFNAME="with_FluxFGH" ;;
       h) usage 0 ;;
       *) usage 1 ;;
    esac
 done
+
+########################################################################
+#  Reference tables (GiB, TGV 32^3 mesh, 1 GPU, without CUDA context)
+#  paper:        response_to_reviewers.tex, tab:letter_r1_3h_memory
+#                (assumes FluxF/G/H removed, PR #186)
+#  with_FluxFGH: same + 3*5*(p+1)^4 doubles/element (current develop;
+#                the paper note gives 4.4 GiB at p=3, 30.7 GiB at p=7)
+########################################################################
+reference_table() {
+   echo "order,gpu_mem_GiB,host_mem_GiB"
+   case $1 in
+      paper)        printf '%s\n' 2,2.23, 3,3.49, 4,5.36, 5,7.94, 6,11.35, 7,15.70, ;;
+      with_FluxFGH) printf '%s\n' 2,2.52, 3,4.43, 4,7.65, 5,12.69, 6,20.15, 7,30.70, ;;
+   esac
+}
 
 ########################################################################
 #  Measurements of one run directory -> one CSV line
@@ -140,6 +161,7 @@ report() {
         printf " p=%-2s NDOF=%-10s GPU peak %7.2f GiB | minus ctx %7.2f GiB | %6.0f B/DOF | proc %7.2f GiB | host %6.2f GiB  [%s]\n",
                $1,$4,$5/1024,net/1024,bpd,$7/1024,$8/1024,$10 }' "$csv"
 
+   if [ -z "$REFCSV" ]; then REFCSV="$dir/reference_${REFNAME}.csv"; reference_table "$REFNAME" > "$REFCSV"; fi
    if [ -f "$REFCSV" ]; then
       echo
       echo " Check against $(basename "$REFCSV")  (GPU peak minus fixed cost, tolerance ${TOL_PCT}%)"
@@ -168,7 +190,7 @@ if [ -n "$REPORT_ONLY" ]; then report "$REPORT_ONLY"; exit 0; fi
 ########################################################################
 if [ -z "${SLURM_JOB_ID:-}" ]; then
    echo "Not inside a SLURM job: submitting it."
-   exec sbatch --ntasks="$NP" --gres=gpu:"$NP" "$HERE/memory_scaling.sh" "$@"
+   exec sbatch --ntasks="$NP" --gres=gpu:"$NP" "$(readlink -f "$0")" "$@"
 fi
 
 module purge
