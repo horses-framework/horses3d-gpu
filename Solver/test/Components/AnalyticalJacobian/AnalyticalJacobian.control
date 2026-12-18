@@ -1,0 +1,63 @@
+/* Analytical vs. finite-difference Jacobian: 3x3x3 affine periodic box (interior faces only) */
+Flow equations          = "NS"
+mesh file name          = "../../TestMeshes/Box27.mesh"
+Polynomial order        = 2
+Discretization nodes    = Gauss
+Number of time steps    = 0
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+mach number             = 0.3d0
+Reynolds number         = 20.0d0
+Prandtl number          = 0.72d0
+AOA theta               = 0.0d0
+AOA phi                 = 0.0d0
+
+solution file name      = "RESULTS/AnalyticalJacobian.hsol"
+save gradients with solution = .false.
+restart                 = .false.
+restart file name       = "RESULTS/AnalyticalJacobian.hsol"
+
+inviscid discretization = "Standard"
+riemann solver          = "lax-friedrichs"
+viscous discretization  = "IP"
+interior penalty variant = "SIPG"
+
+simulation type         = time-accurate
+time integration        = explicit
+dt                      = 1.d-3
+
+#define jacobian
+   type = 2
+   print info = .FALSE.
+   preallocate = .FALSE.
+#end
+
+#define boundary front
+   type = periodic
+   coupled boundary = back
+#end
+
+#define boundary back
+   type = periodic
+   coupled boundary = front
+#end
+
+#define boundary bottom
+   type = periodic
+   coupled boundary = top
+#end
+
+#define boundary top
+   type = periodic
+   coupled boundary = bottom
+#end
+
+#define boundary left
+   type = periodic
+   coupled boundary = right
+#end
+
+#define boundary right
+   type = periodic
+   coupled boundary = left
+#end
