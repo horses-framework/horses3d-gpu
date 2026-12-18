@@ -117,6 +117,14 @@ Change the time limit and get an e-mail when the job ends:
 python3 utils/GPU_CI/run_gpu_ci_slurm.py --time 03:00:00 --sbatch-arg=--mail-type=END --sbatch-arg=--mail-user=you@upm.es
 ```
 
+Stay until the job ends, with its output in your terminal (cancelling with
+Ctrl-C also cancels the SLURM job). The exit code is 0 only if every step
+passed, so it can be used in your own scripts:
+
+```bash
+python3 utils/GPU_CI/run_gpu_ci_slurm.py --wait --max-queue-wait 4:00:00
+```
+
 Prepare everything but do not submit (then submit `job.sbatch` yourself):
 
 ```bash
@@ -140,6 +148,39 @@ python3 utils/GPU_CI/run_gpu_ci_slurm.py --no-submit
 | `--sbatch-arg` | — | Extra `sbatch` argument (repeatable), e.g. `--sbatch-arg=--exclude=n001`. |
 | `--python` | the `python3` running the script | Python to use on the compute node. |
 | `--no-submit` | — | Write `job.sbatch` but do not submit it. |
+| `--wait` | — | Stay until the job ends, streaming its output; cancel the job on Ctrl-C or SIGTERM. Exit code 0 only if every step passed. |
+| `--max-queue-wait` | no limit | With `--wait`: cancel the job if it is still pending after this time (SLURM format, e.g. `8:00:00`). |
+| `--github` | — | GitHub Actions output: a log group per step, the result table in `$GITHUB_STEP_SUMMARY`, an error annotation per failed step. |
+| `--job-user` | — | Run the job as this account (`chown -R` of the run directory, then `sbatch --uid`). Only for the CI runner, which runs as root. |
+| `--cache-dir` | `~/.cache/run_gpu_ci_slurm` | Where PyYAML is installed if it is missing. |
+
+## From GitHub Actions
+
+`.github/workflows/CI_GPU_single_job.yml` (**CI GPU (single SLURM job)** in
+the Actions tab, manual trigger) runs this same script on the self-hosted
+nibbler runner:
+
+```
+python3 utils/GPU_CI/run_gpu_ci_slurm.py --ref HEAD --workdir $GITHUB_WORKSPACE/.gpu-ci-run \
+    --job-user $CI_USER --wait --max-queue-wait <input> --github [--filter <input>]
+```
+
+- The builds run on the login node as the other GPU workflows do, then the run
+  directory is handed to the cluster account and **one** SLURM job is
+  submitted for all the tests, so the run waits in the queue once.
+- The job's output is streamed to the Actions log, one collapsible group per
+  step.
+- The run page shows a result table per workflow (and the list of failed
+  steps), every failed step gets an error annotation, and the summary files
+  and step logs are uploaded as the `gpu-ci-logs` artifact.
+- Inputs: `workflows` (`serial,parallel` by default), `filter` (regex on the
+  test names) and `max_queue_wait` (`8:00:00` by default: the job is cancelled
+  if it has not started by then). Cancelling the GitHub run cancels the SLURM
+  job.
+
+`CI_serial_GPU.yml` and `CI_parallel_GPU.yml` stay the definition of the
+tests: a test added there is run by the script, by hand and from GitHub, with
+no change here.
 
 ## Output
 

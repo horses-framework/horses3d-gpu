@@ -1,0 +1,88 @@
+name: CI GPU (single SLURM job)
+
+# Runs the GPU CI (CI_serial_GPU.yml and CI_parallel_GPU.yml) with
+# utils/GPU_CI/run_gpu_ci_slurm.py: the builds run on the nibbler login node
+# and ALL the tests run inside ONE SLURM job, so the run waits in the queue
+# once instead of once per test case.
+#
+# The two workflows above stay the definition of the tests: add or change a
+# test there and this workflow runs it. They can still be triggered on their
+# own (one SLURM job per test).
+
+########################################################################
+on:
+  # Manual trigger only
+  workflow_dispatch:
+    inputs:
+      workflows:
+        description: "Workflows to run: serial, parallel or serial,parallel"
+        default: "serial,parallel"
+        required: true
+      filter:
+        description: "Regex on the test step names (empty: all tests)"
+        default: ""
+        required: false
+      max_queue_wait:
+        description: "Cancel the SLURM job if it is still pending after this time (H:MM:SS)"
+        default: "8:00:00"
+        required: true
+
+# Only one GPU CI run at a time on nibbler
+concurrency:
+  group: gpu-ci-single-job
+  cancel-in-progress: false
+
+jobs:
+  gpu-tests:
+    name: GPU Tests in one SLURM job (NVFORTRAN)
+    runs-on: [self-hosted, nibbler, gpu]
+    # Builds on the login node + time in the queue (max_queue_wait) + the
+    # tests (the job's own limit is the sum of the workflows' timeout-minutes)
+    timeout-minutes: 900
+
+    defaults:
+      run:
+        shell: bash -l -e {0}
+
+    env:
+      # Cluster account the SLURM job runs as
+      CI_USER: a.ballout
+      # The runner is a systemd service and nvfortran refuses to compile without HOME
+      HOME: /home/a.ballout
+      # Run directory: inside the workspace (shared with the compute nodes,
+      # removed by the next checkout)
+      CI_RUN_DIR: ${{ github.workspace }}/.gpu-ci-run
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the GPU CI in one SLURM job
+        env:
+          IN_WORKFLOWS: ${{ inputs.workflows }}
+          IN_FILTER: ${{ inputs.filter }}
+          IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait }}
+        run: |
+          rm -rf "$CI_RUN_DIR"
+          args=(--workflows "$IN_WORKFLOWS"
+                --ref HEAD
+                --workdir "$CI_RUN_DIR"
+                --cache-dir "$RUNNER_TEMP/run_gpu_ci_slurm"
+                --job-user "$CI_USER"
+                --wait --max-queue-wait "$IN_MAX_QUEUE_WAIT"
+                --github)
+          if [ -n "$IN_FILTER" ]; then
+            args+=(--filter "$IN_FILTER")
+          fi
+          python3 utils/GPU_CI/run_gpu_ci_slurm.py "${args[@]}"
+
+      - name: Upload logs
+        if: '!cancelled()'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-ci-logs
+          path: |
+            ${{ env.CI_RUN_DIR }}/summary.txt
+            ${{ env.CI_RUN_DIR }}/summary.csv
+            ${{ env.CI_RUN_DIR }}/job-*.out
+            ${{ env.CI_RUN_DIR }}/*/logs/
+          if-no-files-found: warn
