@@ -154,6 +154,7 @@
       SUBROUTINE ConstructPhysicsStorage_NS( controlVariables, Lref, timeref, success )
       USE FTValueDictionaryClass
       USE Physics_NSKeywordsModule
+      use mainKeywordsModule, only: saveLambVectorKey, saveLambVectorDivergenceKey
       use Utilities, only: toLower, almostEqual
 !
 !     ---------
@@ -382,6 +383,15 @@
 
          end if
       end if
+
+      ! If Lamb vector is requested, computeGradient should be enabled
+      if (controlVariables % logicalValueForKey(saveLambVectorKey) .or. &
+          controlVariables % logicalValueForKey(saveLambVectorDivergenceKey)) then
+         if (.not. computeGradients) then
+            print *, trim(COMPUTE_GRADIENTS_KEY), " should be enabled to compute the Lamb vector."
+            error stop
+         end if
+      end if
 !
 !     ***************
 !     Angle of attack
@@ -433,6 +443,8 @@
 !     Set the global (proteted) thermodynamics, dimensionless, and refValues
 !     **********************************************************************
 !
+      refValues_ % omega = 0.0_RP  ! SRF rotation rate isn't known yet here; set later by SpatialDiscretization if srf enabled
+
       call setThermodynamics( thermodynamics_ )
       call setDimensionless( dimensionless_ )
       call setRefValues( refValues_ )

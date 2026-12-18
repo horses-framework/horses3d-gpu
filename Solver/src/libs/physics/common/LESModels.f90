@@ -9,7 +9,8 @@ module LESModels
    use FluidData
 #if defined(NAVIERSTOKES)
    use Physics_NSKeywordsModule
-   use VariableConversion_NS     , only: getVelocityGradients, getTemperatureGradient, getVelocityGradients_State
+   use VariableConversion_NS     , only: getVelocityGradients, getTemperatureGradient, getVelocityGradients_State, &
+                                         getVelocityGradients_selector
 #elif defined(INCNS)
    use Physics_iNSKeywordsModule
    use VariableConversion_iNS     ,only: getVelocityGradients
@@ -234,7 +235,15 @@ module LESModels
 
       end subroutine
 
-      subroutine LESModel_Selector(this, delta, dWall, Q, Q_x, Q_y, Q_z, mu)
+!
+!     LESModel_Selector returns the eddy viscosity mu and the SGS length scale L_s it is
+!     built on (mu/rho = L_s * u_s), so that e.g. k_sgs = (mu / (rho L_s))^2 can be formed:
+!        * Smagorinsky: L_s = C * delta, with the wall correction (if any)
+!        * WALE       : L_s = C * delta
+!        * Vreman     : L_s = sqrt(C) * delta (nu_sgs = C * sqrt(B/alpha) ~ C delta^2 |grad u|)
+!        * None       : L_s = 0
+!
+      subroutine LESModel_Selector(this, delta, dWall, Q, Q_x, Q_y, Q_z, mu, LS)
          !$acc routine seq
          implicit none
          !-arguments---------------------------------------------
@@ -246,16 +255,19 @@ module LESModels
          real(kind=RP), intent(in)           :: Q_y(NGRAD)
          real(kind=RP), intent(in)           :: Q_z(NGRAD)
          real(kind=RP), intent(out)          :: mu
+         real(kind=RP), intent(out)          :: LS
 
          select case (this % LESModel)
          case (0) !none
             ! call LESModel_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu)
+            mu = 0.0_RP
+            LS = 0.0_RP
          case (1) !Smagorinsky
-            call Smagorinsky_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C, this % WallModel)
+            call Smagorinsky_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C, this % WallModel, LS)
          case (2) !WALE
-            call WALE_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C)
+            call WALE_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C, LS)
          case (3) !Vreman
-            call Vreman_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C)
+            call Vreman_ComputeViscosity(delta, dWall, Q, Q_x, Q_y, Q_z, mu, this % C, LS)
          end select
 
       end subroutine LESModel_Selector
@@ -295,7 +307,7 @@ module LESModels
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-      pure subroutine Smagorinsky_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C, WallModel)
+      pure subroutine Smagorinsky_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C, WallModel, LS)
          !$acc routine seq
          implicit none
          !-arguments---------------------------------------------
@@ -309,16 +321,16 @@ module LESModels
          real(kind=RP), intent(in)           :: C
          integer, intent(in)                 :: WallModel
          real(kind=RP), intent(out)          :: mu
+         real(kind=RP), intent(out)          :: LS    ! SGS length scale
          !-local-variables---------------------------------------
          real(kind=RP)  :: S(NDIM, NDIM)
-         real(kind=RP)  :: normS, kappa, LS
+         real(kind=RP)  :: normS, kappa
          real(kind=RP)  :: U_x(NDIM)
          real(kind=RP)  :: U_y(NDIM)
          real(kind=RP)  :: U_z(NDIM)
          !-------------------------------------------------------
-#if !defined(INCNS)
-         !call getVelocityGradients(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
-         call getVelocityGradients_State(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
+#if defined(NAVIERSTOKES)
+         call getVelocityGradients_selector(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)   ! device-safe: no procedure pointer in acc routines
 #else
          call getVelocityGradients(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
 #endif
@@ -408,7 +420,7 @@ module LESModels
 
       end subroutine WALE_Initialize
 
-      pure subroutine WALE_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C)
+      pure subroutine WALE_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C, LS)
          !$acc routine seq
          implicit none
          !-arguments---------------------------------------------
@@ -421,21 +433,21 @@ module LESModels
          real(kind=RP), intent(in)           :: Q_z(NGRAD)
          real(kind=RP), intent(out)          :: mu
          real(kind=RP), intent(in)           :: C
+         real(kind=RP), intent(out)          :: LS    ! SGS length scale
          !-local-variables---------------------------------------
          real(kind=RP)  :: S(NDIM, NDIM)
          real(kind=RP)  :: gradV2(NDIM, NDIM), gradV(NDIM,NDIM)
          real(kind=RP)  :: Sd(NDIM, NDIM)
-         real(kind=RP)  :: normS, normSd, divV2, kappa, LS, rho
+         real(kind=RP)  :: normS, normSd, divV2, kappa, rho
          real(kind=RP)  :: U_x(NDIM)
          real(kind=RP)  :: U_y(NDIM)
          real(kind=RP)  :: U_z(NDIM)
          integer        :: i,j
          integer        :: k   ! The third index
          !-------------------------------------------------------
-         
-#if !defined(INCNS)
-         !call getVelocityGradients  (Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
-         call getVelocityGradients_State(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
+
+#if defined(NAVIERSTOKES)
+         call getVelocityGradients_selector(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)   ! device-safe: no procedure pointer in acc routines
 #else
          call getVelocityGradients(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
 #endif
@@ -443,7 +455,7 @@ module LESModels
          gradV(1,:) = U_x(1:3)
          gradV(2,:) = U_y(1:3)
          gradV(3,:) = U_z(1:3)
-         do i = 1, 3 
+         do i = 1, 3
             do j = 1, 3 
                S(i,j)      = 0.5_RP*(gradV(i,j)+gradV(j,i))
 
@@ -547,7 +559,7 @@ module LESModels
 
       end subroutine Vreman_Initialize
 
-      pure subroutine Vreman_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C)
+      pure subroutine Vreman_ComputeViscosity (delta, dWall, Q, Q_x, Q_y, Q_z, mu, C, LS)
          !$acc routine seq
          implicit none
          !-arguments---------------------------------------------
@@ -560,24 +572,26 @@ module LESModels
          real(kind=RP), intent(in)           :: Q_z(NGRAD)
          real(kind=RP), intent(out)          :: mu
          real(kind=RP), intent(in)           :: C
+         real(kind=RP), intent(out)          :: LS    ! SGS length scale
          !-local-variables---------------------------------------
          real(kind=RP)  :: G__ij(NDIM, NDIM)
          real(kind=RP)  :: gradV(NDIM, NDIM)
-         real(kind=RP)  :: delta2, alpha, Bbeta, LS
+         real(kind=RP)  :: delta2, alpha, Bbeta
          real(kind=RP)  :: U_x(NDIM)
          real(kind=RP)  :: U_y(NDIM)
          real(kind=RP)  :: U_z(NDIM)
          integer        :: i,j,k
          !-------------------------------------------------------
 
-#if !defined(INCNS)
-         !call getVelocityGradients  (Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
-         call getVelocityGradients_State(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
+#if defined(NAVIERSTOKES)
+         call getVelocityGradients_selector(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)   ! device-safe: no procedure pointer in acc routines
 #else
          call getVelocityGradients(Q,Q_x,Q_y,Q_z,U_x,U_y,U_z)
 #endif
 
-         delta2 = delta*delta 
+         delta2 = delta*delta
+!        nu_sgs = C sqrt(B/alpha) scales as C delta^2 |grad u|, hence L_s = sqrt(C) delta
+         LS = sqrt(C) * delta
          gradV(1,:) = U_x(1:3)
          gradV(2,:) = U_y(1:3)
          gradV(3,:) = U_z(1:3)

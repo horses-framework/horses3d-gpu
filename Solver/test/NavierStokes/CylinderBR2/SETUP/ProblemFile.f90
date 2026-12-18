@@ -551,17 +551,21 @@ end module ProblemFileFunctions
 !           ------------------------------------------------
 !
 #if defined(NAVIERSTOKES)
+!           NOTE: these values intentionally differ from the ones of the CylinderBR2 test of horses3d.
+!           This mesh has rotated faces, and horses3d adds the BR2 face gradient correction of side 2
+!           at the wrong (unrotated) face nodes there; this repository has the fix. Do not change them
+!           back to the horses3d values; see https://github.com/horses-framework/horses3d/issues/451
             INTEGER                            :: iterations(3:7) = [100, 0, 0, 0, 0]
-            real(kind=RP), parameter :: residuals(5) = [ 8.94947477740774_RP, &
-                                                         18.0524814828053_RP, &
-                                                        0.188804475468846_RP, &
-                                                         24.2331142737927_RP, &
-                                                         244.034603817743_RP ]
+            real(kind=RP), parameter :: residuals(5) = [ 8.9493542900052585_RP, &
+                                                         18.066303490780502_RP, &
+                                                      0.1859271041333421_RP, &
+                                                         24.235832014775493_RP, &
+                                                         244.04978949797140_RP ]
 
 
-            real(kind=RP), parameter           :: wake_u = 8.381270411983929E-009_RP
-            real(kind=RP), parameter           :: cd =  34.3031214698872_RP
-            real(kind=RP), parameter           :: cl = -5.536320494302416E-003_RP
+            real(kind=RP), parameter           :: wake_u = 8.3171352E-09_RP
+            real(kind=RP), parameter           :: cd =  34.267682391293206_RP
+            real(kind=RP), parameter           :: cl = -8.78972075664790E-04_RP
 
             N = mesh % elements(1) % Nxyz(1) ! This works here because all the elements have the same order in all directions
             CALL initializeSharedAssertionsManager
@@ -599,7 +603,7 @@ end module ProblemFileFunctions
 
 
             CALL FTAssertEqual(expectedValue = wake_u + 1.0_RP, &
-                               actualValue   = monitors % probes(1) % values(1) + 1, &
+                               actualValue   = monitors % probes(1) % values(1,1) + 1, &
                                tol           = 1.d-11, &
                                msg           = "Wake final x-velocity at the point [0,2.0,4.0]")
 

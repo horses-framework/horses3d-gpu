@@ -7,7 +7,7 @@ module SCsensorClass
    use NodalStorageClass, only: NodalStorage, NodalStorage_t
    use ElementClass,      only: Element
    use Utilities,         only: toLower
-   use Clustering,        only: GMM_t, rescale
+   use Clustering,        only: GMM_t, rescale, clustering_set_seed
    use MPI_Process_Info,  only: MPI_Process
    use MPI_Utilities,     only: MPI_MinMax
 #ifdef _HAS_MPI_
@@ -45,6 +45,7 @@ module SCsensorClass
          integer  :: min_steps  !< Minimum number of steps before the sensor is deactivated
 
          type(GMM_t)           :: gmm          !< Gaussian mixture model
+         integer               :: gmm_seed = 0 !< Seed of the initial centroids
          real(RP), allocatable :: x(:,:)       !< Feature space for each point
 
          type(TruncationError_t), allocatable :: TEestim  !< Truncation error estimation
@@ -159,6 +160,16 @@ module SCsensorClass
          else
             nclusters = 2
          end if
+!
+!        Without a seed, one comes from the clock. Only the root rank's seed matters.
+         if (controlVariables % containsKey(SC_GMM_SEED_KEY)) then
+            sensor % gmm_seed = controlVariables % integerValueForKey(SC_GMM_SEED_KEY)
+            if (sensor % gmm_seed < 1 .or. sensor % gmm_seed > 2147483646) then
+               write(STD_OUT,*) "ERROR. '", SC_GMM_SEED_KEY, "' must be between 1 and 2147483646."
+               error stop
+            end if
+         end if
+         call clustering_set_seed(sensor % gmm_seed)
          call sensor % gmm % init(2, nclusters)
 
       case default
@@ -351,7 +362,12 @@ module SCsensorClass
       end do
 !$omp end parallel do
 
-      call sensor % TEestim % coarseSem % mesh % pAdapt(N, controlVariables)
+!     If this is an MPI simulation, we have to call the `pAdapt` routine that is specialized for parallel
+      if (MPI_Process % doMPIAction) then
+         call sensor % TEestim % coarseSem % mesh % pAdapt_MPI(N, controlVariables)
+      else
+         call sensor % TEestim % coarseSem % mesh % pAdapt(N, controlVariables)
+      end if
       call sensor % TEestim % coarseSem % mesh % storage % PointStorage()
 !
 !     Update the SVV if active
@@ -417,6 +433,7 @@ module SCsensorClass
 
       if (sensor % sens_type == SC_GMM_ID) then
          write(STD_OUT,"(30X,A,A30,I0)") "->", "Number of clusters: ", sensor % gmm % max_nclusters
+         write(STD_OUT,"(30X,A,A30,I0)") "->", "Seed of the centroids: ", sensor % gmm_seed
       else
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Minimum value: ", sensor % low
          write(STD_OUT,"(30X,A,A30,F5.1)") "->", "Maximum value: ", sensor % high
@@ -469,7 +486,7 @@ module SCsensorClass
 !     Add 'inertia' to the scaled value
 !     ---------------------------------
       if (sensor % min_steps > 1) then   ! Enter the loop only if necessary
-!$omp parallel do default(private) shared(sem)
+!$omp parallel do default(private) shared(sem, sensor)
          do eID = 1, sem % mesh % no_of_elements
             e => sem % mesh % elements(eID)
             s = e % storage % sensor
@@ -846,7 +863,7 @@ module SCsensorClass
 !
 !     Maximum TE computation
 !     ----------------------
-!$omp parallel do default(private) shared(sem, csem)
+!$omp parallel do default(private) shared(sem, csem, sensor, t, NodalStorage, thermodynamics, dimensionless, refValues)
       do eID = 1, sem % mesh % no_of_elements
 
          e  => sem % mesh % elements(eID)
@@ -858,7 +875,8 @@ module SCsensorClass
          mTE = 0.0_RP
          do k = 0, ce % Nxyz(IZ) ; do j = 0, ce % Nxyz(IY) ; do i = 0, ce % Nxyz(IX)
 
-            call UserDefinedSourceTermNS(ce % geom % x, ce % storage % Q(:,i,j,k), t, S, &
+            S = 0.0_RP
+            call UserDefinedSourceTermNS(ce % geom % x(:,i,j,k), ce % storage % Q(:,i,j,k), t, S, &
                                          thermodynamics, dimensionless, refValues)
             wx = NodalStorage(ce % Nxyz(IX)) % w(i)
             wy = NodalStorage(ce % Nxyz(IY)) % w(j)
@@ -892,7 +910,7 @@ module SCsensorClass
 !     -------
 !     Modules
 !     -------
-      use HyperbolicDiscretizations, only: HyperbolicDiscretization, SplitDG_t
+      use HyperbolicDiscretizations, only: HyperbolicDiscretization, SplitDG_t, SplitDG_ComputeSplitFormFluxes
       use Physics,                   only: EulerFlux
       use Utilities,                 only: AlmostEqual
 !
@@ -936,6 +954,7 @@ module SCsensorClass
          if (allocated(F)) then
             if (all(ubound(F) == [NCONS, e % Nxyz(1), e % Nxyz(2), e % Nxyz(3), NDIM])) then
                need_alloc = .false.
+               need_dealloc = .false.
             end if
          else
             need_dealloc = .false.
@@ -957,7 +976,7 @@ module SCsensorClass
          end if
 
          call HyperbolicDiscretization % ComputeInnerFluxes(e, EulerFlux, F)
-         !call HyperbolicDiscretization % ComputeSplitFormFluxes(e, F, Fs, Gs, Hs)
+         call SplitDG_ComputeSplitFormFluxes(e, F, Fs, Gs, Hs)
 
          aliasing = 0.0_RP
          do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do l = 0, e % Nxyz(1) ; do i = 0, e % Nxyz(1)
@@ -1018,6 +1037,7 @@ module SCsensorClass
       integer                :: n
       integer                :: cluster
       integer                :: nclusters
+      integer                :: ip, jc, jmax
       logical                :: with_kmeans
       real(RP)               :: u2, p
       real(RP)               :: ux(3), uy(3), uz(3)
@@ -1136,7 +1156,20 @@ module SCsensorClass
             e % storage % sensor = 0.0_RP
          else
             n = product(e % Nxyz + 1)
-            cluster = maxval(maxloc(sensor % gmm % prob(cnt+1:cnt+n,1:nclusters), dim=2))
+!
+!           Highest of the most probable clusters of the nodes: a loop, because
+!           maxval(maxloc(prob(...), dim=2)) corrupts the heap with nvfortran. The strict
+!           ">" keeps maxloc's tie-breaking. Clusters are sorted by centroid distance to
+!           the origin (sort_clusters), so a higher index means a stronger shock.
+!
+            cluster = 1
+            do ip = cnt + 1, cnt + n
+               jmax = 1
+               do jc = 2, nclusters
+                  if (sensor % gmm % prob(ip,jc) > sensor % gmm % prob(ip,jmax)) jmax = jc
+               end do
+               cluster = max(cluster, jmax)
+            end do
             e % storage % sensor = real(cluster - 1, RP) / (nclusters - 1)
          end if
          cnt = cnt + n
@@ -1248,12 +1281,16 @@ module SCsensorClass
          s = Pressure(Q) * Q(IRHO)
 
       case (SC_RHO_GRAD_ID)
-         if ( grad_vars == GRADVARS_STATE ) then
-            s = POW2(U_x(IRHO)) + POW2(U_y(IRHO)) + POW2(U_z(IRHO))
-         elseif ( grad_vars == GRADVARS_ENERGY ) then
-            s = POW2(U_x(IRHO)) + POW2(U_y(IRHO)) + POW2(U_z(IRHO))
-         else ! grad_vars == GRADVARS_ENTROPY
+         if ( grad_vars == GRADVARS_ENTROPY ) then
+            ! Entropy variables: d(rho)/dx = Q . dW/dx exactly (Q = d(rho*s)/dW for the
+            ! convex entropy function, i.e. the Jacobian dQ/dW is symmetric). Verified by
+            ! direct substitution: expanding Q.dW term by term and collecting coefficients
+            ! of rho_x, m_x, E_x gives exactly [1, 0, 0]. The leading-order approximation
+            ! -p*dW5/dx (W5 = -rho/p) drops a (rho/p)*dp/dx term that is not negligible,
+            ! especially across a shock where p is not smooth relative to rho.
             s = POW2(dot_product(Q, U_x)) + POW2(dot_product(Q, U_y)) + POW2(dot_product(Q, U_z))
+         else ! STATE or ENERGY: d(rho)/dx stored directly in U_x(IRHO)
+            s = POW2(U_x(IRHO)) + POW2(U_y(IRHO)) + POW2(U_z(IRHO))
          end if
 
       case (SC_DIVV_ID)

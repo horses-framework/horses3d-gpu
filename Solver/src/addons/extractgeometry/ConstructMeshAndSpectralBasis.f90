@@ -27,8 +27,9 @@ module ConstructMeshAndSpectralBasis_MOD
          type(FTValueDictionary)                      :: controlVariables
          integer                                      :: no_of_elements
          integer                                      :: nodeType, fileType, fid
-         integer                                      :: dims(4), pos
-         integer                                      :: eID, iter, padding
+         integer                                      :: dims(4)
+         integer(kind=AddrInt)                        :: pos
+         integer                                      :: eID, iter, padding, paddingElem, nLES
          integer, allocatable                         :: Nx(:), Ny(:), Nz(:)
          logical                                      :: success
          real(kind=RP)                                :: time
@@ -50,11 +51,29 @@ module ConstructMeshAndSpectralBasis_MOD
 !
 !        Set the file padding
 !        --------------------
-         if ( fileType .eq. SOLUTION_FILE ) then
+         paddingElem = 0                                   ! values per element (sensor)
+         select case ( fileType )
+         case ( SOLUTION_FILE )
             padding = NCONS
-         else if ( fileType .eq. SOLUTION_AND_GRADIENTS_FILE ) then
+         case ( SOLUTION_AND_SENSOR_FILE )
+            padding = NCONS
+            paddingElem = 1
+         case ( SOLUTION_AND_GRADIENTS_FILE )
             padding = NCONS + 3 * NGRAD
+         case ( SOLUTION_AND_GRADIENTS_AND_SENSOR_FILE )
+            padding = NCONS + 3 * NGRAD
+            paddingElem = 1
+         case default
+            write(STD_OUT,'(A)') "The selected file is not a solution file."
+            error stop
+         end select
+!        LES block ("save les with solution"), not recorded in the file type
+         nLES = getSolutionFileNoOfLESVars(trim(solutionFile), padding, paddingElem)
+         if ( nLES .lt. 0 ) then
+            write(STD_OUT,'(A)') "Could not determine the layout of the solution file."
+            error stop
          end if
+         padding = padding + nLES
             
          fid = putSolutionFileInReadDataMode(trim(solutionFile))
 !
@@ -71,8 +90,8 @@ module ConstructMeshAndSpectralBasis_MOD
 !
 !           Skip to the next element data
 !           -----------------------------
-            pos = pos + 5*SIZEOF_INT + &
-                        padding*(Nx(eID)+1)*(Ny(eID)+1)*(Nz(eID)+1)*SIZEOF_RP 
+            pos = pos + 5_AddrInt*SIZEOF_INT + &
+                        (1_AddrInt*padding*(Nx(eID)+1)*(Ny(eID)+1)*(Nz(eID)+1) + paddingElem)*SIZEOF_RP
 
             NDOF = NDOF + (Nx(eID)+1)*(Ny(eID)+1)*(Nz(eID)+1)
          end do
