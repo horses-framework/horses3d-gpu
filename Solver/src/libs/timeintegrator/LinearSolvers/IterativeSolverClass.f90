@@ -275,6 +275,8 @@ CONTAINS
       DEALLOCATE(this % x)
       
       IF(this % Smoother == 'Block-Jacobi') deallocate (this % BlockPreco)
+
+      call this % DestroyJacobian
     END SUBROUTINE destroy
     
     
