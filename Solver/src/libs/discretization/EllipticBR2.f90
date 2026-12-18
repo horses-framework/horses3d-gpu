@@ -131,8 +131,12 @@ module EllipticBR2
       subroutine BR2_CreateDeviceData(self)
          implicit none
          class(BassiRebay2_t), intent(in)  :: self
-
-         !$acc enter data copyin(self)
+!
+!        ViscousDiscretization is "declare create": its device copy is allocated with the size of the
+!        base type (EllipticDiscretization_t), so "enter data copyin(self)" of the extended type is
+!        "partially present". Only the base components are read in device code (Elliptic_RiemannSolver_acc);
+!        eta is passed to the kernels as a scalar.
+         !$acc update device(self % eqName, self % scheme, self % sigma)
 
       end subroutine BR2_CreateDeviceData
 
@@ -159,6 +163,7 @@ module EllipticBR2
          integer :: i, j, k
          integer :: eID , fID , dimID , eqID, fIDs(6), iFace, iEl
          integer :: gradVars
+         real(kind=RP) :: eta
          logical :: HOElements
 
          if (present(HO_Elements)) then
@@ -168,6 +173,10 @@ module EllipticBR2
          end if
 
          gradVars = self % GradientVariables()
+!
+!        The penalty parameter is passed as a scalar so that the device kernels do not access self
+!        (see BR2_CreateDeviceData)
+         eta = self % eta
 !
 !        The face gradient correction is only implemented for p-conforming faces
 !        ------------------------------------------------------------------------
@@ -213,15 +222,15 @@ module EllipticBR2
 !$omp do schedule(runtime) private(fID)
             do iFace = 1, size(mesh % HO_FacesInterior)
                fID = mesh % HO_FacesInterior(iFace)
-               call BR2_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
+               call BR2_GradientInterfaceSolution(mesh % faces(fID), nEqn, nGradEqn, gradVars)
             end do
 !$omp end do nowait
          else
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh, self) private(fID) async(1)
+!$acc parallel loop gang present(mesh) private(fID) async(1)
             do iFace = 1, size(mesh % faces_interior)
                fID = mesh % faces_interior(iFace)
-               call BR2_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
+               call BR2_GradientInterfaceSolution(mesh % faces(fID), nEqn, nGradEqn, gradVars)
             end do
 !$acc end parallel loop
 !$omp end do nowait
@@ -262,15 +271,15 @@ module EllipticBR2
 !$omp do schedule(runtime) private(eID) 
             do iEl = 1, size(mesh % HO_ElementsSequential)
                eID = mesh % HO_ElementsSequential(iEl)
-               call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
+               call BR2_ComputeGradientFaceIntegrals(eta, nGradEqn, mesh % elements(eID), mesh)
             end do
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID) 
-!$acc parallel loop gang present(mesh, self) private(eID) async(1)
+!$acc parallel loop gang present(mesh) private(eID) async(1)
             do iEl = 1, size(mesh % elements_sequential)
                eID = mesh % elements_sequential(iEl)
-               call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
+               call BR2_ComputeGradientFaceIntegrals(eta, nGradEqn, mesh % elements(eID), mesh)
             end do
 !$acc end parallel loop
 !$omp end do
@@ -294,10 +303,10 @@ module EllipticBR2
 !        *******************************
 !
 !$omp do schedule(runtime) private(fID)
-!$acc parallel loop gang present(mesh, self) private(fID) async(1)
+!$acc parallel loop gang present(mesh) private(fID) async(1)
          do iFace = 1, size(mesh % faces_mpi)
             fID = mesh % faces_mpi(iFace)
-            call BR2_GradientInterfaceSolutionMPI(self, mesh % faces(fID), nEqn, nGradEqn, gradVars)
+            call BR2_GradientInterfaceSolutionMPI(mesh % faces(fID), nEqn, nGradEqn, gradVars)
          end do
 !$acc end parallel loop
 !$omp end do 
@@ -310,15 +319,15 @@ module EllipticBR2
 !$omp do schedule(runtime) private(eID)
             do iEl = 1, size(mesh % HO_ElementsMPI)
                eID = mesh % HO_ElementsMPI(iEl)
-               call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
+               call BR2_ComputeGradientFaceIntegrals(eta, nGradEqn, mesh % elements(eID), mesh)
             end do
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID)
-!$acc parallel loop gang present(mesh, self) private(eID) async(1)
+!$acc parallel loop gang present(mesh) private(eID) async(1)
             do iEl = 1, size(mesh % elements_mpi)
                eID = mesh % elements_mpi(iEl)
-               call BR2_ComputeGradientFaceIntegrals(self, nGradEqn, mesh % elements(eID), mesh)
+               call BR2_ComputeGradientFaceIntegrals(eta, nGradEqn, mesh % elements(eID), mesh)
             end do
 !$acc end parallel loop
 !$omp end do
@@ -358,7 +367,7 @@ module EllipticBR2
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-      subroutine BR2_ComputeGradientFaceIntegrals( self, nGradEqn, e, mesh)
+      subroutine BR2_ComputeGradientFaceIntegrals(eta, nGradEqn, e, mesh)
          !$acc routine vector
 !
 !        *******************************************************
@@ -379,7 +388,7 @@ module EllipticBR2
          use DGIntegrals
          use NodalStorageClass, only: NodalStorage
          implicit none
-         type(BassiRebay2_t),   intent(in)  :: self
+         real(kind=RP),          intent(in)  :: eta    ! BR2 penalty parameter (self % eta)
          integer,                intent(in)  :: nGradEqn
          type(Element)                       :: e
          type(HexMesh),        intent(inout) :: mesh
@@ -390,7 +399,6 @@ module EllipticBR2
 !
          integer       :: i, j, k
          integer       :: fi, fj     ! Face node of the element face node (side 2: rotated)
-         real(kind=RP) :: eta
          real(kind=RP) :: w          ! eta * r_f weight of the element node: eta * b * v / J
 !
 !        The face fluxes unStar hold the BR1-type lifting of the solution jump,
@@ -421,7 +429,6 @@ module EllipticBR2
 !        face, while the face gradients of side 2 are in the indexing of the face (rotated)
 !        The face nodes are distributed among the vector lanes: each one writes its own node.
 !
-         eta = self % eta
 !
 !        ----------------
 !>       Xi-contributions
@@ -587,7 +594,7 @@ module EllipticBR2
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-      subroutine BR2_GradientInterfaceSolution(self, f, nEqn, nGradEqn, gradVars)
+      subroutine BR2_GradientInterfaceSolution(f, nEqn, nGradEqn, gradVars)
          !$acc routine vector
 !
 !        ************************************************
@@ -617,7 +624,6 @@ module EllipticBR2
 !        Arguments
 !        ---------
 !
-         type(BassiRebay2_t),   intent(in)  :: self
          type(Face)                       :: f
          integer, intent(in)              :: nEqn, nGradEqn
          integer, intent(in)              :: gradVars
@@ -656,7 +662,7 @@ module EllipticBR2
 
       end subroutine BR2_GradientInterfaceSolution   
 
-      subroutine BR2_GradientInterfaceSolutionMPI(self, f, nEqn, nGradEqn, gradVars)
+      subroutine BR2_GradientInterfaceSolutionMPI(f, nEqn, nGradEqn, gradVars)
          !$acc routine vector
          use Physics  
          use ElementClass
@@ -667,7 +673,6 @@ module EllipticBR2
 !        Arguments
 !        ---------
 !
-         type(BassiRebay2_t),   intent(in)  :: self
          type(Face)                       :: f
          integer, intent(in)              :: nEqn, nGradEqn
          integer, intent(in)              :: gradVars
