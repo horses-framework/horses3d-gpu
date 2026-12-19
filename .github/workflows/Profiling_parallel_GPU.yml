@@ -332,8 +332,11 @@ jobs:
               *)               show "$f" 80 ;;
             esac
           done
+          # Per kernel: time, share, launch configuration, registers, spills
+          for f in "$o"/timeline/*_kernels.tsv; do show "$f"; done
           for f in "$o"/timeline/*_stats.txt "$o"/timeline/*_analyze.txt; do show "$f"; done
-          for f in "$o"/timeline/*cuda_gpu_kern_sum*.csv; do show "$f"; done
+          for f in "$o"/timeline/*cuda_gpu_kern_sum*.csv "$o"/timeline/*openacc_sum*.csv "$o"/timeline/*mpi_event_sum*.csv; do show "$f"; done
+          show "$o/build_ptxas_kernels.tsv"
           show "$o/kernels/kernels.tsv"
           for f in "$o"/kernels/k*_details.txt; do show "$f"; done
           for f in "$o"/memory/*cuda_gpu_mem_size_sum*.csv; do show "$f"; done
@@ -355,6 +358,8 @@ jobs:
             cat "${PROFILE_OUT}/efficiency/gpu_memory_peak.tsv" 2>/dev/null
             echo
             head -n 20 "${PROFILE_OUT}/timeline/tgv_rank0_stats.txt" 2>/dev/null
+            echo
+            cut -f1-12 "${PROFILE_OUT}/timeline/tgv_rank0_kernels.tsv" 2>/dev/null | head -n 16
             echo
             cat "${PROFILE_OUT}/kernels/kernels.tsv" 2>/dev/null
             echo '```'

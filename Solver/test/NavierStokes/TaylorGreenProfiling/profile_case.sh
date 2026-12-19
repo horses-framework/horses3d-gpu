@@ -242,6 +242,45 @@ nsys_tables() {
    run_step "analyze_gaps1ms_$(basename "$base")" "$NSYS" analyze --format csv --output "${base}_gaps1ms" \
             -r gpu_gaps:gap=1 "$base.sqlite"
    (( DRY_RUN )) || "$NSYS" analyze -r gpu_gaps:gap=1,gpu_time_util "$base.sqlite" > "${base}_analyze.txt" 2>&1
+   (( DRY_RUN )) || kernel_table "${base}_cuda_gpu_trace.csv" "$OUT/build_ptxas_kernels.tsv" > "${base}_kernels.tsv"
+}
+
+# ptxas_table <build log> <arch or empty>: registers, stack and spills of every
+# GPU kernel for one architecture (sm_90...), from the -gpu=ptxinfo messages
+ptxas_table() {
+   echo -e "kernel\tarch\tregisters\tstack_B\tspill_stores_B\tspill_loads_B"
+   awk -F"'" -v want="$2" '
+      /Compiling entry function/ { k = ""; if (want == "" || $4 == want) { k = $2; a = $4; props = 0; st = sp = ld = "" }; next }
+      k != "" && /Function properties for / { p = $0; sub(/.*Function properties for /, "", p); props = (p == k); next }
+      k != "" && props && /bytes stack frame/ { split($0, w, /[^0-9]+/); st = w[2]; sp = w[3]; ld = w[4]; props = 0; next }
+      k != "" && /Used [0-9]+ registers/ { r = $0; sub(/.*Used /, "", r); sub(/ registers.*/, "", r)
+                                           print k "\t" a "\t" r "\t" st "\t" sp "\t" ld; k = "" }' "$1" | \
+      sort -t$'\t' -k5,5nr -k3,3nr
+}
+
+# kernel_table <cuda_gpu_trace.csv> <ptxas table>: one line per kernel of the
+# time loop, by total time: launches, times, share of the GPU time, launch
+# configuration of the first launch (grid, block, registers per thread,
+# shared memory) and, from the build, spills and stack
+kernel_table() {
+   local trace=$1 ptx=$2
+   [[ -f "$trace" ]] || { echo "no kernel trace ($trace)"; return 0; }
+   [[ -f "$ptx" ]] || ptx=
+   echo -e "kernel\tlaunches\ttotal_ms\tshare_%\tavg_us\tmin_us\tmax_us\tgrid\tblock\tregisters\tstatic_smem_MB\tdynamic_smem_MB\tspill_stores_B\tspill_loads_B\tstack_B"
+   awk -F, -v ptx="$ptx" '
+      BEGIN { if (ptx != "") while ((getline line < ptx) > 0) { split(line, f, "\t"); build[f[1]] = f[5] "\t" f[6] "\t" f[4] } }
+      FNR == 1 { for (i = 1; i <= NF; i++) { h = $i; gsub(/"/, "", h); sub(/ \(.*/, "", h); col[h] = i }; next }
+      { gsub(/"/, "") }
+      ("GrdX" in col) && $col["GrdX"] != "" {
+         name = ("Name" in col) ? $col["Name"] : $NF; d = $col["Duration"]
+         if (!(name in n)) { order[++m] = name; mn[name] = d
+            cfg[name] = $col["GrdX"] "x" $col["GrdY"] "x" $col["GrdZ"] "\t" $col["BlkX"] "x" $col["BlkY"] "x" $col["BlkZ"] "\t" \
+                        $col["Reg/Trd"] "\t" $col["StcSMem"] "\t" $col["DymSMem"] }
+         n[name]++; t[name] += d; all += d; if (d < mn[name]) mn[name] = d; if (d > mx[name]) mx[name] = d }
+      END { for (i = 1; i <= m; i++) { k = order[i]
+               b = (k in build) ? build[k] : "\t\t"
+               printf "%s\t%d\t%.3f\t%.1f\t%.1f\t%.1f\t%.1f\t%s\t%s\n", k, n[k], t[k] / 1e6, 100 * t[k] / all,
+                      t[k] / n[k] / 1e3, mn[k] / 1e3, mx[k] / 1e3, cfg[k], b } }' "$trace" | sort -t$'\t' -k3,3gr
 }
 
 note "HORSES3D profiling: control=$CONTROL np=$NP modes=$MODES out=$OUT"
@@ -270,10 +309,20 @@ if has_mode info; then
       echo; echo "== nvidia-smi"; nvidia-smi --query-gpu=index,name,memory.total,driver_version,clocks.max.sm,clocks.max.mem \
                                      --format=csv 2>&1
       echo; echo "== OpenACC";    command -v nvaccelinfo > /dev/null && nvaccelinfo 2>&1 | head -40
+      echo; echo "== GPU performance counters (ncu and gpumetrics need them; RmProfilingAdminOnly: 1 = administrators only)"
+      grep RmProfilingAdminOnly /proc/driver/nvidia/params 2>&1
    } > "$OUT/info.txt" 2>&1
    nvidia-smi -q > "$OUT/nvidia-smi_q.txt" 2>&1
    nvidia-smi topo -m > "$OUT/nvidia-smi_topo.txt" 2>&1
-   [[ -f "$SOLVER_DIR/build_profile.log" ]] && cp "$SOLVER_DIR/build_profile.log" "$OUT/"
+   note "GPUs: $(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader 2>/dev/null | sort | uniq -c | tr -s ' \n' ' ')"
+   note "GPU performance counters: $(grep RmProfilingAdminOnly /proc/driver/nvidia/params 2>/dev/null || echo unknown)" \
+        "(1: administrators only, then Nsight Compute and gpumetrics fail)"
+   if [[ -f "$SOLVER_DIR/build_profile.log" ]]; then
+      cp "$SOLVER_DIR/build_profile.log" "$OUT/"
+      # Registers and spills of every kernel for the GPUs of this node
+      cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -d ' .')
+      ptxas_table "$OUT/build_profile.log" "${cc:+sm_$cc}" > "$OUT/build_ptxas_kernels.tsv"
+   fi
    note "info written"
 fi
 

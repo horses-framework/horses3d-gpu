@@ -243,9 +243,9 @@ Treat the answer as a list of hypotheses. Check every number against the tables,
 
 | Mode | What it gives |
 |---|---|
-| `info` | `info.txt`: commit, compiler and profiler versions, GPUs (`nvidia-smi`), Slurm job; the build log if `Solver/build_profile.log` exists |
+| `info` | `info.txt`: commit, compiler and profiler versions, GPUs (`nvidia-smi`), Slurm job, whether users may read the GPU performance counters; the build log if `Solver/build_profile.log` exists, and from it `build_ptxas_kernels.tsv`: registers, stack and spills of every kernel for the GPUs of the node |
 | `efficiency` | `--repeats` plain runs: `Solver efficiency`, preprocessing and simulation time, and GPU memory and utilization sampled by `nvidia-smi` with the peak per GPU |
-| `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI, NVTX ranges if the build has them) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies) |
+| `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI, NVTX ranges if the build has them) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies); `tgv_rank<r>_kernels.tsv` lists every kernel of the time loop by total time, with its launches, average, minimum and maximum time, share of the GPU time, launch configuration (grid, block, registers, shared memory) and its spills from the build |
 | `acctime` | the `NVCOMPILER_ACC_TIME` summary of every rank |
 | `kernels` | Nsight Compute (`--set full`) on rank 0 for the `--top-kernels` most expensive kernels of the timeline |
 | `memory` | the run with the GPU memory graph (whole run, `NVCOMPILER_ACC_MEM_MANAGE=0`) |
