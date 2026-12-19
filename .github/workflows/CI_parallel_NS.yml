@@ -267,6 +267,22 @@ jobs:
         run: mpirun --oversubscribe -np 2 ./bin/TestNaNResiduals
         if: '!cancelled()'
 
+#
+# UNIT TESTS: CHARACTERISTIC FARFIELD STATE (ComputeFarfieldState)
+# ----------------------------------------------------------------
+
+      - name: Build unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
 # GRC 30/10/2025 - DEACTIVATE EULER TEST CASES - NOT WORKING IN GPU         
 # ########################################################################
 # #######                         EULER                           ########

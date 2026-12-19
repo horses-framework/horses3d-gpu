@@ -196,6 +196,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: CHARACTERISTIC FARFIELD STATE (ComputeFarfieldState)
+# ----------------------------------------------------------------
+
+      - name: Build unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestFarfieldBC_Serial ./bin/TestFarfieldBC
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check
