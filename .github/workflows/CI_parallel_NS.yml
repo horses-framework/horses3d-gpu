@@ -267,6 +267,22 @@ jobs:
         run: mpirun --oversubscribe -np 2 ./bin/TestNaNResiduals
         if: '!cancelled()'
 
+#
+# UNIT TESTS: CHARACTERISTIC FARFIELD STATE (ComputeFarfieldState)
+# ----------------------------------------------------------------
+
+      - name: Build unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run unit test FarfieldBC
+        working-directory: ./Solver/test/Components/FarfieldBC
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
 # GRC 30/10/2025 - DEACTIVATE EULER TEST CASES - NOT WORKING IN GPU         
 # ########################################################################
 # #######                         EULER                           ########
@@ -1183,6 +1199,40 @@ jobs:
         run: |
           # source /opt/intel/oneapi/setvars.sh || true
           mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderSCWallFunction.control
+        if: '!cancelled()'
+
+#
+# 27c) Cylinder with the characteristic farfield boundary condition
+# -----------------------------------------------------------------
+      - name: Build CylinderFarfield
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield/SETUP
+        run: |
+          make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+          make nssa MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run CylinderFarfield
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderFarfield.control
+        if: '!cancelled()'
+
+      - name: Run CylinderFarfieldLES
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderFarfieldLES.control
+        if: '!cancelled()'
+
+      - name: Run CylinderFarfieldSupersonic
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.ns CylinderFarfieldSupersonic.control
+        if: '!cancelled()'
+
+      - name: Run CylinderFarfieldSA
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: |
+          mpiexec --oversubscribe -n 8 ./horses3d.nssa CylinderFarfieldSA.control
         if: '!cancelled()'
 
 #
