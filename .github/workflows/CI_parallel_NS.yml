@@ -887,8 +887,10 @@ jobs:
           make ns MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
         if: '!cancelled()'
 
-      # Analytical Jacobian (Block-Jacobi preconditioner). Run on one process, as in horses3d:
-      # the Block-Jacobi preconditioner (and so the Newton/GMRES convergence) depends on the partitioning
+      # Analytical Jacobian (Block-Jacobi preconditioner). Run on one process: the element
+      # Block-Jacobi preconditioner does not depend on the partitioning (same GMRES iterations on
+      # 1, 4 and 8 processes), but the order of the MPI reductions changes the round-off of the
+      # inexact Newton steps, which moves the results by ~1e-8 (above the 1e-11 tolerance)
       - name: Run NSCylinderIP_BDF2 (Block-Jacobi)
         working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
         run: |
