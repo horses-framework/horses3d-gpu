@@ -1223,6 +1223,43 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh IsentropicVortexSRF mpirun -np 2 --bind-to none ./horses3d.ns IsentropicVortexSRF.control
         if: '!cancelled()'
 
+#
+# 59) Jacobian-Free Newton-Krylov (BDF + matrix-free GMRES, vectors on the device)
+# ---------------------------------------------------------------------------------
+# Only the matrix-free runs: the Block-Jacobi preconditioner (analytical Jacobian) still runs on the
+# host. The CylinderIP_BDF2 matrix-free runs are compared with the Block-Jacobi references with
+# tolerances 1e-5 (residual) and 1e-8 (monitors), which absorb the CPU/GPU round-off differences.
+      - name: Build JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run JFNK Uniform Flow
+        working-directory: ./Solver/test/Euler/JFNK
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh JFNKUniformFlow mpirun -np 2 --bind-to none ./horses3d.ns UniformFlowJFNK.control
+        if: '!cancelled()'
+
+      - name: Build NSCylinderIP_BDF2
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (unpreconditioned GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_BDF2_NoPrec mpirun -np 2 --bind-to none ./horses3d.ns CylinderIP_BDF2_NoPrec.control
+        if: '!cancelled()'
+
+      - name: Run NSCylinderIP_BDF2 (nested GMRES)
+        working-directory: ./Solver/test/NavierStokes/CylinderIP_BDF2
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP_BDF2_NestedGMRES mpirun -np 2 --bind-to none ./horses3d.ns CylinderIP_BDF2_NestedGMRES.control
+        if: '!cancelled()'
+
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################
