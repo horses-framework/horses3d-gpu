@@ -7,20 +7,23 @@
 #
 #   -n, --np N             MPI ranks (default 1: no mpirun). One GPU per rank.
 #   -s, --solver EXE       solver executable (default ./horses3d.ns)
-#   -m, --modes LIST       comma-separated list (default all):
+#   -m, --modes LIST       comma-separated list (default all), run in this order,
+#                          the most useful first:
 #                            info        versions, GPUs, commit, control file
 #                            efficiency  plain runs, Solver efficiency, GPU memory from nvidia-smi
-#                            acctime     NVCOMPILER_ACC_TIME summary per OpenACC region
 #                            timeline    Nsight Systems on the time loop: kernels, transfers,
 #                                        idle time, CUDA API, MPI; CSV tables and analysis rules
+#                            acctime     NVCOMPILER_ACC_TIME summary per OpenACC region
+#                            kernels     Nsight Compute on the most expensive kernels (needs timeline)
 #                            memory      Nsight Systems on the whole run with the GPU memory graph
 #                            gpumetrics  Nsight Systems with GPU hardware metrics (SM, DRAM) over time
-#                            kernels     Nsight Compute on the most expensive kernels (needs timeline)
 #   -o, --out DIR          output folder (default profile_<date>_<commit>)
 #   -r, --repeats N        plain runs for 'efficiency' (default 2)
 #   -k, --top-kernels N    kernels studied with Nsight Compute (default 5)
 #       --launch-skip N    launches of each kernel skipped by Nsight Compute (default 3)
-#       --step-timeout T   time limit of each run, as for timeout(1) (default 60m)
+#       --step-timeout T   time limit of each run: seconds, or a number with s, m, h
+#                          (default 60m). Two minutes before it, the stack of every
+#                          solver process is written to logs/<run>_stacks.txt.
 #       --mpirun-args STR  extra mpirun options (default "--bind-to none")
 #       --dry-run          print the commands instead of running them
 #
@@ -69,7 +72,15 @@ done
 [[ -n "$CONTROL" ]] || { echo "Missing control file" >&2; usage 1; }
 [[ -f "$CONTROL" ]] || { echo "Control file not found: $CONTROL" >&2; exit 1; }
 [[ -x "$SOLVER" ]] || (( DRY_RUN )) || { echo "Solver not found: $SOLVER" >&2; exit 1; }
-[[ "$MODES" == all ]] && MODES=info,efficiency,acctime,timeline,memory,gpumetrics,kernels
+[[ "$MODES" == all ]] && MODES=info,efficiency,timeline,acctime,kernels,memory,gpumetrics
+[[ "$STEP_TIMEOUT" =~ ^[0-9]+[smh]?$ ]] || { echo "Bad --step-timeout: $STEP_TIMEOUT" >&2; exit 1; }
+case "$STEP_TIMEOUT" in
+   *h) STEP_S=$(( ${STEP_TIMEOUT%h} * 3600 )) ;;
+   *m) STEP_S=$(( ${STEP_TIMEOUT%m} * 60 )) ;;
+   *s) STEP_S=${STEP_TIMEOUT%s} ;;
+   *)  STEP_S=$STEP_TIMEOUT ;;
+esac
+SOLVER_NAME=$(basename "$SOLVER")
 
 SOLVER_DIR=$(dirname "$(dirname "$(readlink -f "$SOLVER")")")
 COMMIT=$(git -C "$SOLVER_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -143,6 +154,51 @@ run_step() {
    return $status
 }
 
+# dump_stacks <file>: what every solver process of this user is doing, for a
+# run that is about to reach its time limit (a hang, or simply too slow)
+dump_stacks() {
+   local file=$1 pid gdb
+   gdb=$(command -v gdb || true)
+   {
+      echo "== $(date -Is) on $(hostname): solver processes shortly before the time limit"
+      ps -u "$(id -u)" -o pid,stat,etime,time,pcpu,rss,wchan:32,args 2> /dev/null | awk -v s="$SOLVER_NAME" 'NR == 1 || index($0, s)'
+      echo; command -v nvidia-smi > /dev/null && nvidia-smi 2>&1
+      for pid in $(pgrep -u "$(id -u)" -x "$SOLVER_NAME"); do
+         echo; echo "== process $pid"
+         grep -E '^(State|Threads|VmRSS)' "/proc/$pid/status" 2> /dev/null
+         if [[ -n "$gdb" ]]; then
+            timeout 120 "$gdb" -p "$pid" -batch -nx -ex 'set pagination off' -ex 'thread apply all bt' 2>&1 | \
+               grep -v -E '^\[(New LWP|Thread debugging|Inferior)'
+         else
+            echo "(gdb not found: no stack trace)"
+         fi
+      done
+   } > "$file" 2>&1
+}
+
+# run_limited <name> <command...>: run_step with the --step-timeout limit. A
+# watchdog writes the stacks shortly before the limit; mpirun is killed 2 min
+# after the limit if it ignores TERM, and left-over solver processes after it.
+run_limited() {
+   local name=$1; shift
+   local wd= status
+   if (( ! DRY_RUN && STEP_S > 300 )); then
+      ( trap 'kill $sp 2> /dev/null; exit 0' TERM
+        sleep $(( STEP_S - 120 )) & sp=$!; wait $sp
+        note "$name is close to its time limit: stacks in logs/${name}_stacks.txt"
+        dump_stacks "$OUT/logs/${name}_stacks.txt" ) &
+      wd=$!
+   fi
+   run_step "$name" timeout -k 120 "$STEP_TIMEOUT" "$@"
+   status=$?
+   [[ -n "$wd" ]] && { kill "$wd" 2> /dev/null; wait "$wd" 2> /dev/null; }
+   if (( ! DRY_RUN )) && pgrep -u "$(id -u)" -x "$SOLVER_NAME" > /dev/null; then
+      note "killing solver processes left over by $name"
+      pkill -KILL -u "$(id -u)" -x "$SOLVER_NAME"; sleep 5
+   fi
+   return $status
+}
+
 # run_solver <name> <all|0> [VAR=value ...] [-- profiler args...]
 # Runs the solver on NP ranks with the per-rank launcher.
 run_solver() {
@@ -157,7 +213,7 @@ run_solver() {
       # shellcheck disable=SC2206
       cmd=(mpirun -np "$NP" $MPIRUN_ARGS "${cmd[@]}")
    fi
-   run_step "$name" timeout "$STEP_TIMEOUT" "${cmd[@]}"
+   run_limited "$name" "${cmd[@]}"
 }
 
 # The solver statistics of rank 0, as "key<TAB>value" lines
@@ -250,13 +306,6 @@ if has_mode efficiency; then
 fi
 
 # ---------------------------------------------------------------------------
-if has_mode acctime; then
-   envs=(NVCOMPILER_ACC_TIME=1)
-   [[ -n "$CUPTI_DIR" ]] && envs+=("LD_LIBRARY_PATH=$CUPTI_DIR:${LD_LIBRARY_PATH:-}")
-   run_solver acctime all "${envs[@]}"
-fi
-
-# ---------------------------------------------------------------------------
 if has_mode timeline; then
    if [[ -z "$NSYS" ]]; then
       note "timeline skipped: nsys not found"
@@ -271,45 +320,10 @@ if has_mode timeline; then
 fi
 
 # ---------------------------------------------------------------------------
-if has_mode memory; then
-   if [[ -z "$NSYS" ]]; then
-      note "memory skipped: nsys not found"
-   else
-      mkdir -p "$OUT/memory"
-      # Whole run, so the allocations of the set-up are included. Without the
-      # OpenACC memory manager every allocation shows up as a CUDA allocation.
-      run_solver memory all NVCOMPILER_ACC_MEM_MANAGE=0 -- "$NSYS" profile -o "$OUT/memory/tgv_mem_rank%r" \
-                 --trace=cuda,openacc --cuda-memory-usage=true --force-overwrite=true
-      for (( r = 0; r < NP; r++ )); do
-         rep="$OUT/memory/tgv_mem_rank$r.nsys-rep"
-         [[ -f "$rep" ]] || (( DRY_RUN )) || continue
-         run_step "export_tgv_mem_rank$r" "$NSYS" export --type sqlite --force-overwrite true -o "${rep%.nsys-rep}.sqlite" "$rep"
-         for t in cuda_gpu_mem_size_sum cuda_gpu_mem_time_sum cuda_api_sum; do
-            run_step "stats_tgv_mem_rank${r}_$t" "$NSYS" stats --format csv --output "${rep%.nsys-rep}" -r "$t" "${rep%.nsys-rep}.sqlite"
-         done
-      done
-   fi
-fi
-
-# ---------------------------------------------------------------------------
-if has_mode gpumetrics; then
-   if [[ -z "$NSYS" ]]; then
-      note "gpumetrics skipped: nsys not found"
-   else
-      mkdir -p "$OUT/gpumetrics"
-      # The option was renamed in Nsight Systems 2024; use the name this version knows
-      if "$NSYS" profile --help 2>&1 | grep -q -- '--gpu-metrics-devices'; then
-         gm=--gpu-metrics-devices=all
-      else
-         gm=--gpu-metrics-device=all
-      fi
-      # One session around mpirun: one process per GPU may sample its metrics.
-      cmd=("$RANK_EXEC" "$OUT/logs/gpumetrics" all :: "$SOLVER" "$CONTROL")
-      # shellcheck disable=SC2206
-      (( NP > 1 )) && cmd=(mpirun -np "$NP" $MPIRUN_ARGS "${cmd[@]}")
-      run_step gpumetrics timeout "$STEP_TIMEOUT" "$NSYS" profile -o "$OUT/gpumetrics/tgv_gpumetrics" \
-               --trace=cuda,openacc "$gm" --force-overwrite=true "${cmd[@]}"
-   fi
+if has_mode acctime; then
+   envs=(NVCOMPILER_ACC_TIME=1)
+   [[ -n "$CUPTI_DIR" ]] && envs+=("LD_LIBRARY_PATH=$CUPTI_DIR:${LD_LIBRARY_PATH:-}")
+   run_solver acctime all "${envs[@]}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -351,6 +365,48 @@ if has_mode kernels; then
             "$NCU" --import "$rep.ncu-rep" --page raw --csv > "$rep"_raw.csv 2>&1
          fi
       done
+   fi
+fi
+
+# ---------------------------------------------------------------------------
+if has_mode memory; then
+   if [[ -z "$NSYS" ]]; then
+      note "memory skipped: nsys not found"
+   else
+      mkdir -p "$OUT/memory"
+      # Whole run, so the allocations of the set-up are included. Without the
+      # OpenACC memory manager every allocation shows up as a CUDA allocation.
+      run_solver memory all NVCOMPILER_ACC_MEM_MANAGE=0 -- "$NSYS" profile -o "$OUT/memory/tgv_mem_rank%r" \
+                 --trace=cuda,openacc --cuda-memory-usage=true --force-overwrite=true
+      for (( r = 0; r < NP; r++ )); do
+         rep="$OUT/memory/tgv_mem_rank$r.nsys-rep"
+         [[ -f "$rep" ]] || (( DRY_RUN )) || continue
+         run_step "export_tgv_mem_rank$r" "$NSYS" export --type sqlite --force-overwrite true -o "${rep%.nsys-rep}.sqlite" "$rep"
+         for t in cuda_gpu_mem_size_sum cuda_gpu_mem_time_sum cuda_api_sum; do
+            run_step "stats_tgv_mem_rank${r}_$t" "$NSYS" stats --format csv --output "${rep%.nsys-rep}" -r "$t" "${rep%.nsys-rep}.sqlite"
+         done
+      done
+   fi
+fi
+
+# ---------------------------------------------------------------------------
+if has_mode gpumetrics; then
+   if [[ -z "$NSYS" ]]; then
+      note "gpumetrics skipped: nsys not found"
+   else
+      mkdir -p "$OUT/gpumetrics"
+      # The option was renamed in Nsight Systems 2024; use the name this version knows
+      if "$NSYS" profile --help 2>&1 | grep -q -- '--gpu-metrics-devices'; then
+         gm=--gpu-metrics-devices=all
+      else
+         gm=--gpu-metrics-device=all
+      fi
+      # One session around mpirun: one process per GPU may sample its metrics.
+      cmd=("$RANK_EXEC" "$OUT/logs/gpumetrics" all :: "$SOLVER" "$CONTROL")
+      # shellcheck disable=SC2206
+      (( NP > 1 )) && cmd=(mpirun -np "$NP" $MPIRUN_ARGS "${cmd[@]}")
+      run_limited gpumetrics "$NSYS" profile -o "$OUT/gpumetrics/tgv_gpumetrics" \
+               --trace=cuda,openacc "$gm" --force-overwrite=true "${cmd[@]}"
    fi
 fi
 

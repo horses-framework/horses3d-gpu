@@ -6,10 +6,14 @@ name: PROFILING PARALLEL (MPI) GPU
 ###                                                                  ###
 ###  Builds the NS solver with PROFILE=YES on nibbler, runs          ###
 ###  Solver/test/NavierStokes/TaylorGreenProfiling/profile_case.sh   ###
-###  in one SLURM job (plain runs, OpenACC timer, Nsight Systems     ###
-###  timeline and memory runs, GPU metrics, Nsight Compute on the    ###
-###  most expensive kernels) and uploads every report and table as   ###
-###  a workflow artifact. See the README.md of that case.            ###
+###  in one SLURM job on a whole GPU node (plain runs, Nsight        ###
+###  Systems timeline, OpenACC timer, Nsight Compute on the most     ###
+###  expensive kernels, memory run, GPU metrics), prints the text    ###
+###  results in the job log and uploads every report and table as a  ###
+###  workflow artifact. See the README.md of that case.              ###
+###                                                                  ###
+###  The job waits for a free node: it can hold the nibbler runner   ###
+###  for up to 23 hours. Cancel the run to free it.                  ###
 ###                                                                  ###
 ###  Defaults: the configuration of the GPU performance test         ###
 ###  (order 7, 32^3 mesh, 2 MPI ranks on 2 GPUs) with 5 time steps.  ###
@@ -47,7 +51,9 @@ jobs:
   parallel-gpu-profiling:
     name: Parallel GPU Profiling (NVFORTRAN)
     runs-on: [self-hosted, nibbler, gpu]
-    timeout-minutes: 480
+    # A whole node can take many hours to become free. Under 24 h, the longest
+    # a self-hosted job's token lasts, so that the artifact can still be uploaded.
+    timeout-minutes: 1380
 
     defaults:
       run:
@@ -157,12 +163,14 @@ jobs:
       - name: Fix workspace ownership
         run: sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
 
-      # One SLURM job for all measurements. It asks for its own GPUs but not for
-      # a whole node: an --exclusive job waited 8 hours in the queue without
-      # starting (run 49152030397). The jobs sharing the node are recorded in
-      # <out>/slurm_node.txt.
+      # One SLURM job for all measurements, on a whole node (--exclusive) so
+      # that other jobs do not disturb the timings: on 14 December, 5-6 other
+      # jobs shared the node and the first plain run did not finish in 30 min
+      # (run 49329621346). A whole node can take many hours to become free
+      # (an earlier --exclusive job waited 8 hours, run 49152030397), so this
+      # step waits up to 22 hours.
       # profile_case.sh records the exit status of every run in steps.tsv and
-      # carries on after a failing one.
+      # carries on after a failing one, except the first plain run.
       - name: Profile on the GPU nodes
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
@@ -175,16 +183,42 @@ jobs:
 
           echo "GPU partition now:"
           sinfo -p gpu -N -o '%N %T %G %C %e' 2>/dev/null || true
+          squeue -p gpu -o '%i %u %j %b %C %T %M %l %R' 2>/dev/null || true
+
+          # SLURM time limit: 12 hours, or the partition's limit if it is shorter.
+          # Slurm prints it as [days-]hours:minutes:seconds, minutes[:seconds]
+          # or "infinite".
+          to_minutes() {
+            local t=$1 d=0 h=0 m=0
+            [[ -z "$t" || "$t" == infinite || "$t" == UNLIMITED ]] && { echo 999999; return; }
+            if [[ "$t" == *-* ]]; then
+              d=${t%%-*}; t=${t#*-}
+              IFS=: read -r h m _ <<< "$t"
+            else
+              local p; IFS=: read -r -a p <<< "$t"
+              case ${#p[@]} in
+                3) h=${p[0]}; m=${p[1]} ;;
+                *) m=${p[0]} ;;
+              esac
+            fi
+            echo $(( 10#${d:-0} * 1440 + 10#${h:-0} * 60 + 10#${m:-0} ))
+          }
+          part_limit=$(sinfo -p gpu -h -o '%l' 2>/dev/null | head -n 1)
+          time_min=720
+          part_min=$(to_minutes "$part_limit")
+          (( part_min < time_min )) && time_min=$part_min
+          echo "gpu partition time limit: ${part_limit:-unknown}; this job asks for ${time_min} min"
 
           cat > profile_job.sh << SBATCH_EOF
           #!/bin/bash -l
           #SBATCH --job-name=TGVProfiling
           #SBATCH --ntasks=${MPI_RANKS}
           #SBATCH --cpus-per-task=4
-          #SBATCH --mem=64G
+          #SBATCH --mem=128G
           #SBATCH --partition=gpu
           #SBATCH --gres=gpu:${MPI_RANKS}
-          #SBATCH --time=04:00:00
+          #SBATCH --exclusive
+          #SBATCH --time=${time_min}
 
           source "$GITHUB_WORKSPACE/ci_env.sh"
           cd "$PWD"
@@ -196,7 +230,7 @@ jobs:
             scontrol show job "\$SLURM_JOB_ID" 2>/dev/null
           } > "${PROFILE_OUT}/slurm_node.txt"
           ./profile_case.sh --np ${MPI_RANKS} --modes ${PROFILE_MODES} --top-kernels ${TOP_KERNELS} \
-                            --step-timeout 30m --mpirun-args "--bind-to none" --out ${PROFILE_OUT} ${PROFILE_CONTROL}
+                            --step-timeout 90m --mpirun-args "--bind-to none" --out ${PROFILE_OUT} ${PROFILE_CONTROL}
           SBATCH_EOF
 
           job_id=$(sbatch --uid=$CI_USER --parsable profile_job.sh)
@@ -210,12 +244,19 @@ jobs:
           # also on time-out ("wait" so that the trap runs at once).
           trap 'scancel "$job_id" 2>/dev/null || true' EXIT INT TERM
 
-          max_wait=25200   # 7 h in the queue plus running: ends before the 8 h job limit
+          max_wait=79200   # 22 h in the queue plus running: ends before the 23 h job limit
           waited=0
+          progress="${PROFILE_OUT}/profile_case.log"
+          shown=0
           while squeue -j "$job_id" -h 2>/dev/null | grep -q .; do
             if [ $((waited % 300)) -eq 0 ]; then
               echo "[$(date +%T)] job ${job_id}: $(squeue -j "$job_id" -h -o '%T (%r) on %N, running time %M' 2>/dev/null)," \
                    "$(squeue -p gpu -h -t R 2>/dev/null | wc -l) job(s) running in the gpu partition"
+            fi
+            # The progress of profile_case.sh, as it happens
+            if [ -f "$progress" ]; then
+              n=$(wc -l < "$progress")
+              if (( n > shown )); then sed -n "$((shown + 1)),${n}p" "$progress" | cut -c1-200; shown=$n; fi
             fi
             if [ $waited -ge $max_wait ]; then
               echo "Time-out: job ${job_id} did not finish in ${max_wait} s"
@@ -233,7 +274,70 @@ jobs:
           cp slurm-${job_id}.out "${PROFILE_OUT}/" 2>/dev/null || true
           sacct -j $job_id --format=JobID,State,ExitCode,Elapsed,MaxRSS,NodeList || true
 
-          test -f "${PROFILE_OUT}/steps.tsv"
+          # Green only if profile_case.sh got to the end: a run whose first
+          # plain run failed, or that SLURM stopped, is a failure.
+          if ! grep -qs "done; results in" "${PROFILE_OUT}/profile_case.log"; then
+            echo "::error::profile_case.sh did not finish (SLURM job ${job_id}); the results step below shows how far it got"
+            exit 1
+          fi
+          failed=$(awk -F'\t' 'NR > 1 && $2 != "0" { printf "%s (exit %s) ", $1, $2 }' "${PROFILE_OUT}/steps.tsv")
+          if [ -n "$failed" ]; then echo "::warning::runs that failed: ${failed}"; fi
+
+      # The text results in the job log, one collapsible group per file, so
+      # that they can be read without downloading the artifact. The binary
+      # reports (.nsys-rep, .ncu-rep, .sqlite) are only in the artifact.
+      - name: Show the results
+        if: always()
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
+        run: |
+          set +e
+          o="${PROFILE_OUT}"
+          [ -d "$o" ] || { echo "No results folder $o"; exit 0; }
+          # Workflow commands in the files (a line starting with "::") are not run
+          token="stop-$(date +%s%N)"
+          show() {   # show <file> [last lines]
+            local f=$1 n=${2:-}
+            [ -f "$f" ] || return 0
+            echo "::group::${f#$o/}"
+            echo "::stop-commands::${token}"
+            if [ -n "$n" ]; then tail -n "$n" "$f"; else cat "$f"; fi
+            echo "::${token}::"
+            echo "::endgroup::"
+          }
+          echo "== Runs"
+          { column -t -s $'\t' "$o/steps.tsv" 2>/dev/null || cat "$o/steps.tsv"; } | cut -c1-160
+          show "$o/profile_case.log"
+          show "$o/info.txt"
+          show "$o/slurm_node.txt"
+          show "$o/efficiency/solver_stats.tsv"
+          show "$o/efficiency/gpu_memory_peak.tsv"
+          # GPU memory, load and power per minute from the nvidia-smi samples:
+          # shows whether a slow run was computing, waiting or hung
+          for f in "$o"/efficiency/nvidia-smi_run*.csv; do
+            [ -f "$f" ] || continue
+            echo "::group::per-minute GPU use: ${f#$o/}"
+            awk -F', *' 'FNR > 1 && $3 ~ /^[0-9]+$/ {
+                           k = substr($1, 12, 5) "  gpu " $2
+                           if (!(k in n)) order[++m] = k
+                           n[k]++; u[k] += $5; p[k] += $7; if ($3 > mem[k]) mem[k] = $3 }
+                         END { print "minute  gpu  max_memory_MiB  mean_util_%  mean_power_W"
+                               for (i = 1; i <= m; i++) { k = order[i]
+                                 printf "%s  %8d  %6.0f  %6.0f\n", k, mem[k], u[k] / n[k], p[k] / n[k] } }' "$f"
+            echo "::endgroup::"
+          done
+          for f in "$o"/logs/*_stacks.txt; do show "$f"; done
+          for f in "$o"/logs/*_rank*.log; do
+            case "$f" in
+              */acctime_rank*) show "$f" 400 ;;   # the NVCOMPILER_ACC_TIME summary is at the end
+              *)               show "$f" 80 ;;
+            esac
+          done
+          for f in "$o"/timeline/*_stats.txt "$o"/timeline/*_analyze.txt; do show "$f"; done
+          for f in "$o"/timeline/*cuda_gpu_kern_sum*.csv; do show "$f"; done
+          show "$o/kernels/kernels.tsv"
+          for f in "$o"/kernels/k*_details.txt; do show "$f"; done
+          for f in "$o"/memory/*cuda_gpu_mem_size_sum*.csv; do show "$f"; done
+          du -sh "$o"
 
       - name: Summary
         if: always()
@@ -241,7 +345,8 @@ jobs:
         run: |
           set +e
           {
-            echo "## Taylor-Green profiling: order ${POLY_ORDER}, ${TIME_STEPS} steps, ${MPI_RANKS} ranks"
+            echo "## Taylor-Green profiling: order ${POLY_ORDER}, ${TIME_STEPS} steps, ${MPI_RANKS} ranks, whole node"
+            echo "Text results: job log, step *Show the results*. Reports: artifact \`${PROFILE_OUT}\`."
             echo '```'
             column -t -s $'\t' "${PROFILE_OUT}/steps.tsv" 2>/dev/null | cut -c1-110
             echo
@@ -249,10 +354,11 @@ jobs:
             echo
             cat "${PROFILE_OUT}/efficiency/gpu_memory_peak.tsv" 2>/dev/null
             echo
-            head -n 12 "${PROFILE_OUT}/timeline/tgv_rank0_stats.txt" 2>/dev/null
+            head -n 20 "${PROFILE_OUT}/timeline/tgv_rank0_stats.txt" 2>/dev/null
+            echo
+            cat "${PROFILE_OUT}/kernels/kernels.tsv" 2>/dev/null
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          du -sh "${PROFILE_OUT}" || true
 
       - name: Upload the results
         if: always()

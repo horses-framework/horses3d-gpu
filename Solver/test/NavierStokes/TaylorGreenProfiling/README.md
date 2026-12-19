@@ -245,15 +245,15 @@ Treat the answer as a list of hypotheses. Check every number against the tables,
 |---|---|
 | `info` | `info.txt`: commit, compiler and profiler versions, GPUs (`nvidia-smi`), Slurm job; the build log if `Solver/build_profile.log` exists |
 | `efficiency` | `--repeats` plain runs: `Solver efficiency`, preprocessing and simulation time, and GPU memory and utilization sampled by `nvidia-smi` with the peak per GPU |
-| `acctime` | the `NVCOMPILER_ACC_TIME` summary of every rank |
 | `timeline` | the Nsight Systems report of every rank, its SQLite export, CSV tables (kernels, transfers by time and size, CUDA API, OpenACC, every kernel and copy of the loop, MPI, NVTX ranges if the build has them) and the analysis rules (GPU gaps of 1 ms and more, GPU utilization, synchronous copies) |
+| `acctime` | the `NVCOMPILER_ACC_TIME` summary of every rank |
+| `kernels` | Nsight Compute (`--set full`) on rank 0 for the `--top-kernels` most expensive kernels of the timeline |
 | `memory` | the run with the GPU memory graph (whole run, `NVCOMPILER_ACC_MEM_MANAGE=0`) |
 | `gpumetrics` | SM, memory bandwidth and other hardware metrics of all GPUs over time; needs counter access, like `ncu` |
-| `kernels` | Nsight Compute (`--set full`) on rank 0 for the `--top-kernels` most expensive kernels of the timeline |
 
-`--modes timeline,kernels` runs some of them; `--dry-run` prints the commands. Every run is listed in `steps.tsv` with its exit status, and a failing one does not stop the others. The logs of every rank are in `logs/`. `./profile_case.sh --help` lists all options.
+The modes run in the order of this table, the most useful first, so a run that is stopped early still has them. `--modes timeline,kernels` runs some of them; `--dry-run` prints the commands. Every run is listed in `steps.tsv` with its exit status, and a failing one does not stop the others, except the first plain run: if it fails there is nothing to profile. The logs of every rank are in `logs/`. Each run has a time limit (`--step-timeout`, 60 minutes by default); two minutes before it, `logs/<run>_stacks.txt` records what every solver process is doing (with `gdb`, if it is installed), so a hang can be told apart from a slow run. `./profile_case.sh --help` lists all options.
 
-On nibbler, the workflow `.github/workflows/Profiling_parallel_GPU.yml` does all of this: it builds with `PROFILE=YES`, writes a control file with the requested order and number of steps (by default the performance-test configuration, order 7 on two GPUs, with 5 steps), runs `profile_case.sh` in one Slurm job and uploads the folder as a workflow artifact. Start it from the Actions page, or by pushing a branch named `profiling/<name>` while the workflow is not yet on the default branch. Download the results with `gh run download <run id>`.
+On nibbler, the workflow `.github/workflows/Profiling_parallel_GPU.yml` does all of this: it builds with `PROFILE=YES`, writes a control file with the requested order and number of steps (by default the performance-test configuration, order 7 on two GPUs, with 5 steps), runs `profile_case.sh` in one Slurm job on a whole GPU node (`--exclusive`, so that other jobs do not disturb the timings), prints the text results in the job log and uploads the folder as a workflow artifact. The job can wait many hours for a free node; the workflow allows up to 23 hours in all. Start it from the Actions page, or by pushing a branch named `profiling/<name>` while the workflow is not yet on the default branch. Download the results with `gh run download <run id>`.
 
 ## Troubleshooting
 
