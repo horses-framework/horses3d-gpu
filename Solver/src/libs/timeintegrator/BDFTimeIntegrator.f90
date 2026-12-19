@@ -16,6 +16,7 @@ MODULE BDFTimeIntegrator
    use StopwatchClass            , only: Stopwatch
    use Utilities                 , only: AlmostEqual, toLower
    use MPI_Process_Info          , only: MPI_Process
+   use DeviceVectors
    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
    implicit none
    
@@ -82,6 +83,7 @@ MODULE BDFTimeIntegrator
    integer      , parameter   :: LIM_NEWTON_ITER = 12          ! If Newton converges but this limit is reached, jacobian matrix will be recomputed
    real(kind=RP), parameter   :: LINSOL_MAX_TOL  = 1.e-1_RP    ! Upper bound of the linear solver tolerance in the Newton loop
    logical                    :: PRINT_NEWTON_INFO
+   real(kind=RP), allocatable :: RHS_buf(:)                    ! Right-hand side of the Newton linear systems (on the device in OpenACC builds)
    
 contains
 !
@@ -180,6 +182,16 @@ contains
       end select
       
       call this % linsolver % construct (DimPrb,globalDimPrb,NCONS,controlVariables,sem,BDF_MatrixShift)             !Constructs linear solver 
+
+#ifdef _OPENACC
+!     The Newton vectors live on the device: only the matrix-free GMRES works on them
+!     -------------------------------------------------------------------------------
+      select type (ls => this % linsolver)
+         type is (MatFreeGMRES_t)
+         class default
+            error stop ':: Implicit time integration on GPUs requires linear solver = "matrix-free gmres"'
+      end select
+#endif
       
 !
 !     Setup BDF methods
@@ -248,7 +260,7 @@ contains
       this % inner_dt = dt            ! first inner_dt is the outer step dt 
       time = t
       
-      call sem % mesh % storage % local2GlobalQ(sem % NDOF)
+      call Local2GlobalQ_dev(sem % mesh, sem % NDOF, NCONS)
 !
 !     ********************
 !     Sub-time-step solver
@@ -323,7 +335,8 @@ contains
                this % inner_dt = this % inner_dt / 2._RP
                if (this % JacByConv)  call this % linsolver % ReSetOperatorDt(this % inner_dt)    ! Resets the operator with the new dt
                
-               sem % mesh % storage % Q = sem % mesh % storage % PrevQ(:, sem % mesh % storage % prevSol_index(1))  ! restores Q in sem to begin a new newton iteration
+               call DevCopy(size(sem % mesh % storage % Q), sem % mesh % storage % PrevQ(:, sem % mesh % storage % prevSol_index(1)), &
+                            sem % mesh % storage % Q)  ! restores Q in sem to begin a new newton iteration
                  
                if (PRINT_NEWTON_INFO) write(*,*) "Newton loop did not converge, trying a smaller dt = ", this % inner_dt
                
@@ -353,8 +366,8 @@ contains
       
 !~       if (MAXVAL(maxResidual) > sem % maxResidual) computeA = .TRUE.
       
-      call sem % mesh % storage % global2LocalQ
-      call sem % mesh % storage % global2LocalQdot
+      call Global2LocalQ_dev   (sem % mesh, NCONS, size(sem % mesh % storage % Q   ), sem % mesh % storage % Q   )
+      call Global2LocalQdot_dev(sem % mesh, NCONS, size(sem % mesh % storage % Qdot), sem % mesh % storage % Qdot)
       
    end subroutine TakeBDFStep
 !
@@ -495,17 +508,37 @@ contains
       class(GenericLinSolver_t),  intent (inout)   :: linsolver
       procedure(ComputeTimeDerivative_f)                   :: ComputeTimeDerivative
       !----------------------------------------------------------------
-      real(kind=RP)                                :: value
-      real(kind=RP)  :: RHS(NCONS*sem % NDOF)
+      integer :: n, k
+      real(kind=RP) :: invdt
       !----------------------------------------------------------------
       
-      call sem % mesh % storage % global2LocalQ
+      n = NCONS*sem % NDOF
+      if (allocated(RHS_buf)) then
+         if (size(RHS_buf) /= n) then
+            call DevDelete(RHS_buf)
+            deallocate(RHS_buf)
+         end if
+      end if
+      if (.not. allocated(RHS_buf)) then
+         allocate(RHS_buf(n))
+         call DevCreate(RHS_buf)
+      end if
+      
+      call Global2LocalQ_dev(sem % mesh, NCONS, n, sem % mesh % storage % Q)
       call ComputeTimeDerivative( sem % mesh, sem % particles, t, CTD_IGNORE_MODE)
-      call sem % mesh % storage % local2GlobalQdot(sem % NDOF)
+      call Local2GlobalQdot_dev(sem % mesh, sem % NDOF, NCONS)
       
-      RHS = BDF_GetRHS(sem % mesh % storage, dt)
+!     RHS = BDF_GetRHS(sem % mesh % storage, dt), on the device
+!     ---------------------------------------------------------
+      invdt = 1._RP/dt
+      associate (storage => sem % mesh % storage)
+      call DevBDFRHS(n, storage % Q, storage % Qdot, BDFCoeff(1,order), invdt, RHS_buf)
+      do k=1, order
+         call DevBDFAddPrev(n, storage % PrevQ(:,storage % prevSol_index(k)), BDFCoeff(k+1,order), invdt, RHS_buf)
+      end do
+      end associate
       
-      call linsolver % SetRHS(RHS)
+      call linsolver % SetRHS(RHS_buf)
       
       call linsolver % AssemblyRHS     ! b must be assembled before using
    end subroutine ComputeRHS
@@ -517,7 +550,12 @@ contains
       type(DGSem),                     intent(inout)    :: sem
       class(GenericLinSolver_t),       intent(inout)    :: linsolver
       
-      sem % mesh % storage % Q = sem % mesh % storage % Q  + linsolver % GetX()
+      select type (ls => linsolver)
+         type is (MatFreeGMRES_t)      ! x is on the device in OpenACC builds
+            call DevAdd(size(sem % mesh % storage % Q), ls % x, sem % mesh % storage % Q)
+         class default
+            sem % mesh % storage % Q = sem % mesh % storage % Q  + linsolver % GetX()
+      end select
       
    end subroutine UpdateNewtonSol
 !
@@ -580,6 +618,9 @@ contains
       logical, optional :: NotANewStep
       !------------------------------------------------------
       integer :: i      ! Counter
+#ifdef _OPENACC
+      logical, save :: PrevQ_onDevice = .FALSE.
+#endif
       !------------------------------------------------------
       
       if (present(NotANewStep)) then
@@ -591,6 +632,16 @@ contains
       order = min(StepsTaken, bdf_order)
       
       call storage % SetGlobalPrevQ(storage % Q)
+#ifdef _OPENACC
+!     SetGlobalPrevQ allocates PrevQ and rotates the indexes on the host; the copy is done on the device
+!     --------------------------------------------------------------------------------------------------
+      if (storage % prevSol_num < 1) return
+      if (.not. PrevQ_onDevice) then
+         call DevCreate(storage % PrevQ)
+         PrevQ_onDevice = .TRUE.
+      end if
+      call DevCopy(size(storage % Q), storage % Q, storage % PrevQ(:,storage % prevSol_index(1)))
+#endif
    end subroutine BDF_SetPreviousSolution
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
