@@ -356,12 +356,14 @@
 !
 !#ifdef HAS_MKL  ! Version 18.0.2 (The LU routines that are used modify the residuals slightly)
             INTEGER                            :: iterations(3:7) = [2, 0, 0, 0, 0]
-            REAL(KIND=RP), DIMENSION(3:7)      :: residuals = [2.8410807014535745E+01_RP, 0E-11_RP, &
+            REAL(KIND=RP), DIMENSION(3:7)      :: residuals = [2.8410807044696845E+01_RP, 0E-11_RP, &
                                                                0E-011_RP, 0E-011_RP, &
                                                                0E-011_RP]
-            real(kind=RP), parameter           :: wake_u = -4.2936896453733210E-006_RP
-            real(kind=RP), parameter           :: cd = 4.8357956435307337_RP
-            real(kind=RP), parameter           :: cl = 8.1127751421217198E-06_RP
+!           Block-Jacobi (analytical Jacobian) run on one process, CI build (gfortran, DEBUG).
+!           They changed by ~1e-9 with the GMRES fixes (relative tolerance, Givens rotation)
+            real(kind=RP), parameter           :: wake_u = -4.2936884390568513E-06_RP
+            real(kind=RP), parameter           :: cd = 4.8357956436218306_RP
+            real(kind=RP), parameter           :: cl = 8.1127276866377329E-06_RP
 !
 !           Comparison tolerances (relative), selected through the solution file name
             real(kind=RP)                      :: res_tol, mon_tol
