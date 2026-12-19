@@ -137,7 +137,7 @@ module FarfieldBCClass
 !        Analyze the gathered data
 !        -------------------------
 #if defined(SPALARTALMARAS)
-         call GetValueWithDefault(bcdict, "Turbulence parameter theta", refValues % mu, ConstructFarfieldBC % eddy_theta)
+         call GetValueWithDefault(bcdict, "turbulence parameter theta", refValues % mu, ConstructFarfieldBC % eddy_theta)
          ConstructFarfieldBC % eddy_theta = ConstructFarfieldBC % eddy_theta / refValues % mu
 #endif
          call GetValueWithDefault(bcdict, "pressure", refValues % p / dimensionless % gammaM2, ConstructFarfieldBC % p)

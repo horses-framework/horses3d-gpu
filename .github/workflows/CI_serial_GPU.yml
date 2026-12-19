@@ -1228,6 +1228,29 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh IsentropicVortexSRF ./horses3d.ns IsentropicVortexSRF.control
         if: '!cancelled()'
 
+#
+# 61) Cylinder with the characteristic farfield boundary condition
+# ----------------------------------------------------------------
+      - name: Build NSCylinderFarfield
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+      - name: Run NSCylinderFarfield
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderFarfield ./horses3d.ns CylinderFarfield.control
+        if: '!cancelled()'
+      - name: Run NSCylinderFarfieldLES
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderFarfieldLES ./horses3d.ns CylinderFarfieldLES.control
+        if: '!cancelled()'
+      - name: Run NSCylinderFarfieldSupersonic
+        working-directory: ./Solver/test/NavierStokes/CylinderFarfield
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderFarfieldSupersonic ./horses3d.ns CylinderFarfieldSupersonic.control
+        if: '!cancelled()'
+
 ########################################################################
 #######                INCOMPRESSIBLE_NS TESTS                 ########
 ########################################################################
