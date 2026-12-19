@@ -1316,6 +1316,12 @@ module FASMultigridClass
       !Destruct Multigrid storage
       deallocate (Solver % MGStorage) ! allocatable components are automatically deallocated
 
+      ! Destruct the Jacobian computer (if present)
+      if ( allocated(Solver % Jacobian) ) then
+         call Solver % Jacobian % Destruct
+         deallocate(Solver % Jacobian)
+      end if
+
       ! Destruct linear solver (if present)
       if (Smoother .ge. IMPLICIT_SMOOTHER_IDX) then
          ! call Solver % linsolver % destroy FINDME

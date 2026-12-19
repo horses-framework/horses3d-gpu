@@ -217,6 +217,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: STOP THE SIMULATION WHEN THE RESIDUALS ARE NaN (ContainsNaN)
+# ------------------------------------------------------------------------
+
+      - name: Build unit test NaNResiduals
+        working-directory: ./Solver/test/Components/NaNResiduals
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run unit test NaNResiduals
+        working-directory: ./Solver/test/Components/NaNResiduals
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestNaNResiduals_Parallel mpirun -np 2 --bind-to none ./bin/TestNaNResiduals
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check
@@ -310,6 +326,24 @@ jobs:
       - name: Run NSCylinderIP
         working-directory: ./Solver/test/NavierStokes/CylinderIP
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderIP mpirun -np 2 --bind-to none ./horses3d.ns CylinderIP.control
+        if: '!cancelled()'
+
+#
+# 1c) CYLINDER BR2 (Bassi-Rebay 2 viscous discretization)
+# -------------------------------------------------------
+# NOTE: not run on GPUs yet; BR2 has only been tested on CPUs (CI_parallel_NS)
+
+      - name: Build NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run NSCylinderBR2
+        working-directory: ./Solver/test/NavierStokes/CylinderBR2
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderBR2 mpirun -np 2 --bind-to none ./horses3d.ns CylinderBR2.control
         if: '!cancelled()'
 
 #

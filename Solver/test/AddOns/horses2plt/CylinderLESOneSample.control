@@ -1,0 +1,54 @@
+!
+!  One time step of the LES cylinder, with the statistics monitor taking a single sample
+!  (iteration 1). The statistics then equal the solution at iteration 1, so <k_sgs> and
+!  <mu_sgs> of RESULTS/CylinderLESOneSample.stats.hsol must match ksgs and mu_sgs of
+!  RESULTS/CylinderLESOneSample_0000000001.hsol. No Favre averages: Reynolds route.
+!
+Flow equations        = "NS"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 1
+Output Interval       = 1
+Convergence tolerance = 1.d-10
+cfl                   = 0.3
+dcfl                  = 0.3
+mach number           = 0.3
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderLESOneSample.hsol"
+save gradients with solution = .true.
+autosave mode         = "iteration"
+autosave interval     = 1
+riemann solver        = roe
+
+! -------------------------
+! LES: Vreman (L_s = sqrt(C) Delta), saved in the solution files
+! -------------------------
+LES model             = Vreman
+LES model intensity   = 0.07
+save les with solution = .true.
+restart               = .false.
+restart file name     = "RESULTS/CylinderLESOneSample.hsol"
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+#define boundary back__left__front
+  type = Inflow
+#end
+
+#define boundary right
+  type = Outflow
+#end
+
+#define statistics
+   Sampling interval  = 1
+   Starting iteration = 1
+   averaging          = reynolds, sgs
+#end
