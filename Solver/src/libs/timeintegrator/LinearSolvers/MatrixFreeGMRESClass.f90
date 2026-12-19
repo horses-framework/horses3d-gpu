@@ -2,6 +2,12 @@
 !
 !      Class for solving linear systems using a matrix free GMRES
 !
+!      In OpenACC builds, the vectors (RHS, x, x0, Ur, F_Ur, W and the Krylov vectors V and Z) live
+!      on the device, and the solver only uses device kernels (DeviceVectors) and
+!      ComputeTimeDerivative. H, the Givens rotations, g and y (size m) are kept on the host. The
+!      Block-Jacobi preconditioner and user-defined matrix actions still run on the host: their
+!      input and output are copied between host and device in each call.
+!
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 module MatrixFreeGMRESClass
    use GenericLinSolverClass  , only: GenericLinSolver_t, MatrixShift_FCN, MatrixShift
@@ -10,7 +16,8 @@ module MatrixFreeGMRESClass
    use FTValueDictionaryClass , only: FTValueDictionary
    use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
-   use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
+   use MPI_Utilities          , only: MPI_SumAll
+   use DeviceVectors
    implicit none
    
    private
@@ -49,6 +56,8 @@ module MatrixFreeGMRESClass
 !     ---------------------------------------
       real(kind=RP), allocatable           :: F_Ur(:)          ! Qdot at the beginning of solving procedure
       real(kind=RP), allocatable           :: Ur(:)            ! Q at the beginning of solving procedure
+      real(kind=RP), allocatable, private  :: u_fd(:)          ! Perturbed state Ur + eps*x
+      real(kind=RP), allocatable, private  :: F_fd(:)          ! F(Ur + eps*x)
       
 !     Variables for user-defined matrix action
 !     ----------------------------------------
@@ -98,7 +107,7 @@ module MatrixFreeGMRESClass
          procedure                           :: SetMatrixAction   => GMRES_SetMatrixAction
          
          ! Internal procedures:
-         procedure :: p_F                                   ! Get the time derivative for a specific global Q
+         procedure :: EvalF                                 ! Get the time derivative for a specific global Q
          procedure :: MatrixAction  => GMRES_MatrixAction   ! Matrix action
          
          ! Preconditioner action procedures
@@ -241,8 +250,18 @@ contains
          allocate(this % x   (DimPrb))
          allocate(this % F_Ur(DimPrb))
          allocate(this % Ur  (DimPrb))
-         this%x0 = 0.0_RP
          allocate(this%W (DimPrb))
+         allocate(this % u_fd(DimPrb))
+         allocate(this % F_fd(DimPrb))
+         call DevCreate(this % u_fd)
+         call DevCreate(this % F_fd)
+         call DevCreate(this % RHS )
+         call DevCreate(this % x0  )
+         call DevCreate(this % x   )
+         call DevCreate(this % F_Ur)
+         call DevCreate(this % Ur  )
+         call DevCreate(this % W   )
+         call DevFill(DimPrb, 0.0_RP, this % x0)
          call AllocateKrylovSpace(this)
          
       end subroutine GMRES_Construct
@@ -255,8 +274,14 @@ contains
          implicit none
          class(MatFreeGMRES_t), intent(inout) :: this
          
-         if (allocated(this%V )) deallocate(this%V )
-         if (allocated(this%Z )) deallocate(this%Z )
+         if (allocated(this%V )) then
+            call DevDelete(this%V)
+            deallocate(this%V )
+         end if
+         if (allocated(this%Z )) then
+            call DevDelete(this%Z)
+            deallocate(this%Z )
+         end if
          if (allocated(this%H )) deallocate(this%H )
          if (allocated(this%Y )) deallocate(this%Y )
          if (allocated(this%cc)) deallocate(this%cc)
@@ -264,7 +289,11 @@ contains
          if (allocated(this%g )) deallocate(this%g )
          
          allocate(this%V (this%DimPrb,this%m+1))
-         if (this % Preconditioner /= PC_NONE) allocate(this%Z(this%DimPrb,this%m))
+         call DevCreate(this%V)
+         if (this % Preconditioner /= PC_NONE) then
+            allocate(this%Z(this%DimPrb,this%m))
+            call DevCreate(this%Z)
+         end if
          allocate(this%H (this%m+1,this%m))
          allocate(this%Y (this%m))
          allocate(this%cc(this%m))
@@ -315,7 +344,7 @@ contains
       real(kind=RP)            , intent(in) :: RHS(this % DimPrb)
       !---------------------------------------------------------------------
       
-      this % RHS = RHS
+      call DevCopy(this % DimPrb, RHS, this % RHS)   ! RHS must be on the device (OpenACC builds)
       
    end subroutine GMRES_SetRHS
 !
@@ -342,6 +371,7 @@ contains
          REAL(KIND=RP)                        :: x(this % DimPrb)
          !-----------------------------------------------------------
          
+         call DevUpdateHost(this % x)
          x = this % x
          
       end function GetX
@@ -358,9 +388,9 @@ contains
       
       SELECT CASE (TypeOfNorm)
          CASE ('infinity')
-            xnorm = infNorm(this % x)
+            xnorm = DevInfNorm(this % DimPrb, this % x)
          CASE ('l2')
-            xnorm = L2Norm(this % x)
+            xnorm = DevL2Norm(this % DimPrb, this % x)
          CASE DEFAULT
             error stop 'MatFreeSmoothClass ERROR: Norm not implemented yet'
       END SELECT
@@ -409,6 +439,17 @@ contains
          class(MatFreeGMRES_t), intent(inout)          :: this
          !------------------------------------------------
          
+         call DevDelete(this % RHS )
+         call DevDelete(this % x   )
+         call DevDelete(this % x0  )
+         call DevDelete(this % F_Ur)
+         call DevDelete(this % Ur  )
+         call DevDelete(this % W   )
+         call DevDelete(this % u_fd)
+         call DevDelete(this % F_fd)
+         call DevDelete(this % V   )
+         if (allocated(this%Z)) call DevDelete(this % Z)
+         
          deallocate(this % RHS )
          deallocate(this % x   )
          deallocate(this % x0  )
@@ -418,6 +459,7 @@ contains
          deallocate(this%V)
          deallocate(this%H)
          deallocate(this%W)
+         deallocate(this % u_fd, this % F_fd)
          deallocate(this%Y)
          deallocate(this%cc)
          deallocate(this%ss)
@@ -507,7 +549,8 @@ contains
          class(MatFreeGMRES_t), intent(inout)         :: this
          real(kind = RP)                           :: x0(:)
          
-         this%x0 = x0
+         this%x0 = x0                      ! Host input
+         call DevUpdateDevice(this % x0)
       end subroutine
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -521,9 +564,10 @@ contains
          implicit none
          class(MatFreeGMRES_t), intent(inout)   :: this
          procedure(ComputeTimeDerivative_f)     :: ComputeTimeDerivative
-         integer                                :: i, j, k, m
+         integer                                :: i, j, k, m, n
          real(kind = RP)                        :: tmp1, tmp2, hnext
          
+         n = this % DimPrb
          this % CONVERGED = .FALSE.
          this % ERROR_CODE = 0
          
@@ -531,18 +575,18 @@ contains
 !        ----------------
          call this % MatrixAction(this%x0,this%V(:,1), ComputeTimeDerivative)
          
-         this%V(:,1) = this%RHS - this%V(:,1)   
+         call DevSubFrom(n, this%RHS, this%V(:,1))     ! V(:,1) = RHS - A x0
          this%g      = 0.0_RP
-         this%g(1)   = L2Norm(this%V(:,1))
+         this%g(1)   = DevL2Norm(n, this%V(:,1))
          this%res    = this%g(1)
          
          if (this%g(1) <= this%target_res) then
-            this%x = this%x0
+            call DevCopy(n, this%x0, this%x)
             this%CONVERGED = .TRUE.
             return
          end if
          
-         this%V(:,1) = this%V(:,1) / this%g(1)
+         call DevDivide(n, this%g(1), this%V(:,1))
          
          this%H = 0.0_RP
          m = 0
@@ -561,13 +605,13 @@ contains
 !           Modified Gram-Schmidt
 !           ---------------------
             do i = 1,j
-               this%H(i,j) = dot_product(this%W,this%V(:,i))
+               this%H(i,j) = DevDot(n, this%W, this%V(:,i))
                call MPI_SumAll(this%H(i,j))
                
-               this%W = this%W - this%H(i,j) * this%V(:,i)
+               call DevSubScaled(n, this%H(i,j), this%V(:,i), this%W)   ! W = W - H(i,j) V(:,i)
             end do
             
-            hnext = L2Norm(this%W)
+            hnext = DevL2Norm(n, this%W)
             this%H(j+1,j) = hnext
             
 !           Apply previous Givens rotations to the new column
@@ -612,7 +656,7 @@ contains
                exit
             end if
             
-            this%V(:,j+1) = this%W / hnext
+            call DevDivideCopy(n, hnext, this%W, this%V(:,j+1))
             
             if (this%niter >= this%maxiter) exit
          end do ! End of Krylov loop
@@ -625,9 +669,9 @@ contains
          
          select case (this % Preconditioner)
             case (PC_NONE)
-               this%x = this%x0 + matmul(this%V(:,1:m),this%y(1:m))
+               call DevLinComb(n, m, this%x0, this%V, this%y, this%x)   ! x = x0 + V(:,1:m) y
             case default !PC_GMRES, PC_BlockJacobi
-               this%x = this%x0 + matmul(this%Z(:,1:m),this%y(1:m))
+               call DevLinComb(n, m, this%x0, this%Z, this%y, this%x)   ! x = x0 + Z(:,1:m) y
          end select
        end subroutine innerGMRES
 !
@@ -672,10 +716,10 @@ contains
 !        ---------------------------------------------------------------------
          if ( (.not. this % UserDef_Ax) .and. (.not. this % ExternalLinearization) ) then
             if (.not. associated(this % p_sem) ) error stop 'MatFreeGMRES needs sem or MatrixAction'
-            call this % p_sem % mesh % storage % local2GlobalQ(this % p_sem % NDOF)
-            this % Ur   = this % p_sem % mesh % storage % Q
-            this % F_Ur = this % p_F (this % Ur, ComputeTimeDerivative)
-            this % eps_fd = sqrt(epsilon(1._RP)) * sqrt(1._RP + L2Norm(this % Ur))   ! Walker-Pernice (PETSc's default)
+            call Local2GlobalQ_dev(this % p_sem % mesh, this % p_sem % NDOF, NCONS)
+            call DevCopy(this % DimPrb, this % p_sem % mesh % storage % Q, this % Ur)
+            call this % EvalF(this % Ur, this % F_Ur, ComputeTimeDerivative)
+            this % eps_fd = sqrt(epsilon(1._RP)) * sqrt(1._RP + DevL2Norm(this % DimPrb, this % Ur))   ! Walker-Pernice (PETSc's default)
          end if
          
 !        Preconditioner initializations
@@ -696,8 +740,8 @@ contains
                end if
             case (PC_GMRES)
                if (.not. this % UserDef_Ax) then
-                  this % PCsolver % Ur     = this % Ur
-                  this % PCsolver % F_Ur   = this % F_Ur
+                  call DevCopy(this % DimPrb, this % Ur  , this % PCsolver % Ur  )
+                  call DevCopy(this % DimPrb, this % F_Ur, this % PCsolver % F_Ur)
                   this % PCsolver % eps_fd = this % eps_fd
                end if
                ! The inner solve only needs to reduce the residual of the (unit-norm) Krylov vector by a factor 10
@@ -709,15 +753,15 @@ contains
          
          this%niter = 0
          this%CONVERGED = .FALSE.
-         this%x0 = 0._RP   ! Good initial guess for the Newton linearized system 
+         call DevFill(this % DimPrb, 0._RP, this % x0)   ! Good initial guess for the Newton linearized system 
          
 !        Convergence target (same convention as PETSc's KSP with rtol=atol=tol)
 !        ----------------------------------------------------------------------
-         bnorm = L2Norm(this % RHS)
+         bnorm = DevL2Norm(this % DimPrb, this % RHS)
          this % target_res = max(this % tol * bnorm, this % tol)
          
          if (bnorm == 0.0_RP) then
-            this % x     = 0.0_RP
+            call DevFill(this % DimPrb, 0._RP, this % x)
             this % res   = 0.0_RP
             this % rnorm = 0.0_RP
             this % CONVERGED = .TRUE.
@@ -734,7 +778,7 @@ contains
                exit
             end if
             if(this%CONVERGED .OR. (this%niter .GE. this%maxiter)) exit
-            this%x0 = this%x
+            call DevCopy(this % DimPrb, this % x, this % x0)
          end do
          
          this % rnorm = this % res
@@ -752,14 +796,14 @@ contains
          implicit none
          !---------------------------------------------------------
          class(MatFreeGMRES_t), intent(inout) :: this
-         real(kind=RP)        , intent(in)    :: v(:)
-         real(kind=RP)        , intent(out)   :: Pv(:)
+         real(kind=RP)        , intent(in)    :: v(this % DimPrb)
+         real(kind=RP)        , intent(out)   :: Pv(this % DimPrb)
          procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
          !---------------------------------------------------------
           
          call this % PCSolver % SetRHS(v)
          call this % PCSolver % Solve(NCONS, NGRAD, ComputeTimeDerivative,time = this % timesolve, dt = this % dtsolve)
-         Pv = this % PCSolver % x
+         call DevCopy(this % DimPrb, this % PCSolver % x, Pv)
                         
       end subroutine PC_GMRES_Ax
 !
@@ -772,14 +816,14 @@ contains
          implicit none
          !---------------------------------------------------------
          class(MatFreeGMRES_t), intent(inout) :: this
-         real(kind=RP)        , intent(in)    :: v(:)
-         real(kind=RP)        , intent(out)   :: Pv(:)
-         !---------------------------------------------------------
-         integer :: eID
-         real(kind=RP), allocatable :: x(:)
+         real(kind=RP)        , intent(inout) :: v(:)
+         real(kind=RP)        , intent(inout) :: Pv(:)
          !---------------------------------------------------------
          
+!        The block LU solve runs on the host (TODO: port the Block-Jacobi preconditioner)
+         call DevUpdateHost(v)
          call this % BlockPreco % SolveBlocks_LU(Pv,v)
+         call DevUpdateDevice(Pv)
          
       end subroutine PC_BlockJacobi_Ax
 !
@@ -792,61 +836,69 @@ contains
          implicit none
          !-arguments-----------------------------------------------
          class(MatFreeGMRES_t), intent(inout) :: this
-         real(kind=RP), intent(in)            :: x (this % DimPrb)
-         real(kind=RP), intent(out)           :: Ax(this % DimPrb)
+         real(kind=RP), intent(inout)         :: x (this % DimPrb)
+         real(kind=RP), intent(inout)         :: Ax(this % DimPrb)
          procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
          !-local-variables-----------------------------------------
+         integer       :: n
          real(kind=RP) :: eps, shift, xnorm
          !---------------------------------------------------------
          
+         n = this % DimPrb
+         
          if (this % UserDef_Ax) then
+!           User-defined matrix actions run on the host
+            call DevUpdateHost(x)
             Ax = this % User_MatrixAction(x)
+            call DevUpdateDevice(Ax)
          else
-            xnorm = L2Norm(x)
+            xnorm = DevL2Norm(n, x)
             if (xnorm == 0.0_RP) then
-               Ax = 0.0_RP
+               call DevFill(n, 0.0_RP, Ax)
                return
             end if
             
             eps   = this % eps_fd / xnorm
             shift = MatrixShift(this % dtsolve)
             
-            Ax = ( this % p_F(this % Ur + x * eps, ComputeTimeDerivative) - this % F_Ur)/ eps  + shift * x     !First order 
+!           First order: Ax = (F(Ur + x*eps) - F(Ur))/eps + shift*x
+            call DevFDState(n, this % Ur, x, eps, this % u_fd)
+            call this % EvalF(this % u_fd, this % F_fd, ComputeTimeDerivative)
+            call DevFDProduct(n, this % F_fd, this % F_Ur, x, eps, shift, Ax)
          end if
          
       end subroutine GMRES_MatrixAction
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-!     ---------------------------------------------------
-!     Function to return the time derivative using a specific solution vector
-!     ---------------------------------------------------
-      FUNCTION p_F(this,u, computeTimeDerivative) RESULT(F)
-         IMPLICIT NONE
+!     -----------------------------------------------------------------------
+!     Time derivative F = F(u) for a given solution vector u
+!     -> The elements are loaded with u, and then restored with the global Q
+!        (which is not modified). The global Qdot holds F on return.
+!     -----------------------------------------------------------------------
+      subroutine EvalF(this, u, F, ComputeTimeDerivative)
+         implicit none
          !-arguments-----------------------------------------------
-         class(MatFreeGMRES_t), INTENT(INOUT) :: this
-         REAL(KIND=RP)        , INTENT(IN)    :: u(this % DimPrb)
-         procedure(ComputeTimeDerivative_f)           :: ComputeTimeDerivative
-         REAL(KIND=RP)                        :: F(this % DimPrb)
-         !-local-variables-----------------------------------------
-         REAL(KIND=RP)                        :: u_p(this % DimPrb)
+         class(MatFreeGMRES_t), intent(inout) :: this
+         real(kind=RP)        , intent(in)    :: u(this % DimPrb)
+         real(kind=RP)        , intent(inout) :: F(this % DimPrb)
+         procedure(ComputeTimeDerivative_f)   :: ComputeTimeDerivative
          !---------------------------------------------------------
          
-         ! Save original Q
-         u_p = this % p_sem % mesh % storage % Q
+         associate( mesh => this % p_sem % mesh, n => this % DimPrb )
          
-         ! Obtain derivative with new Q
-         this % p_sem % mesh % storage % Q = u
-         call this % p_sem % mesh % storage % global2LocalQ
-         call ComputeTimeDerivative(this % p_sem % mesh, this % p_sem % particles, this % timesolve, CTD_IGNORE_MODE)
-         call this % p_sem % mesh % storage % local2GlobalQdot(this % p_sem % NDOF)
+         ! Obtain derivative with the new Q
+         call Global2LocalQ_dev(mesh, NCONS, n, u)
+         call ComputeTimeDerivative(mesh, this % p_sem % particles, this % timesolve, CTD_IGNORE_MODE)
+         call Local2GlobalQdot_dev(mesh, this % p_sem % NDOF, NCONS)
          
-         F = this % p_sem % mesh % storage % Qdot
+         call DevCopy(n, mesh % storage % Qdot, F)
 
-         ! Restore original Q
-         this % p_sem % mesh % storage % Q = u_p   ! TODO: this step can be avoided if Ur is not read in the "child" GMRES (the preconditioner)
-         call this % p_sem % mesh % storage % global2LocalQ
-      END FUNCTION p_F
+         ! Restore the original Q in the elements
+         call Global2LocalQ_dev(mesh, NCONS, n, mesh % storage % Q)
+         
+         end associate
+      end subroutine EvalF
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
