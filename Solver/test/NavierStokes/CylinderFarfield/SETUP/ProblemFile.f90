@@ -320,6 +320,9 @@ end module ProblemFileFunctions
                   q(3) = q(1)*v
                   q(4) = q(1)*w
                   q(5) = p/(gamma - 1._RP) + 0.5_RP*q(1)*(u**2 + v**2 + w**2)
+#if defined(SPALARTALMARAS)
+                  q(6) = q(1)*3.0_RP    ! rho * theta_eddy, as in FlatPlateSA
+#endif
 
                   mesh % elements(eID) % storage % q(:,i,j,k) = q 
                end do;        end do;        end do
@@ -569,11 +572,11 @@ end module ProblemFileFunctions
                              1.2800238760708558E+02_RP, 3.2111520280711464E-01_RP ]
             else if ( index(monitors % solution_file, "CylinderFarfieldSA") > 0 ) then
                testName  = "Cylinder farfield SA"
-               residuals(1:6) = [ 1.1846738494824772E+01_RP, 2.7400360188415512E+01_RP, &
-                                  3.0512885601032030E-01_RP, 3.0561283387411919E+01_RP, &
-                                  3.3463197720090614E+02_RP, 1.2267044347610575E+01_RP ]
-               mon       = [ 4.2628157778761285E+01_RP, -1.3380303539009168E+02_RP, &
-                             1.3042387135445131E+02_RP, 8.0643814179506190E+00_RP ]
+               residuals(1:6) = [ 1.1783734392947316E+01_RP, 2.7164314148016391E+01_RP, &
+                                  3.3380444790158503E-01_RP, 3.0415272964476564E+01_RP, &
+                                  3.3233353608527608E+02_RP, 3.7108751436444933E+01_RP ]
+               mon       = [ 4.2669062630296921E+01_RP, -1.3380221961183722E+02_RP, &
+                             1.3042090916227224E+02_RP, 8.0643805873915611E+00_RP ]
             else
                testName  = "Cylinder farfield"
                residuals(1:5) = [ 1.1791168956249340E+01_RP, 2.7272120156280216E+01_RP, &
