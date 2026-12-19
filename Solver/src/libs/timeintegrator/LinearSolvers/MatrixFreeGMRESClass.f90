@@ -11,6 +11,7 @@ module MatrixFreeGMRESClass
    use MatrixClass            , only: Matrix_t, DenseBlockDiagMatrix_t, SparseBlockDiagMatrix_t
    use PhysicsStorage        , only: NCONS, NGRAD, CTD_IGNORE_MODE
    use MPI_Utilities          , only: infNorm, L2Norm, MPI_SumAll
+   use Utilities              , only: AlmostEqual
    implicit none
    
    private
@@ -44,6 +45,8 @@ module MatrixFreeGMRESClass
       
       real(kind=RP)                        :: timesolve        ! Time at the solution
       real(kind=RP)                        :: dtsolve          ! dt for the solution
+      real(kind=RP)                        :: Ashift = 0.0_RP  ! Shift (-BDF coefficient/dt) applied to BlockA
+      logical                              :: BlockAReady = .FALSE. ! BlockA holds a (shifted and factorized) Jacobian
       
 !     Variables for matrix-free matrix action
 !     ---------------------------------------
@@ -450,10 +453,14 @@ contains
 
          this % dtsolve = dt
          
+!        BlockA is a newly computed Jacobian: shift it and factorize
+!        -----------------------------------------------------------
          if (this % Preconditioner == PC_BlockJacobi) then
             shift = MatrixShift(dt)
             call this % BlockA % shift( shift )
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            this % Ashift      = shift
+            this % BlockAReady = .TRUE.
          end if
          
       END SUBROUTINE SetOperatorDt
@@ -470,10 +477,15 @@ contains
          
          this % dtsolve = dt
          
-         if (this % Preconditioner == PC_BlockJacobi) then
+!        BlockA holds J + Ashift*I: replace the shift with the one of the new dt (the Jacobian
+!        itself does not depend on dt) and factorize again
+!        ------------------------------------------------------------------------------------
+         if ( (this % Preconditioner == PC_BlockJacobi) .and. this % BlockAReady ) then
             shift = MatrixShift(dt)
-            call this % BlockA % shift( shift )
+            if ( AlmostEqual(shift, this % Ashift) ) return
+            call this % BlockA % shift( shift - this % Ashift )
             call this % BlockA % FactorizeBlocks_LU(this % BlockPreco)
+            this % Ashift = shift
          end if
          
       END SUBROUTINE ReSetOperatorDt
@@ -686,6 +698,8 @@ contains
                      call this % SetOperatorDt(dt) ! the matrix is factorized inside
                      
                      ComputeA = .FALSE.
+                  else
+                     call this % ReSetOperatorDt(dt) ! the time step may have changed (e.g. adaptive dt)
                   end if
                else
                   call this % Jacobian % Compute (this % p_sem, nEqn, time, this % BlockA, ComputeTimeDerivative, BlockDiagonalized = .TRUE.)

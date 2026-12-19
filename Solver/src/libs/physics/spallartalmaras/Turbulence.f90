@@ -16,6 +16,9 @@ module SpallartAlmarasTurbulence
 !
    private
    public SAmodel, InitializeTurbulenceModel, Spalart_Almaras_t, SA_ComputeViscosity
+   public SA_SOURCE_JAC_FULL, SA_SOURCE_JAC_NEGATIVE, SA_SOURCE_JAC_NONE
+
+   integer, parameter :: SA_SOURCE_JAC_FULL = 1, SA_SOURCE_JAC_NEGATIVE = 2, SA_SOURCE_JAC_NONE = 3
 
 !  ****************
 !  Class definition
@@ -53,6 +56,7 @@ module SpallartAlmarasTurbulence
 
          procedure, public  :: ComputeViscosity    => SA_ComputeViscosity
          procedure          :: ComputeSourceTerms  => SA_Compute_SourceTerms          
+         procedure          :: ComputeSourceJacobian => SA_Compute_SourceJacobian
    end type Spalart_Almaras_t
 !
 
@@ -187,6 +191,241 @@ module SpallartAlmarasTurbulence
      end subroutine SA_Compute_SourceTerms
 
 
+
+!/////////////////////////////////////////////////////////
+!
+!     ---------------------------------------------------------------------------------------
+!     SA_Compute_SourceJacobian:
+!        Jacobian of the source term of SA_Compute_SourceTerms with respect to the conserved
+!        variables at a point, dS/dQ, with the gradients ∇Q frozen (the dependence through the
+!        gradients couples different nodes and is neglected). Only the SA equation has a source:
+!
+!           S6 = P - D + K,
+!           P  = cb1 Stilde q6               (theta >= 0)    P = cb1 Omega q6 gn(chi)   (theta < 0)
+!           D  = mu_ref cw1 fw q6 theta/d²   (theta >= 0)    D = -mu_ref cw1 q6 theta/d² (theta < 0)
+!           K  = mu_ref cb2 rho |∇theta|²/sigma
+!
+!        with q6 = rho theta, chi = q6/S (S: Sutherland's law), and all the functions of the model
+!        (fv1, fv2, Sbar, Stilde, r, g, fw, gn) differentiated with the chain rule. The vorticity
+!        Omega and ∇theta depend on Q through 1/rho and the velocity (∇Q constant).
+!
+!        mode = SA_SOURCE_JAC_FULL:     full Jacobian (default)
+!               SA_SOURCE_JAC_NEGATIVE: only min(dS6/dq6, 0): the destruction-like part of the
+!                                       diagonal, which can only make the implicit operator more
+!                                       diagonally dominant (robust choice for preconditioning)
+!               SA_SOURCE_JAC_NONE:     zero
+!     ---------------------------------------------------------------------------------------
+      subroutine SA_Compute_SourceJacobian(self, Q, Q_x, Q_y, Q_z, dwall, mode, dS_dQ, dS_dGradQ)
+!
+!        Jacobian of the SA source term (only row IRHOTHETA is non-zero):
+!           dS_dQ    : with respect to Q, at constant ∇Q
+!           dS_dGradQ: with respect to ∇Q (optional), dS_dGradQ(:,c,d) = dS/d(∂Q_c/∂x_d).
+!                      ∇Q enters through the vorticity magnitude (production, S̃ and r) and
+!                      through ∇θ (the cb2 term). It is needed near walls, where the
+!                      dependence of the source on the vorticity is strong.
+!        The derivatives are computed with respect to the NV = NCONS*(1+NDIM) variables
+!        [Q, ∇Q], the gradient ∂Q_c/∂x_d being the variable NCONS + c + NCONS*(d-1).
+!
+         implicit none
+         !-----------------------------------------------------------
+         class(Spalart_Almaras_t), intent(inout) :: self
+         real(kind=RP), intent(in)            :: Q(NCONS)
+         real(kind=RP), intent(in)            :: Q_x(NCONS)
+         real(kind=RP), intent(in)            :: Q_y(NCONS)
+         real(kind=RP), intent(in)            :: Q_z(NCONS)
+         real(kind=RP), intent(in)            :: dwall
+         integer,       intent(in)            :: mode
+         real(kind=RP), intent(out)           :: dS_dQ(NCONS,NCONS)
+         real(kind=RP), intent(out), optional :: dS_dGradQ(NCONS,NCONS,NDIM)
+         !-----------------------------------------------------------
+         integer, parameter :: NV = NCONS * (1 + NDIM)
+         real(kind=RP) :: rho, invRho, q6, theta, T, S, chi, fv1, fv2, sbar, stilde, Omega, r, g, fw, gn, A
+         real(kind=RP) :: c, kd2, cv13, cw36, a_lim, x6
+         real(kind=RP) :: gradQ(NCONS,NDIM), u(NDIM), Gu(NDIM,NDIM), vortVec(NDIM), gradTheta(NDIM)
+         real(kind=RP), dimension(NV) :: e1, e6, dtheta, dS_, dchi, dfv1, dfv2, dsbar, dstilde, dOmega
+         real(kind=RP), dimension(NV) :: dr, dg, dfw, dgn, dP, dD, dK
+         real(kind=RP) :: dGu(NDIM,NDIM), dvort(NDIM), dgradTheta(NDIM)
+         integer       :: cc, j, k, gc, gd
+         !-----------------------------------------------------------
+
+         dS_dQ = 0.0_RP
+         if ( present(dS_dGradQ) ) dS_dGradQ = 0.0_RP
+         if ( mode == SA_SOURCE_JAC_NONE ) return
+
+         c     = dimensionless % mu
+         rho   = Q(IRHO)
+         invRho = 1.0_RP / rho
+         q6    = Q(IRHOTHETA)
+         theta = q6 * invRho
+         e1 = 0.0_RP ; e1(IRHO) = 1.0_RP
+         e6 = 0.0_RP ; e6(IRHOTHETA) = 1.0_RP
+!
+!        theta and chi = q6/S
+!        --------------------
+         dtheta = -theta * invRho * e1 + invRho * e6
+         T    = Temperature(Q)
+         S    = SutherlandsLaw(T)
+         dS_  = 0.0_RP
+         dS_(1:NCONS) = SutherlandDeriv(Q,T)
+         chi  = q6 / S
+         dchi = e6 / S - q6 * dS_ / (S*S)
+!
+!        Vorticity magnitude (as ComputeVorticity) and ∇theta, and their derivatives at constant ∇Q
+!        ------------------------------------------------------------------------------------------
+         gradQ(:,IX) = Q_x ; gradQ(:,IY) = Q_y ; gradQ(:,IZ) = Q_z
+         u = Q(IRHOU:IRHOW) * invRho
+         do j = 1, NDIM
+            Gu(j,:)      = invRho * gradQ(IRHOU:IRHOW,j) - u * invRho * gradQ(IRHO,j)     ! Gu(j,k) = du_k/dx_j
+            gradTheta(j) = invRho * gradQ(IRHOTHETA,j) - theta * invRho * gradQ(IRHO,j)
+         end do
+         call CurlVector(Gu, vortVec)
+         Omega = norm2(vortVec)
+
+         dOmega = 0.0_RP
+         dK     = 0.0_RP
+         do cc = 1, NV
+            dGu = 0.0_RP
+            dgradTheta = 0.0_RP
+            if ( cc > NCONS ) then
+!              Derivative with respect to gc = ∂Q_gc/∂x_gd
+               gc = mod(cc - NCONS - 1, NCONS) + 1
+               gd = (cc - NCONS - 1) / NCONS + 1
+               select case (gc)
+               case (IRHO)
+                  dGu(gd,:)      = -u * invRho
+                  dgradTheta(gd) = -theta * invRho
+               case (IRHOU:IRHOW)
+                  dGu(gd,gc-IRHOU+1) = invRho
+               case (IRHOTHETA)
+                  dgradTheta(gd) = invRho
+               end select
+            else
+            select case (cc)
+            case (IRHO)
+               do j = 1, NDIM
+                  dGu(j,:)      = -Gu(j,:) * invRho + u * gradQ(IRHO,j) * invRho**2
+                  dgradTheta(j) = -gradTheta(j) * invRho + theta * gradQ(IRHO,j) * invRho**2
+               end do
+            case (IRHOU:IRHOW)
+               k = cc - IRHOU + 1
+               do j = 1, NDIM
+                  dGu(j,k) = -gradQ(IRHO,j) * invRho**2
+               end do
+            case (IRHOTHETA)
+               dgradTheta = -gradQ(IRHO,:) * invRho**2
+            end select
+            end if
+            if ( Omega > 0.0_RP ) then
+               call CurlVector(dGu, dvort)
+               dOmega(cc) = dot_product(vortVec, dvort) / Omega
+            end if
+            dK(cc) = 2.0_RP * rho * dot_product(gradTheta, dgradTheta)
+         end do
+         dK = c * self % cb2 * ( sum(gradTheta**2) * e1 + dK ) / self % sigma_sa
+
+         dP = 0.0_RP
+         dD = 0.0_RP
+
+         if ( dwall > 0.0_RP ) then
+            kd2  = POW2(self % kappa) * POW2(dwall)
+            cv13 = self % cv1**3
+
+            if ( theta >= 0.0_RP ) then
+!
+!              Production
+!              ----------
+               fv1   = (chi**3)/(chi**3 + cv13)
+               dfv1  = 3.0_RP * cv13 * chi*chi / (chi**3 + cv13)**2 * dchi
+               fv2   = 1.0_RP - chi / (1.0_RP + chi * fv1)
+               dfv2  = (chi*chi * dfv1 - dchi) / (1.0_RP + chi * fv1)**2
+               sbar  = c * theta * fv2 / kd2
+               dsbar = c * (dtheta * fv2 + theta * dfv2) / kd2
+
+               if (sbar >= - self % cv2 * Omega) then
+                  stilde  = Omega + sbar
+                  dstilde = dOmega + dsbar
+               else
+!                 Stilde = Omega + Omega (cv2² Omega + cv3 sbar)/(a - sbar), a = (cv3 - 2 cv2) Omega
+                  a_lim   = (self % cv3 - 2.0_RP * self % cv2) * Omega
+                  stilde  = Omega + Omega * (POW2(self % cv2) * Omega + self % cv3 * sbar) / (a_lim - sbar)
+                  dstilde = dOmega &
+                          + dOmega * (POW2(self % cv2) * Omega + self % cv3 * sbar) / (a_lim - sbar) &
+                          + Omega * ( (POW2(self % cv2) * dOmega + self % cv3 * dsbar) * (a_lim - sbar) &
+                                    - (POW2(self % cv2) * Omega + self % cv3 * sbar) &
+                                      * ((self % cv3 - 2.0_RP * self % cv2) * dOmega - dsbar) ) / (a_lim - sbar)**2
+               end if
+
+               dP = self % cb1 * (dstilde * q6 + stilde * e6)
+!
+!              Destruction: D = c cw1 fw q6 theta / d²
+!              ---------------------------------------
+               if ( stilde == 0.0_RP ) then
+                  r  = self % rmax
+                  dr = 0.0_RP
+               else
+                  r = c * theta / (stilde * kd2)
+                  if ( r < self % rmax ) then
+                     dr = c * (dtheta / stilde - theta * dstilde / (stilde*stilde)) / kd2
+                  else
+                     r  = self % rmax
+                     dr = 0.0_RP
+                  end if
+               end if
+               g    = r + self % cw2 * (r**6 - r)
+               dg   = (1.0_RP + self % cw2 * (6.0_RP * r**5 - 1.0_RP)) * dr
+               cw36 = self % cw3**6
+               A    = ((1.0_RP + cw36) / (g**6 + cw36))**(1.0_RP/6.0_RP)
+               fw   = g * A
+               dfw  = A * cw36 / (g**6 + cw36) * dg
+
+               dD = c * self % cw1 * (dfw * q6 * theta + fw * (e6 * theta + q6 * dtheta)) / POW2(dwall)
+
+            else
+!
+!              Negative SA
+!              -----------
+               gn  = 1.0_RP - (1000.0_RP*POW2(chi))/(1.0_RP + POW2(chi))
+               dgn = -2000.0_RP * chi / (1.0_RP + chi*chi)**2 * dchi
+               dP  = self % cb1 * (dOmega * q6 * gn + Omega * (e6 * gn + q6 * dgn))
+               dD  = - c * self % cw1 * (e6 * theta + q6 * dtheta) / POW2(dwall)
+            end if
+         end if
+
+         dS_dQ(IRHOTHETA,:) = dP(1:NCONS) - dD(1:NCONS) + dK(1:NCONS)
+
+         if ( mode == SA_SOURCE_JAC_NEGATIVE ) then
+            x6    = min(dS_dQ(IRHOTHETA,IRHOTHETA), 0.0_RP)
+            dS_dQ = 0.0_RP
+            dS_dQ(IRHOTHETA,IRHOTHETA) = x6
+         else if ( present(dS_dGradQ) ) then
+            do gd = 1, NDIM
+               dS_dGradQ(IRHOTHETA,:,gd) = dP(NCONS*gd+1:NCONS*(gd+1)) - dD(NCONS*gd+1:NCONS*(gd+1)) &
+                                         + dK(NCONS*gd+1:NCONS*(gd+1))
+            end do
+         end if
+
+      contains
+
+         pure subroutine CurlVector(G, w)
+!           Curl of a velocity gradient G(j,k) = du_k/dx_j (with the signs of ComputeVorticity)
+            implicit none
+            real(kind=RP), intent(in)  :: G(NDIM,NDIM)
+            real(kind=RP), intent(out) :: w(NDIM)
+            w = [ G(2,3) - G(3,2), G(3,1) - G(1,3), G(1,2) - G(2,1) ]
+         end subroutine CurlVector
+
+         pure function SutherlandDeriv(Q,T) result(dMu_dQ)
+!           Derivative of SutherlandsLaw(Temperature(Q)) with respect to Q
+            implicit none
+            real(kind=RP), intent(in) :: Q(NCONS), T
+            real(kind=RP)             :: dMu_dQ(NCONS)
+            real(kind=RP)             :: tildeT
+            tildeT = T * TemperatureReNormalization_Sutherland
+            dMu_dQ = TemperatureReNormalization_Sutherland * (1._RP + S_div_TRef_Sutherland)/(tildeT + S_div_TRef_Sutherland) &
+                   * sqrt(tildeT) * (1.5_RP - tildeT/(tildeT + S_div_TRef_Sutherland)) * TemperatureDeriv(Q)
+         end function SutherlandDeriv
+
+      end subroutine SA_Compute_SourceJacobian
 
 !/////////////////////////////////////////////////////////
       subroutine Compute_chi(self, theta, kinematic_viscocity, chi)

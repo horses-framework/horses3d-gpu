@@ -152,6 +152,7 @@ module RiemannSolvers_NSSA
 
             case (RIEMANN_LXF_NAME)
                RiemannSolver => LxFRiemannSolver
+               RiemannSolver_dFdQ => LxFRiemannSolver_dFdQ
                whichRiemannSolver = RIEMANN_LXF
 
             case (RIEMANN_RUSANOV_NAME)
@@ -1117,6 +1118,137 @@ module RiemannSolvers_NSSA
 
 !
 !////////////////////////////////////////////////////////////////////////
+!
+
+!///////////////////////////////////////////////////////////////////////////////////////////
+!
+!     ---------------------------------------------------------------------------------------
+!     LxFRiemannSolver_dFdQ:
+!        Jacobian of the Lax-Friedrichs flux (LxFRiemannSolver, standard averaging) with respect
+!        to the left (side = LEFT) or the right (side = RIGHT) state.
+!        * NS equations (1:5), as in the NS solver:
+!             F* = 1/2 (F(qL) + F(qR))·n - 1/2 lambdaStab lambda (qR - qL),
+!             lambda = max(|vnL| + aL, |vnR| + aR) (does not depend on q(6))
+!        * SA equation, upwinded with the mass flux F*(1):
+!             F*(6) = F*(1) theta_up,  theta_up = thetaL if F*(1) > 0, thetaR otherwise
+!          -> dF*(6)/dq = theta_up dF*(1)/dq + 1/2 (F*(1) ± |F*(1)|) dtheta/dq   (+: LEFT, -: RIGHT)
+!     ---------------------------------------------------------------------------------------
+      subroutine LxFRiemannSolver_dFdQ(ql,qr,nHat,dfdq_num,side)
+         implicit none
+         !--------------------------------------------
+         real(kind=RP), intent (in)  :: ql(NCONS)                 !<  Current solution on the left
+         real(kind=RP), intent (in)  :: qr(NCONS)                 !<  Current solution on the right
+         real(kind=RP), intent (in)  :: nHat(NDIM)                !<  Normal vector
+         real(kind=RP), intent(out)  :: dfdq_num(NCONS,NCONS)     !>  Numerical flux Jacobian
+         integer      , intent (in)  :: side                      !<  Either LEFT or RIGHT
+         !--------------------------------------------
+         real(kind=RP), dimension(NCONS,NCONS) :: dfdq,dgdq,dhdq  ! Flux Jacobians in every direction
+         real(kind=RP) :: lambda, lambdaL, lambdaR
+         real(kind=RP) :: ul, vl, wl, pL, velL, aL, srhoL, rhoV2L, thetaL
+         real(kind=RP) :: ur, vr, wr, pR, velR, aR, srhoR, rhoV2R, thetaR
+         real(kind=RP) :: dvn_dq(NCONS), da_dq(NCONS), dlambda_dq(NCONS), dtheta_dq(NCONS)
+         real(kind=RP) :: lambdaTerm(NCONS,NCONS)
+         real(kind=RP) :: massFlux, thetaUp, sgn
+         integer       :: i
+         !--------------------------------------------
+
+         associate(gamma => thermodynamics % gamma, gm1 => thermodynamics % gammaMinus1)
+
+         srhoL  = 1._RP / ql(IRHO)
+         ul     = ql(IRHOU) * srhoL
+         vl     = ql(IRHOV) * srhoL
+         wl     = ql(IRHOW) * srhoL
+         rhoV2L = srhoL * (ql(IRHOU)**2 + ql(IRHOV)**2 + ql(IRHOW)**2)
+         pL     = gm1 * (ql(IRHOE) - 0.5_RP * rhoV2L)
+         thetaL = ql(IRHOTHETA) * srhoL
+
+         srhoR  = 1._RP / qr(IRHO)
+         ur     = qr(IRHOU) * srhoR
+         vr     = qr(IRHOV) * srhoR
+         wr     = qr(IRHOW) * srhoR
+         rhoV2R = srhoR * (qr(IRHOU)**2 + qr(IRHOV)**2 + qr(IRHOW)**2)
+         pR     = gm1 * (qr(IRHOE) - 0.5_RP * rhoV2R)
+         thetaR = qr(IRHOTHETA) * srhoR
+
+         velL = nHat(1)*ul + nHat(2)*vl + nHat(3)*wl
+         velR = nHat(1)*ur + nHat(2)*vr + nHat(3)*wr
+         aL   = sqrt( gamma*pL * srhoL )
+         aR   = sqrt( gamma*pR * srhoR )
+
+         lambdaL = abs(velL) + aL
+         lambdaR = abs(velR) + aR
+         lambda  = max(lambdaL,lambdaR)
+!
+!        Mass flux of the scheme and upwind SA variable
+!        ----------------------------------------------
+         massFlux = 0.5_RP * (ql(IRHO)*velL + qr(IRHO)*velR) - 0.5_RP * lambdaStab * lambda * (qr(IRHO) - ql(IRHO))
+         if (massFlux > 0.0_RP) then
+            thetaUp = thetaL
+         else
+            thetaUp = thetaR
+         end if
+
+         lambdaTerm = 0._RP
+         dtheta_dq  = 0._RP
+
+         select case(side)
+            case(LEFT)
+               call InviscidJacobian(ql,dfdq,dgdq,dhdq)
+
+               if (lambdaL .ge. lambdaR) then
+                  dvn_dq = [ -velL * srhoL, nHat(1) * srhoL, nHat(2) * srhoL, nHat(3) * srhoL, 0._RP, 0._RP ]
+                  da_dq  = [ ( rhoV2L - ql(IRHOE) )*srhoL**2 , -ul * srhoL , -vl * srhoL , -wl * srhoL , srhoL, 0._RP ] &
+                         * gamma * gm1 / (2._RP * aL)
+                  dlambda_dq = sign(1._RP,velL) * dvn_dq + da_dq
+                  do i = 1, IRHOE
+                     lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
+                  end do
+               end if
+
+               do i = 1, IRHOE
+                  lambdaTerm(i,i) = lambdaTerm(i,i) + lambda
+               end do
+
+               dtheta_dq(IRHO)      = -thetaL * srhoL
+               dtheta_dq(IRHOTHETA) = srhoL
+               sgn = 1.0_RP
+
+            case(RIGHT)
+               call InviscidJacobian(qr,dfdq,dgdq,dhdq)
+
+               if (lambdaR .gt. lambdaL) then
+                  dvn_dq = [ -velR * srhoR, nHat(1) * srhoR, nHat(2) * srhoR, nHat(3) * srhoR, 0._RP, 0._RP ]
+                  da_dq  = [ ( rhoV2R - qr(IRHOE) )*srhoR**2 , -ur * srhoR , -vr * srhoR , -wr * srhoR , srhoR, 0._RP ] &
+                         * gamma * gm1 / (2._RP * aR)
+                  dlambda_dq = sign(1._RP,velR) * dvn_dq + da_dq
+                  do i = 1, IRHOE
+                     lambdaTerm(i,:) = (ql(i) - qr(i)) * dlambda_dq
+                  end do
+               end if
+
+               do i = 1, IRHOE
+                  lambdaTerm(i,i) = lambdaTerm(i,i) - lambda
+               end do
+
+               dtheta_dq(IRHO)      = -thetaR * srhoR
+               dtheta_dq(IRHOTHETA) = srhoR
+               sgn = -1.0_RP
+
+            case default
+               error stop 'LxFRiemannSolver_dFdQ: side must be LEFT or RIGHT'
+         end select
+
+         dfdq_num = 0.5_RP * (dfdq * nHat(1) + dgdq * nHat(2) + dhdq * nHat(3) + lambdaStab * lambdaTerm)
+!
+!        SA equation (replaces the central row of the inviscid Jacobian)
+!        ----------------------------------------------------------------
+         dfdq_num(IRHOTHETA,:) = thetaUp * dfdq_num(IRHO,:) + 0.5_RP * (massFlux + sgn * abs(massFlux)) * dtheta_dq
+
+         end associate
+
+      end subroutine LxFRiemannSolver_dFdQ
+!
+!///////////////////////////////////////////////////////////////////////////////////////////
 !
       SUBROUTINE LxFRiemannSolver( QLeft, QRight, nHat, t1, t2, flux )
          implicit none
