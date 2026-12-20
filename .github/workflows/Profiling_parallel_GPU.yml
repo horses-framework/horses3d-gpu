@@ -12,8 +12,10 @@ name: PROFILING PARALLEL (MPI) GPU
 ###  results in the job log and uploads every report and table as a  ###
 ###  workflow artifact. See the README.md of that case.              ###
 ###                                                                  ###
-###  The job waits for a free node: it can hold the nibbler runner   ###
-###  for up to 23 hours. Cancel the run to free it.                  ###
+###  The job waits up to 96 hours for a free node and holds the      ###
+###  nibbler runner meanwhile: cancel the run to free it. The        ###
+###  results are also copied to ~/horses3d_profiling of the CI       ###
+###  account.                                                        ###
 ###                                                                  ###
 ###  Defaults: the configuration of the GPU performance test         ###
 ###  (order 7, 32^3 mesh, 2 MPI ranks on 2 GPUs) with 5 time steps.  ###
@@ -51,9 +53,11 @@ jobs:
   parallel-gpu-profiling:
     name: Parallel GPU Profiling (NVFORTRAN)
     runs-on: [self-hosted, nibbler, gpu]
-    # A whole node can take many hours to become free. Under 24 h, the longest
-    # a self-hosted job's token lasts, so that the artifact can still be uploaded.
-    timeout-minutes: 1380
+    # A whole node can take days to become free: the profiling step waits up
+    # to 96 h, under the 5-day limit of self-hosted jobs. The job's token only
+    # lasts 24 h, so after a longer wait the artifact upload may fail: the
+    # results are also printed in the log and copied on nibbler.
+    timeout-minutes: 5820
 
     defaults:
       run:
@@ -167,8 +171,10 @@ jobs:
       # that other jobs do not disturb the timings: on 14 December, 5-6 other
       # jobs shared the node and the first plain run did not finish in 30 min
       # (run 49329621346). A whole node can take many hours to become free
-      # (an earlier --exclusive job waited 8 hours, run 49152030397), so this
-      # step waits up to 22 hours.
+      # (an --exclusive job waited 22 hours without starting, run 50488873319,
+      # behind two 2-day jobs), so this step waits up to 96 hours. The SLURM
+      # job copies the results to ~/horses3d_profiling of the CI account, also
+      # when it is stopped, since the next checkout cleans this workspace.
       # profile_case.sh records the exit status of every run in steps.tsv and
       # carries on after a failing one, except the first plain run.
       - name: Profile on the GPU nodes
@@ -229,8 +235,14 @@ jobs:
             squeue -w "\$SLURM_JOB_NODELIST" -o '%i %u %j %b %C %T %M' 2>/dev/null
             scontrol show job "\$SLURM_JOB_ID" 2>/dev/null
           } > "${PROFILE_OUT}/slurm_node.txt"
+          # Keep the results outside the workspace, also if SLURM or the
+          # workflow stops the job (TERM)
+          save() { mkdir -p "${HOME}/horses3d_profiling" && cp -a "${PROFILE_OUT}" "${HOME}/horses3d_profiling/"; }
+          trap 'save; exit 143' TERM
           ./profile_case.sh --np ${MPI_RANKS} --modes ${PROFILE_MODES} --top-kernels ${TOP_KERNELS} \
                             --step-timeout 90m --mpirun-args "--bind-to none" --out ${PROFILE_OUT} ${PROFILE_CONTROL}
+          save
+          echo "results copied to ${HOME}/horses3d_profiling/${PROFILE_OUT}"
           SBATCH_EOF
 
           job_id=$(sbatch --uid=$CI_USER --parsable profile_job.sh)
@@ -244,7 +256,7 @@ jobs:
           # also on time-out ("wait" so that the trap runs at once).
           trap 'scancel "$job_id" 2>/dev/null || true' EXIT INT TERM
 
-          max_wait=79200   # 22 h in the queue plus running: ends before the 23 h job limit
+          max_wait=345600   # 96 h in the queue plus running: ends before the job limit
           waited=0
           progress="${PROFILE_OUT}/profile_case.log"
           shown=0
@@ -367,6 +379,9 @@ jobs:
 
       - name: Upload the results
         if: always()
+        # After more than 24 h the job's token has expired and this may fail;
+        # the results are then in ~/horses3d_profiling on nibbler.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PROFILE_OUT }}
