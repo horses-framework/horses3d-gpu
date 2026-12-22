@@ -28,66 +28,58 @@ Everything is on the branch `profiling/tgv-p7-5steps` of
 
 ## Option A: run our script once as root (no driver change)
 
-The script `nibbler_profile.sh` does everything: it loads the same modules as
-our CI (`hpc_sdk`, `nvhpc/24.11`), builds METIS and the solver with profiling
-flags, submits one `--exclusive` SLURM job on partition `gpu` and returns. The
-job runs all the measurements, writes a report (`REPORT.md`), and copies the
-results to `/home/a.ballout/horses3d_profiling/`, owned by `a.ballout`.
+Run it from your own account with `sudo`. The script `nibbler_profile.sh`
+loads the same modules as our CI (`hpc_sdk`, `nvhpc/24.11`), builds METIS and
+the solver with profiling flags, submits one `--exclusive` SLURM job on
+partition `gpu` and returns. The job runs all the measurements, writes a
+report (`REPORT.md`) and leaves the results in `~/horses3d_profiling/` of your
+account.
 
-1. Get the code, as `a.ballout` (or in any folder that is shared with n001 and
-   that root can write on n001):
-
-   ```bash
-   sudo -u a.ballout git clone --branch profiling/tgv-p7-5steps \
-        https://github.com/horses-framework/horses3d-gpu /home/a.ballout/horses3d_profiling/src
-   ```
-
-2. Build and submit, as root:
+1. On the login node, in a folder that n001 also sees (your home is fine):
 
    ```bash
-   cd /home/a.ballout/horses3d_profiling/src
-   sudo Solver/test/NavierStokes/TaylorGreenProfiling/nibbler_profile.sh --owner a.ballout
+   git clone --depth 1 --branch profiling/tgv-p7-5steps https://github.com/horses-framework/horses3d-gpu
+   cd horses3d-gpu
+   sudo Solver/test/NavierStokes/TaylorGreenProfiling/nibbler_profile.sh
    ```
 
-   It prints the job id and returns after submitting (about 15 minutes, all
-   of it compiling; the build log is `Solver/build_profile.log`). Add
-   `--wait` to keep it until the job ends. If you would rather not wait for
-   n001 to empty, create a short reservation on n001 and add
+   It compiles for about 15 minutes (build log: `Solver/build_profile.log`),
+   submits the job, and prints the job id and the name of the file to send.
+   Add `--wait` to keep it until the job ends. If you would rather not wait
+   for n001 to empty, create a short reservation on it and add
    `--reservation <name>`.
 
-3. Follow the job (it needs the whole node, so it may wait for running jobs):
+2. Follow the job if you like (it needs the whole node, so it may wait for
+   running jobs):
 
    ```bash
    squeue -j <job id>
-   tail -f /home/a.ballout/horses3d_profiling/src/Solver/test/NavierStokes/TaylorGreenProfiling/slurm-<job id>.out
+   tail -f Solver/test/NavierStokes/TaylorGreenProfiling/slurm-<job id>.out
    ```
 
-4. When it has finished, check that the counters were used: in the report,
-   the section *Kernel metrics (Nsight Compute)* has a table of metrics, and
-   the section *Run* says `runs as: root`.
+3. When it has finished, send us this file:
 
    ```bash
-   ls /home/a.ballout/horses3d_profiling/
-   less /home/a.ballout/horses3d_profiling/profile_*_root_*/REPORT.md
+   ls ~/horses3d_profiling/*_send.tar.gz
    ```
 
-5. Clean up the build (it contains files owned by root):
+   It has the report, tables, logs and Nsight Compute reports. Please keep
+   the rest of `~/horses3d_profiling/` for a few days: the large timeline
+   files (more than 1 GB) are only there.
+
+4. Clean up the build (it has files owned by root):
 
    ```bash
-   sudo rm -rf /home/a.ballout/horses3d_profiling/src
+   cd .. && sudo rm -rf horses3d-gpu
    ```
-
-That is all: tell us when the job has finished. We read the results from
-`/home/a.ballout/horses3d_profiling/` through our GitHub workflow.
 
 ### What runs as root
 
 Only `nibbler_profile.sh` and the SLURM job it submits: `nvfortran` and `make`
 for the build, then `mpirun --allow-run-as-root` with the solver under
 `nsys` and `ncu`, about 12 runs of 3 to 5 minutes each. The job writes only
-in the clone and in `--dest`. You can read every command first: the script
-writes the job to `Solver/test/NavierStokes/TaylorGreenProfiling/nibbler_profile_job.sh`
-before submitting it.
+in the clone and in `--dest`. The commands are all in `nibbler_profile.sh` and
+`profile_case.sh`, in `Solver/test/NavierStokes/TaylorGreenProfiling/`.
 
 ### If something goes wrong
 
@@ -95,9 +87,9 @@ before submitting it.
 |---|---|
 | `sbatch` refuses root (`DisableRootJobs`) | Use option B. |
 | The build fails | See `Solver/build_profile.log`; run the script again. Add `--skip-build` to reuse a finished build. |
-| `could not copy the results to ...` at the end of the job output | `/home` is probably root-squashed on n001: the results are in the case folder of the clone (`profile_*` folder and `REPORT.md`); copy them to `/home/a.ballout/horses3d_profiling/` and give them to `a.ballout`. To avoid it, clone into a shared folder that root can write on n001 and use `--dest` there. |
+| The job ends at once without output, or says `could not copy the results to ...` | Root probably cannot write to `/home` from n001 (root squash). Clone into a shared folder that root can write on n001 and add `--dest <folder there>`. |
 | The report still says `ERR_NVGPUCTRPERM` | Check the section *Run* of `REPORT.md`: `runs as` must be `root`. |
-| The job waits for a long time | It needs all of n001: `squeue -j <job id> -o '%T %R'` shows why. A reservation (step 2) avoids the wait. |
+| The job waits for a long time | It needs all of n001: `squeue -j <job id> -o '%T %R'` shows why. A reservation (step 1) avoids the wait. |
 
 ---
 
@@ -142,17 +134,15 @@ for this driver (590.x, older than R610):
 
 ---
 
-## What we get back
+## What the job leaves
 
-`/home/a.ballout/horses3d_profiling/<run>/` with:
+In `~/horses3d_profiling/` of the account that ran the script (`--owner` and
+`--dest` change it):
 
-- `REPORT.md`: every result in one file (timings, kernels with their launch
-  configuration and occupancy, transfers, OpenACC regions, MPI, Nsight
+- `<run>/REPORT.md`: every result in one file (timings, kernels with their
+  launch configuration and occupancy, transfers, OpenACC regions, MPI, Nsight
   Compute metrics and findings, GPU memory, GPU metrics).
-- The Nsight Systems and Nsight Compute reports (`*.nsys-rep`, `*.ncu-rep`)
-  for the GUIs.
-- `<run>.tar.gz` (everything, about 1.5 GB) and `<run>_text.tar.gz` (text
-  results only, a few MB).
-
-You don't need to send anything: we collect the results from nibbler with
-our GitHub workflow (input `collect`).
+- `<run>/`: the tables, the logs, and the Nsight Systems and Nsight Compute
+  reports (`*.nsys-rep`, `*.ncu-rep`) for the GUIs.
+- `<run>_send.tar.gz`: the file to send us, without the large timelines.
+- `<run>.tar.gz`: everything (more than 1 GB).

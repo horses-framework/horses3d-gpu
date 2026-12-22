@@ -13,8 +13,9 @@
 # Usage, from anywhere in a clone of the branch profiling/tgv-p7-5steps:
 #   Solver/test/NavierStokes/TaylorGreenProfiling/nibbler_profile.sh [options]
 #
-#   --owner USER      account that gets the results (default a.ballout)
-#   --dest DIR        folder for the results (default /home/<owner>/horses3d_profiling)
+#   --owner USER      account that gets the results (default: who runs this script,
+#                     also through sudo)
+#   --dest DIR        folder for the results (default ~/horses3d_profiling of the owner)
 #   --order N         polynomial order (default 7)
 #   --steps N         time steps (default 5; the first one is warm-up)
 #   --np N            MPI ranks = GPUs (default 2)
@@ -32,7 +33,7 @@
 
 set -o pipefail
 
-OWNER=a.ballout
+OWNER=${SUDO_USER:-$(id -un)}
 DEST=
 ORDER=7
 STEPS=5
@@ -72,7 +73,8 @@ done
 [[ "$TIME_LIMIT" =~ ^[0-9:-]+$ ]] || { echo "Bad --time: $TIME_LIMIT" >&2; exit 1; }
 [[ -z "$RESERVATION$PARTITION" || "$RESERVATION$PARTITION" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Bad --partition or --reservation" >&2; exit 1; }
 [[ "$OWNER" =~ ^[A-Za-z0-9._-]+$ ]] && id "$OWNER" > /dev/null 2>&1 || { echo "Unknown --owner: $OWNER" >&2; exit 1; }
-DEST=${DEST:-/home/$OWNER/horses3d_profiling}
+OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
+DEST=${DEST:-${OWNER_HOME:-/home/$OWNER}/horses3d_profiling}
 
 CASE_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 SOLVER_DIR=$(cd "$CASE_DIR/../../.." && pwd)
@@ -107,6 +109,9 @@ export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
 export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
 ENV_EOF
 echo "export METIS_HOME=$REPO/metis-5.1.0/build/Linux-x86_64" >> "$CASE_DIR/nibbler_env.sh"
+# The job runs as root in a clone of another account: without this, git refuses
+# to read it and the report has no commit
+echo "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=\"$REPO\"" >> "$CASE_DIR/nibbler_env.sh"
 # shellcheck disable=SC1091
 source "$CASE_DIR/nibbler_env.sh" || { echo "Could not load the nvhpc/24.11 environment" >&2; exit 1; }
 command -v nvfortran > /dev/null || { echo "nvfortran not found after module load nvhpc/24.11" >&2; exit 1; }
@@ -174,21 +179,22 @@ mkdir -p "${OUT}"
 } > "${OUT}/slurm_node.txt"
 
 # Results to ${DEST}, owned by ${OWNER}: the whole folder, a .tar.gz of it, and
-# a small .tar.gz of the text results only (REPORT.md, tables, logs).
+# a small one to send (REPORT.md, tables, logs, Nsight Compute reports).
 save() {
   [[ -f "${OUT}/REPORT.md" ]] || python3 "${CASE_DIR}/summarize_profile.py" "${OUT}" > /dev/null 2>&1
   cp "slurm-\$SLURM_JOB_ID.out" "${OUT}/" 2>/dev/null
   mkdir -p "${DEST}" &&
   cp -a "${OUT}" "${DEST}/" &&
   tar -czf "${DEST}/${OUT}.tar.gz" "${OUT}" &&
-  tar -czf "${DEST}/${OUT}_text.tar.gz" --exclude='*.nsys-rep' --exclude='*.sqlite' --exclude='*.ncu-rep' \\
+  tar -czf "${DEST}/${OUT}_send.tar.gz" --exclude='*.nsys-rep' --exclude='*.sqlite' \\
       --exclude='*.qdstrm' --exclude='*_raw.csv' --exclude='*cuda_gpu_trace.csv' "${OUT}" ||
     echo "could not copy the results to ${DEST}: they are in ${CASE_DIR}/${OUT}"
   if [[ \$EUID -eq 0 ]]; then
-    chown -R "${OWNER}:" "${DEST}/${OUT}" "${DEST}/${OUT}.tar.gz" "${DEST}/${OUT}_text.tar.gz" 2>/dev/null
+    chown -R "${OWNER}:" "${DEST}/${OUT}" "${DEST}/${OUT}.tar.gz" "${DEST}/${OUT}_send.tar.gz" 2>/dev/null
     chown "${OWNER}:" "${DEST}" 2>/dev/null
   fi
   echo "results: ${DEST}/${OUT} (report: ${DEST}/${OUT}/REPORT.md)"
+  echo "file to send: ${DEST}/${OUT}_send.tar.gz"
 }
 trap 'save; exit 143' TERM
 
@@ -201,6 +207,7 @@ chmod +x "$JOB"
 job_id=$(sbatch --parsable "$JOB") || { echo "sbatch failed" >&2; exit 1; }
 say "submitted SLURM job $job_id (whole node of partition $PARTITION, time limit $TIME_LIMIT)"
 say "results will be in $DEST/$OUT (report: REPORT.md), owned by $OWNER"
+say "file to send when it ends: $DEST/${OUT}_send.tar.gz"
 say "follow it with:  squeue -j $job_id    and    tail -f $CASE_DIR/slurm-$job_id.out"
 say "cancel it with:  scancel $job_id"
 squeue -j "$job_id" -o '%i %j %T %R' 2>/dev/null
@@ -210,6 +217,7 @@ if (( WAIT )); then
    sacct -j "$job_id" --format=JobID,State,ExitCode,Elapsed,NodeList 2>/dev/null
    if [[ -f "$DEST/$OUT/REPORT.md" ]]; then
       say "done: $DEST/$OUT/REPORT.md"
+      say "file to send: $DEST/${OUT}_send.tar.gz"
    else
       say "the job ended without a report: see $CASE_DIR/slurm-$job_id.out"
       exit 1
