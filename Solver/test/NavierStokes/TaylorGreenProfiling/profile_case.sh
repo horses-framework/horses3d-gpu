@@ -10,13 +10,16 @@
 #   -m, --modes LIST       comma-separated list (default all), run in this order,
 #                          the most useful first:
 #                            info        versions, GPUs, commit, control file
-#                            efficiency  plain runs, Solver efficiency, GPU memory from nvidia-smi
+#                            efficiency  plain runs (Solver efficiency), then one run with
+#                                        nvidia-smi sampling GPU memory and load (its own
+#                                        timing is kept apart: sampling slows the solver)
 #                            timeline    Nsight Systems on the time loop: kernels, transfers,
 #                                        idle time, CUDA API, MPI; CSV tables and analysis rules
 #                            acctime     NVCOMPILER_ACC_TIME summary per OpenACC region
 #                            kernels     Nsight Compute on the most expensive kernels (needs timeline)
 #                            memory      Nsight Systems on the whole run with the GPU memory graph
-#                            gpumetrics  Nsight Systems with GPU hardware metrics (SM, DRAM) over time
+#                            gpumetrics  Nsight Systems with GPU hardware metrics (SM, DRAM) over the
+#                                        time loop
 #   -o, --out DIR          output folder (default profile_<date>_<commit>)
 #   -r, --repeats N        plain runs for 'efficiency' (default 2)
 #   -k, --top-kernels N    kernels studied with Nsight Compute (default 5)
@@ -29,11 +32,18 @@
 #
 # Each run is recorded in <out>/steps.tsv with its exit status, so a failing
 # mode (for example Nsight Compute without counter permission) does not stop
-# the others. Logs of every rank are in <out>/logs.
+# the others. Logs of every rank are in <out>/logs. At the end,
+# summarize_profile.py (next to this script) writes <out>/REPORT.md with the
+# main results of every mode.
 #
-# 'timeline' and 'kernels' record only the time loop (main.f90 calls
-# cudaProfilerStart/Stop around it); 'memory' and 'gpumetrics' record the
-# whole run, set-up included.
+# 'timeline', 'kernels' and 'gpumetrics' record only the time loop (main.f90
+# calls cudaProfilerStart/Stop around it); 'memory' records the whole run,
+# set-up included.
+#
+# Nsight Compute ('kernels') and GPU metrics ('gpumetrics') read the GPU
+# performance counters: run as root, or on a node where the driver lets all
+# users read them (RmProfilingAdminOnly: 0 in /proc/driver/nvidia/params).
+# As root, mpirun gets --allow-run-as-root.
 
 set -u
 
@@ -81,6 +91,13 @@ case "$STEP_TIMEOUT" in
    *)  STEP_S=$STEP_TIMEOUT ;;
 esac
 SOLVER_NAME=$(basename "$SOLVER")
+SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+
+# Open MPI refuses to start as root unless told to
+if (( EUID == 0 )); then
+   [[ " $MPIRUN_ARGS " == *" --allow-run-as-root "* ]] || MPIRUN_ARGS+=" --allow-run-as-root"
+   export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+fi
 
 SOLVER_DIR=$(dirname "$(dirname "$(readlink -f "$SOLVER")")")
 COMMIT=$(git -C "$SOLVER_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -299,6 +316,7 @@ if has_mode info; then
       echo "branch:   $(git -C "$SOLVER_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)"
       echo "modified: $(git -C "$SOLVER_DIR" status --porcelain --untracked-files=no 2>/dev/null | wc -l) tracked files"
       echo "slurm:    job=${SLURM_JOB_ID:-} nodes=${SLURM_JOB_NODELIST:-} gpus=${SLURM_JOB_GPUS:-${CUDA_VISIBLE_DEVICES:-}}"
+      echo "runs as:  $(id -un) (uid $(id -u))"
       echo; echo "== uname";      uname -a
       echo; echo "== nvfortran";  nvfortran --version 2>&1 | sed '/^$/d'
       echo; echo "== mpirun";     mpirun --version 2>&1 | head -2
@@ -330,27 +348,33 @@ fi
 if has_mode efficiency; then
    mkdir -p "$OUT/efficiency"
    printf 'run\tkey\tvalue\n' > "$OUT/efficiency/solver_stats.tsv"
+   # Plain runs for the timings, with nothing else running: sampling the GPUs
+   # with nvidia-smi slowed the time loop 2.2 times (run 50649634861)
    for (( i = 1; i <= REPEATS; i++ )); do
-      smi_pid=
-      if command -v nvidia-smi > /dev/null && (( ! DRY_RUN )); then
-         nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total,utilization.gpu,utilization.memory,power.draw,clocks.sm \
-                    --format=csv,nounits -lms 200 > "$OUT/efficiency/nvidia-smi_run$i.csv" 2>&1 &
-         smi_pid=$!
-      fi
       run_solver "efficiency_run$i" all
       status=$?
-      [[ -n "$smi_pid" ]] && kill "$smi_pid" 2> /dev/null
       if (( i == 1 && status != 0 )); then
          note "the first plain run failed (exit $status): stopping, there is nothing to profile"
          exit 1
       fi
       (( DRY_RUN )) || solver_stats "$OUT/logs/efficiency_run${i}_rank0.log" | sed "s/^/$i\t/" >> "$OUT/efficiency/solver_stats.tsv"
    done
-   # Peak GPU memory of each GPU over all plain runs, in MiB
-   if ls "$OUT"/efficiency/nvidia-smi_run*.csv > /dev/null 2>&1; then
+   # One more run with nvidia-smi sampling GPU memory and load every 0.5 s.
+   # Its timing is recorded as run "sampled", apart from the others.
+   smi_pid=
+   if command -v nvidia-smi > /dev/null && (( ! DRY_RUN )); then
+      nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total,utilization.gpu,utilization.memory,power.draw,clocks.sm \
+                 --format=csv,nounits -lms 500 > "$OUT/efficiency/nvidia-smi_sampled.csv" 2>&1 &
+      smi_pid=$!
+   fi
+   run_solver efficiency_sampled all
+   [[ -n "$smi_pid" ]] && kill "$smi_pid" 2> /dev/null
+   (( DRY_RUN )) || solver_stats "$OUT/logs/efficiency_sampled_rank0.log" | sed "s/^/sampled\t/" >> "$OUT/efficiency/solver_stats.tsv"
+   # Peak GPU memory of each GPU, in MiB
+   if ls "$OUT"/efficiency/nvidia-smi_*.csv > /dev/null 2>&1; then
       awk -F', *' 'FNR > 1 && $3 ~ /^[0-9]+$/ { if ($3 > peak[$2]) peak[$2] = $3; total[$2] = $4 }
                    END { print "gpu\tpeak_memory_used_MiB\tmemory_total_MiB"; for (g in peak) print g "\t" peak[g] "\t" total[g] }' \
-          "$OUT"/efficiency/nvidia-smi_run*.csv > "$OUT/efficiency/gpu_memory_peak.tsv"
+          "$OUT"/efficiency/nvidia-smi_*.csv > "$OUT/efficiency/gpu_memory_peak.tsv"
    fi
 fi
 
@@ -370,9 +394,11 @@ fi
 
 # ---------------------------------------------------------------------------
 if has_mode acctime; then
-   envs=(NVCOMPILER_ACC_TIME=1)
-   [[ -n "$CUPTI_DIR" ]] && envs+=("LD_LIBRARY_PATH=$CUPTI_DIR:${LD_LIBRARY_PATH:-}")
-   run_solver acctime all "${envs[@]}"
+   # CUPTI goes on the library path of mpirun itself: set inside the mpirun
+   # command, the path replaced the one mpirun gives the ranks and MPI_Init
+   # failed (run 50649634861)
+   ( [[ -n "$CUPTI_DIR" ]] && export LD_LIBRARY_PATH="$CUPTI_DIR:${LD_LIBRARY_PATH:-}"
+     run_solver acctime all NVCOMPILER_ACC_TIME=1 )
 fi
 
 # ---------------------------------------------------------------------------
@@ -401,13 +427,18 @@ if has_mode kernels; then
          (( n > 0 && skip >= n )) && skip=$(( n - 1 ))
          printf '%s\t%s\t%s\t%s\n' "$((i + 1))" "$k" "$n" "$skip" >> "$OUT/kernels/kernels.tsv"
          rep="$OUT/kernels/k$((i + 1))"
-         # Nsight Compute on rank 0 only; the other ranks run normally
-         run_solver "kernel$((i + 1))" 0 -- "$NCU" --profile-from-start off -k "$k" --launch-skip "$skip" --launch-count 1 \
-                    --set full --import-source yes -o "$rep" -f
-         if grep -qs ERR_NVGPUCTRPERM "$OUT/logs/kernel$((i + 1))_rank0.log"; then
+         # Nsight Compute on rank 0 only; the other ranks run normally. Nsight
+         # Systems names the kernels with a _gpu suffix that Nsight Compute
+         # leaves out: match both (run 50649634861 profiled nothing).
+         run_solver "kernel$((i + 1))" 0 -- "$NCU" --profile-from-start off -k "regex:^${k%_gpu}(_gpu)?\$" \
+                    --launch-skip "$skip" --launch-count 1 --set full --import-source yes -o "$rep" -f
+         klog="$OUT/logs/kernel$((i + 1))_rank0.log"
+         if grep -qs ERR_NVGPUCTRPERM "$klog"; then
             note "kernels stopped: no permission for the GPU performance counters (ERR_NVGPUCTRPERM)"
             break
          fi
+         grep -qs "No kernels were profiled" "$klog" && note "kernel$((i + 1)): Nsight Compute found no launch of $k"
+
          if [[ -f "$rep.ncu-rep" ]]; then
             "$NCU" --import "$rep.ncu-rep" --page details > "$rep"_details.txt 2>&1
             "$NCU" --import "$rep.ncu-rep" --page details --csv > "$rep"_details.csv 2>&1
@@ -454,8 +485,33 @@ if has_mode gpumetrics; then
       cmd=("$RANK_EXEC" "$OUT/logs/gpumetrics" all :: "$SOLVER" "$CONTROL")
       # shellcheck disable=SC2206
       (( NP > 1 )) && cmd=(mpirun -np "$NP" $MPIRUN_ARGS "${cmd[@]}")
-      run_limited gpumetrics "$NSYS" profile -o "$OUT/gpumetrics/tgv_gpumetrics" \
-               --trace=cuda,openacc "$gm" --force-overwrite=true "${cmd[@]}"
+      # The time loop only (cudaProfilerStart/Stop), like the timeline. The
+      # output of nsys itself goes to logs/gpumetrics_nsys.log.
+      rep="$OUT/gpumetrics/tgv_gpumetrics"
+      run_limited gpumetrics bash -c 'log=$1; shift; exec "$@" > "$log" 2>&1' _ "$OUT/logs/gpumetrics_nsys.log" \
+               "$NSYS" profile -o "$rep" --trace=cuda,openacc "$gm" \
+               --capture-range=cudaProfilerApi --capture-range-end=stop --force-overwrite=true "${cmd[@]}"
+      if grep -qs -E 'ERR_NVGPUCTRPERM|Insufficient privilege' "$OUT/logs/gpumetrics_nsys.log"; then
+         note "gpumetrics: no permission for the GPU performance counters (ERR_NVGPUCTRPERM)"
+      elif [[ ! -f "$rep.nsys-rep" ]] && (( ! DRY_RUN )); then
+         # If the capture range did not start through mpirun, record the whole run
+         note "gpumetrics: no report with the capture range; recording the whole run"
+         run_limited gpumetrics_wholerun bash -c 'log=$1; shift; exec "$@" > "$log" 2>&1' _ "$OUT/logs/gpumetrics_wholerun_nsys.log" \
+                  "$NSYS" profile -o "$rep" --trace=cuda,openacc "$gm" --force-overwrite=true "${cmd[@]}"
+      fi
+      if [[ -f "$rep.nsys-rep" ]] || (( DRY_RUN )); then
+         run_step export_gpumetrics "$NSYS" export --type sqlite --force-overwrite true -o "$rep.sqlite" "$rep.nsys-rep"
+      fi
+   fi
+fi
+
+# REPORT.md: the main results of every mode in one file
+if (( ! DRY_RUN )); then
+   if command -v python3 > /dev/null; then
+      python3 "$SCRIPT_DIR/summarize_profile.py" "$OUT" > "$OUT/logs/summarize.log" 2>&1 \
+         && note "report: $OUT/REPORT.md" || note "summarize_profile.py failed: see logs/summarize.log"
+   else
+      note "python3 not found: no REPORT.md (run summarize_profile.py later)"
    fi
 fi
 

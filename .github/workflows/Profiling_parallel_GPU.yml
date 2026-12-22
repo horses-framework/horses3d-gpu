@@ -43,6 +43,9 @@ on:
       top_kernels:
         description: 'Kernels studied with Nsight Compute'
         default: '5'
+      collect:
+        description: 'Only show and upload results already on nibbler (no build, no profiling): a folder of ~/horses3d_profiling of the CI account, or latest'
+        default: ''
   push:
     branches: [ 'profiling/**' ]
 
@@ -79,6 +82,7 @@ jobs:
       MPI_RANKS: ${{ inputs.mpi_ranks || '2' }}
       PROFILE_MODES: ${{ inputs.modes || 'all' }}
       TOP_KERNELS: ${{ inputs.top_kernels || '5' }}
+      COLLECT: ${{ inputs.collect || '' }}
 
     steps:
       # The inputs end up in a batch script: accept numbers and mode names only
@@ -88,6 +92,7 @@ jobs:
             [[ "$v" =~ ^[0-9]+$ ]] || { echo "Not a number: $v"; exit 1; }
           done
           [[ "$PROFILE_MODES" =~ ^[a-z,]+$ ]] || { echo "Bad modes: $PROFILE_MODES"; exit 1; }
+          [[ -z "$COLLECT" || "$COLLECT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Bad collect: $COLLECT"; exit 1; }
 
       - uses: actions/checkout@v4
 
@@ -109,6 +114,7 @@ jobs:
           chmod +x "$GITHUB_WORKSPACE/ci_env.sh"
 
       - name: Install METIS
+        if: env.COLLECT == ''
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
           module load cmake
@@ -126,6 +132,7 @@ jobs:
           fi
 
       - name: Configure Horses3D
+        if: env.COLLECT == ''
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
           cd Solver
@@ -134,6 +141,7 @@ jobs:
       # The build log holds the -Minfo=accel and ptxas messages; profile_case.sh
       # copies it into the results.
       - name: Compile horses3d (PROFILE=YES)
+        if: env.COLLECT == ''
         working-directory: ./Solver
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
@@ -142,6 +150,7 @@ jobs:
           make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES PROFILE=YES 2>&1 | tee build_profile.log
 
       - name: Build TaylorGreenProfiling
+        if: env.COLLECT == ''
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling/SETUP
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
@@ -151,6 +160,7 @@ jobs:
       # The case's control file with the requested order and number of steps,
       # residuals printed every step
       - name: Write the control file
+        if: env.COLLECT == ''
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
           ctrl="TGV_P${POLY_ORDER}_${TIME_STEPS}steps.control"
@@ -165,6 +175,7 @@ jobs:
       # The checkout and the builds above are done by root; the SLURM job runs
       # as the cluster account.
       - name: Fix workspace ownership
+        if: env.COLLECT == ''
         run: sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
 
       # One SLURM job for all measurements, on a whole node (--exclusive) so
@@ -178,6 +189,7 @@ jobs:
       # profile_case.sh records the exit status of every run in steps.tsv and
       # carries on after a failing one, except the first plain run.
       - name: Profile on the GPU nodes
+        if: env.COLLECT == ''
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
@@ -295,6 +307,30 @@ jobs:
           failed=$(awk -F'\t' 'NR > 1 && $2 != "0" { printf "%s (exit %s) ", $1, $2 }' "${PROFILE_OUT}/steps.tsv")
           if [ -n "$failed" ]; then echo "::warning::runs that failed: ${failed}"; fi
 
+      # Collect mode: results of an earlier run on nibbler, for example one an
+      # administrator made with nibbler_profile.sh (see ADMIN.md of the case),
+      # copied here so that the steps below show and upload them.
+      - name: Collect results from nibbler
+        if: env.COLLECT != ''
+        working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
+        run: |
+          base="$HOME/horses3d_profiling"
+          if [ "$COLLECT" = latest ]; then
+            name=$(ls -1td "$base"/profile_*/ 2>/dev/null | head -n 1)
+            name=$(basename "${name%/}")
+          else
+            name="$COLLECT"
+          fi
+          if [ -z "$name" ] || [ ! -d "$base/$name" ]; then
+            echo "::error::no results folder '$name' in $base"
+            ls -la "$base" 2>/dev/null || true
+            exit 1
+          fi
+          echo "Collecting $base/$name"
+          cp -a "$base/$name" ./
+          [ -f "$name/REPORT.md" ] || python3 summarize_profile.py "$name" || true
+          echo "PROFILE_OUT=$name" >> "$GITHUB_ENV"
+
       # The text results in the job log, one collapsible group per file, so
       # that they can be read without downloading the artifact. The binary
       # reports (.nsys-rep, .ncu-rep, .sqlite) are only in the artifact.
@@ -316,6 +352,9 @@ jobs:
             echo "::${token}::"
             echo "::endgroup::"
           }
+          # REPORT.md: the main results of every mode (summarize_profile.py)
+          [ -f "$o/REPORT.md" ] || python3 summarize_profile.py "$o" > /dev/null 2>&1
+          show "$o/REPORT.md"
           echo "== Runs"
           { column -t -s $'\t' "$o/steps.tsv" 2>/dev/null || cat "$o/steps.tsv"; } | cut -c1-160
           show "$o/profile_case.log"
@@ -325,7 +364,7 @@ jobs:
           show "$o/efficiency/gpu_memory_peak.tsv"
           # GPU memory, load and power per minute from the nvidia-smi samples:
           # shows whether a slow run was computing, waiting or hung
-          for f in "$o"/efficiency/nvidia-smi_run*.csv; do
+          for f in "$o"/efficiency/nvidia-smi_*.csv; do
             [ -f "$f" ] || continue
             echo "::group::per-minute GPU use: ${f#$o/}"
             awk -F', *' 'FNR > 1 && $3 ~ /^[0-9]+$/ {
@@ -351,31 +390,30 @@ jobs:
           show "$o/build_ptxas_kernels.tsv"
           show "$o/kernels/kernels.tsv"
           for f in "$o"/kernels/k*_details.txt; do show "$f"; done
+          for f in "$o"/logs/gpumetrics*_nsys.log; do show "$f" 60; done
           for f in "$o"/memory/*cuda_gpu_mem_size_sum*.csv; do show "$f"; done
           du -sh "$o"
 
+      # The run's summary page shows REPORT.md (markdown, tables rendered)
       - name: Summary
         if: always()
         working-directory: ./Solver/test/NavierStokes/TaylorGreenProfiling
         run: |
           set +e
-          {
-            echo "## Taylor-Green profiling: order ${POLY_ORDER}, ${TIME_STEPS} steps, ${MPI_RANKS} ranks, whole node"
-            echo "Text results: job log, step *Show the results*. Reports: artifact \`${PROFILE_OUT}\`."
-            echo '```'
-            column -t -s $'\t' "${PROFILE_OUT}/steps.tsv" 2>/dev/null | cut -c1-110
-            echo
-            cat "${PROFILE_OUT}/efficiency/solver_stats.tsv" 2>/dev/null
-            echo
-            cat "${PROFILE_OUT}/efficiency/gpu_memory_peak.tsv" 2>/dev/null
-            echo
-            head -n 20 "${PROFILE_OUT}/timeline/tgv_rank0_stats.txt" 2>/dev/null
-            echo
-            cut -f1-12 "${PROFILE_OUT}/timeline/tgv_rank0_kernels.tsv" 2>/dev/null | head -n 16
-            echo
-            cat "${PROFILE_OUT}/kernels/kernels.tsv" 2>/dev/null
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          r="${PROFILE_OUT}/REPORT.md"
+          if [ -f "$r" ] && [ "$(stat -c %s "$r")" -lt 900000 ]; then
+            cat "$r" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f "$r" ]; then
+            { head -c 900000 "$r"; echo; echo; echo "(REPORT.md cut at 900 kB: the whole file is in the artifact)"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Taylor-Green profiling: ${PROFILE_OUT:-no results}"
+              echo "No REPORT.md. Text results: job log, step *Show the results*."
+              echo '```'
+              column -t -s $'\t' "${PROFILE_OUT}/steps.tsv" 2>/dev/null | cut -c1-110
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload the results
         if: always()
