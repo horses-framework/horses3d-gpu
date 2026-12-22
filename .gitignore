@@ -92,3 +92,4 @@ Solver/test/NavierStokes/TaylorGreenProfiling/SETUP/build_case.log
 Solver/configure.log
 metis-5.1.0/
 metis-5.1.0.tar.gz
+Solver/regcap/

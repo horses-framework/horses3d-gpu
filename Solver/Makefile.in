@@ -19,6 +19,8 @@ WITH_METIS?=NO
 WITH_HDF5?=NO
 WITH_MKL?=NO
 PROFILE?=NO
+# Most registers per thread a GPU kernel may use (nvfortran -gpu=maxregcount)
+GPU_MAXREGCOUNT?=128
 EXTRA_FFLAGS?=
 
 MAKE=make
@@ -53,8 +55,8 @@ INTEL_DEBUG_FLAGS= -cpp -O0 -g -warn all -fpscomp logicals -traceback \
 		   -check bounds -check uninit -ftrapuv -debug all \
 		   -ftrace=full -ftz -fp-model precise \
 		   -fp-speculation=off -assume bscc -D_has_Quad
-NVFORTRAN_RELEASE_FLAGS= -fPIC -O3 -fast -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:128 -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess
-NVFORTRAN_DEBUG_FLAGS= -fPIC -O0 -g -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:128 -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess
+NVFORTRAN_RELEASE_FLAGS= -fPIC -O3 -fast -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:$(GPU_MAXREGCOUNT) -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess
+NVFORTRAN_DEBUG_FLAGS= -fPIC -O0 -g -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:$(GPU_MAXREGCOUNT) -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess
 ARFLAGS=crv
 CPU_METIS_FLAGS= -cpp -O2 -ffree-line-length-0
 NVFORTRAN_METIS_FLAGS= -cpp -Mfree -acc -fPIC -Mbackslash

@@ -297,6 +297,87 @@ def sec_kernels(d):
     return "\n\n".join(parts)
 
 
+def plain_run(d):
+    """Best efficiency and time loop of the plain runs, from logs/efficiency_run*_rank0.log."""
+    best = None
+    for log in glob.glob(os.path.join(d, "logs", "efficiency_run*_rank0.log")):
+        text = read(log)
+        vals = []
+        for key in ("efficiency", "simulation_s"):
+            m = re.findall(dict(SOLVER_PATTERNS)[key], text)
+            vals.append(num(m[-1]) if m else None)
+        if vals[0] is not None and (best is None or vals[0] < best[0]):
+            best = vals
+    return best or [None, None]
+
+
+def sec_regcaps(d):
+    """The same case built with other limits of registers per thread: <folder>/regs_<limit>."""
+    folders = {int(m.group(1)): p for p in glob.glob(os.path.join(d, "regs_*"))
+               for m in [re.match(r"^regs_(\d+)$", os.path.basename(p))] if m}
+    if not folders:
+        return None
+    main_cap = int(num(read(os.path.join(d, "regcap.txt"), "128")) or 128)
+    folders[main_cap] = d
+    caps = sorted(folders)
+    limits = gpu_limits(read(os.path.join(d, "info.txt")))
+    kernels = {}
+    for cap in caps:
+        kernels[cap] = {r["kernel"]: r for r in read_tsv(os.path.join(folders[cap], "timeline", "tgv_rank0_kernels.tsv"))
+                        if num(r.get("total_ms")) is not None}
+
+    def change(new, old):
+        return "%+.1f %%" % (100.0 * (new - old) / old) if new is not None and old else "-"
+
+    base_eff = plain_run(d)[0]
+    base_total = sum(num(r["total_ms"]) for r in kernels[main_cap].values())
+    rows = []
+    for cap in caps:
+        eff, sim = plain_run(folders[cap])
+        total = sum(num(r["total_ms"]) for r in kernels[cap].values())
+        rows.append(["%d%s" % (cap, " (normal build)" if cap == main_cap else ""), fmt(sim), fmt(eff),
+                     change(eff, base_eff), "%.1f" % total if total else "-",
+                     change(total or None, base_total),
+                     sum(1 for r in kernels[cap].values() if num(r.get("spill_stores_B")))])
+    parts = ["The same case built with other limits of registers per thread (GPU_MAXREGCOUNT). A lower limit lets "
+             "more threads run at once but can make a kernel spill registers to memory. Changes are against the "
+             "normal build; negative is faster.\n\n" +
+             md_table(["limit", "time loop (s)", "efficiency", "change", "GPU kernels, rank 0 (ms)", "change",
+                       "kernels that spill"], rows)]
+    if not kernels[main_cap]:
+        return parts[0] + "\n\nNo kernel table of the normal build to compare with."
+    names = sorted(kernels[main_cap], key=lambda k: -num(kernels[main_cap][k]["total_ms"]))
+    rows = []
+    best_total = 0.0
+    for k in names:
+        base = num(kernels[main_cap][k]["total_ms"])
+        times = {c: num(kernels[c][k]["total_ms"]) for c in caps if k in kernels[c]}
+        best = min(times, key=lambda c: times[c])
+        best_total += times[best]
+        if len(rows) >= 25:
+            continue
+        row = [k, "%.1f" % (100.0 * base / base_total)]
+        for c in caps:
+            r = kernels[c].get(k)
+            if not r:
+                row.append("-")
+                continue
+            regs, block = num(r.get("registers")), num((r.get("block") or "").split("x")[0])
+            occ = occupancy(int(regs), int(block), limits) if regs and block else None
+            spill = num(r.get("spill_stores_B"))
+            row.append("%s us; %s regs%s%s%s" % (r.get("avg_us"), r.get("registers"),
+                                                 ", occ. <= %.0f %%" % occ if occ is not None else "",
+                                                 ", spills %d B" % spill if spill else "",
+                                                 "" if c == main_cap else " (%s)" % change(times[c], base)))
+        rows.append(row + [best])
+    parts.append("**Average time per launch of every kernel** (rank 0, time loop; the first 25 of %d)\n\n" % len(names) +
+                 md_table(["kernel", "share (%)"] + [str(c) for c in caps] + ["fastest limit"], rows))
+    if base_total:
+        parts.append("With the fastest limit for each kernel, the kernels would take %.1f ms instead of %.1f ms (%s). "
+                     "Differences of a few percent can be noise." % (best_total, base_total, change(best_total, base_total)))
+    return "\n\n".join(parts)
+
+
 def nsys_csv_table(path, limit=15, drop=("Med (ns)", "StdDev (ns)", "Med (MB)", "StdDev (MB)")):
     rows = read_csv(path)
     if not rows:
@@ -532,6 +613,7 @@ SECTIONS = [
     ("Solver timings", sec_timings),
     ("GPU memory and load (nvidia-smi)", sec_gpu_use),
     ("Kernels of the time loop (Nsight Systems)", sec_kernels),
+    ("Limit of registers per thread", sec_regcaps),
     ("Transfers, CUDA API, OpenACC, MPI (Nsight Systems, time loop)", sec_timeline),
     ("OpenACC timer (NVCOMPILER_ACC_TIME)", sec_acctime),
     ("Kernel metrics (Nsight Compute)", sec_ncu),
@@ -559,7 +641,8 @@ def main(argv):
             body = func(d)
         except Exception:
             body = "Could not write this section:\n\n" + code(traceback.format_exc())
-        parts.append("## %s\n\n%s" % (title, body))
+        if body is not None:   # None: a section that does not apply to this run
+            parts.append("## %s\n\n%s" % (title, body))
     with open(out, "w") as f:
         f.write("\n\n".join(parts) + "\n")
     print("wrote %s" % out)

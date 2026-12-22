@@ -26,6 +26,26 @@ Everything is on the branch `profiling/tgv-p7-5steps` of
 
 ---
 
+## Without sudo: everything except the counters
+
+Anyone with an account on nibbler can run this. It measures everything but
+Nsight Compute and the GPU metrics, and also times every kernel with other
+limits of registers per thread (64 and 255; the normal build uses 128), which
+shows without counters whether that limit holds the solver back.
+
+```bash
+git clone --depth 1 --branch profiling/tgv-p7-5steps https://github.com/horses-framework/horses3d-gpu horses3d-profiling
+cd horses3d-profiling
+Solver/test/NavierStokes/TaylorGreenProfiling/nibbler_profile.sh --reg-caps 64,255
+```
+
+It compiles three times (about 45 minutes, so use `tmux` or keep the terminal
+open), submits one SLURM job for the whole of n001 (a bit over an hour once it
+starts) and returns. Then send us `~/horses3d_profiling/*_send.tar.gz`, as in
+step 3 below. Errors about `ERR_NVGPUCTRPERM` are expected.
+
+---
+
 ## Option A: run our script once as root (no driver change)
 
 Run it from your own account with `sudo`. The script `nibbler_profile.sh`
