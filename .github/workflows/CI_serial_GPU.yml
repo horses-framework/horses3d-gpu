@@ -1217,27 +1217,36 @@ jobs:
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh MultiphaseEntropyConservingTest ./horses3d.mu EntropyConservingTest.control
         if: '!cancelled()'
 
-# TEMP (GPU segfault hunt in NSFavreStatistics teardown): rebuild in DEBUG with
-# bounds checking and run the main case, plain and under valgrind. Last in the
-# job so that the other tests keep using the RELEASE build.
-      - name: TEMP Compile horses3d DEBUG with bounds checking
+# TEMP (GPU segfault hunt in NSFavreStatistics teardown): the case passes with a
+# -O0 -g -Mbounds solver build (valgrind: 0 errors), so rebuild the solver with
+# other optimisation levels and run the main case. The problem file library is
+# the RELEASE one from "Build NSFavreStatistics". Last in the job so that the
+# other tests keep using the RELEASE build.
+      - name: TEMP Compile horses3d with -O3 (no -fast)
         working-directory: ./Solver
         run: |
           source "$GITHUB_WORKSPACE/ci_env.sh"
           make allclean COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
-          make ns MODE=DEBUG COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO NVFORTRAN_DEBUG_FLAGS="-fPIC -O0 -g -traceback -Mbounds -tp=haswell -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:128 -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess"
-          cd test/NavierStokes/FavreStatistics/SETUP
-          make clean || true
-          make ns MODE=DEBUG COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO NVFORTRAN_RELEASE_FLAGS="-fPIC -O3 -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:128 -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess"
           sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
         if: '!cancelled()'
 
-      - name: TEMP NSFavreStatistics DEBUG
+      - name: TEMP NSFavreStatistics with -O3 (no -fast)
         working-directory: ./Solver/test/NavierStokes/FavreStatistics
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpDebug "NVCOMPILER_TERM=trace,signal ./horses3d.ns FavreStatistics.control"
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpO3 "NVCOMPILER_TERM=trace,signal ./horses3d.ns FavreStatistics.control"
         if: '!cancelled()'
 
-      - name: TEMP NSFavreStatistics DEBUG under valgrind
-        working-directory: ./Solver/test/NavierStokes/FavreStatistics
-        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpDebugValgrind "valgrind --error-limit=no --num-callers=30 ./horses3d.ns FavreStatistics.control"
+      - name: TEMP Compile horses3d with -O2
+        working-directory: ./Solver
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make allclean COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO NVFORTRAN_RELEASE_FLAGS="-fPIC -O2 -cuda -acc -cpp -gpu=cc70,cc75,cc80,cc89,cc90,gvmode,ptxinfo,maxregcount:128 -cudalib=curand -Minfo=accel -Mfree -Mbackslash -Mpreprocess"
+          sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
         if: '!cancelled()'
+
+      - name: TEMP NSFavreStatistics with -O2
+        working-directory: ./Solver/test/NavierStokes/FavreStatistics
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TmpO2 "NVCOMPILER_TERM=trace,signal ./horses3d.ns FavreStatistics.control"
+        if: '!cancelled()'
+
