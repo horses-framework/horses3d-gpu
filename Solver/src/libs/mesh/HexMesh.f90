@@ -1250,7 +1250,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx, faceSize
+         integer            :: i, j, linear_idx, offset
          integer  :: ierr, dummyreq
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1273,14 +1273,14 @@ slavecoord:             DO l = 1, 4
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
 !           Wait until the neighbour has received the previous Qsend before refilling it
             call mpi_wait(self % MPIfaces % faces(domain) % Qsend_req, MPI_STATUS_IGNORE, ierr)
-            !$acc parallel loop gang present(self) copyin(nEqn) private(fID,thisSide,faceSize) wait(1)
+            !$acc parallel loop gang present(self) copyin(nEqn) private(fID,thisSide,offset) wait(1)
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
-               faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
+               offset = nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx = ((mpifID - 1) * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % Qsend(linear_idx:linear_idx+nEqn-1) = self % faces(fID) % storage(thisSide) % Q(1:nEqn,i,j)
                end do               ; end do
             end do
@@ -1311,7 +1311,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
+         integer            :: i, j, offset, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
          integer, parameter :: otherSide(2) = (/2,1/)
          integer  :: ierr, dummyreq
 
@@ -1334,23 +1334,24 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
+               offset = NDIM * nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)      
-                  linear_idx_x = ((mpifID - 1) * 3 * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_x = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_x:linear_idx_x+nEqn-1) = self % faces(fID) % storage(thisSide) % U_x(1:nEqn,i,j)
                end do               ; end do
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_y = ((mpifID - 1) * 3 * faceSize) + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_y = offset + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_y:linear_idx_y+nEqn-1) = self % faces(fID) % storage(thisSide) % U_y(1:nEqn,i,j)
                end do               ; end do
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_z = ((mpifID - 1) * 3 * faceSize) + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_z = offset + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_z:linear_idx_z+nEqn-1) = self % faces(fID) % storage(thisSide) % U_z(1:nEqn,i,j)
                end do               ; end do
             end do
@@ -1511,7 +1512,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx, faceSize
+         integer            :: i, j, linear_idx, offset
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1533,10 +1534,10 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
-               faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
+               offset = nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx = ((mpifID - 1) * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % Q(1:nEqn,i,j) = self % MPIfaces % faces(domain) % Qrecv(linear_idx:linear_idx+nEqn-1)
                end do               ; end do
             end do
@@ -1556,7 +1557,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
+         integer            :: i, j, offset, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1592,21 +1593,22 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
+               offset = NDIM * nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_x = ((mpifID - 1) * 3 * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_x = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_x(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_x:linear_idx_x+nEqn-1)
                end do               ; end do
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_y = ((mpifID - 1) * 3 * faceSize) + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_y = offset + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_y(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_y:linear_idx_y+nEqn-1)
                end do               ; end do
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_z = ((mpifID - 1) * 3 * faceSize) + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_z = offset + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_z(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_z:linear_idx_z+nEqn-1)
                end do               ; end do
             end do
@@ -2465,6 +2467,7 @@ slavecoord:             DO l = 1, 4
                do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                   fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                   associate( fc => self % faces(fID) )
+                  self % MPIfaces % faces(domain) % faceOffset(mpifID) = MPI_NDOFS(domain)
                   MPI_NDOFS(domain) = MPI_NDOFS(domain) + product(fc % Nf + 1)
                   end associate
                end do
@@ -5247,6 +5250,15 @@ slavecoord:             DO l = 1, 4
       !$acc enter data copyin(self % elements_sequential )
 
       do iFace = 1, size(self % faces)
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+!        The device routines rotate face data but do not project it onto a mortar.
+         if ( any(self % faces(iFace) % projectionType > 0) ) then
+            write(STD_OUT,*) "ERROR. OpenACC requires matching tangential orders on face", iFace, &
+                             self % faces(iFace) % NfLeft, self % faces(iFace) % NfRight
+            errorMessage(STD_OUT)
+            error stop
+         end if
+#endif
          !$acc enter data copyin(self % faces(iFace))
          !$acc enter data copyin(self % faces(iFace) % Nf)
          !$acc enter data copyin(self % faces(iFace) % NfRight)

@@ -21,6 +21,7 @@ module MPI_Face_Class
       integer                    :: nDOFs
       integer                    :: no_of_faces
       integer, allocatable       :: faceIDs(:)
+      integer, allocatable       :: faceOffset(:)    ! Number of nodes on preceding faces to this neighbour
       integer, allocatable       :: elementSide(:)
       integer                    :: Nrecv_req
       integer                    :: Qrecv_req
@@ -170,6 +171,7 @@ module MPI_Face_Class
                   !$acc enter data copyin(facesSet % faces(domain) % faceIDs)
                   !$acc enter data copyin(facesSet % faces(domain) % elementSide)
                if ( facesSet % faces(domain) % nDOFs .gt. 0 ) then
+                  !$acc enter data copyin(facesSet % faces(domain) % faceOffset)
                   !$acc enter data copyin(facesSet % faces(domain) % Qsend)
                   !$acc enter data copyin(facesSet % faces(domain) % U_xyzsend)
                   !$acc enter data copyin(facesSet % faces(domain) % Qrecv)
@@ -572,6 +574,7 @@ module MPI_Face_Class
 
          self % no_of_faces = no_of_faces
          allocate(self % faceIDs(no_of_faces))
+         allocate(self % faceOffset(no_of_faces))
          allocate(self % elementSide(no_of_faces))
 
          allocate( self % Nsend(6 * no_of_faces) )
@@ -598,6 +601,7 @@ module MPI_Face_Class
 
          self % no_of_faces = 0
          safedeallocate(self % faceIDs)
+         safedeallocate(self % faceOffset)
          safedeallocate(self % elementSide)
          safedeallocate(self % Nsend)
          safedeallocate(self % Nrecv)
@@ -639,6 +643,7 @@ module MPI_Face_Class
             do domain = 1, MPI_Process % nProcs
                if ( facesSet % faces(domain) % nDOFs .gt. 0 ) then
                   !$acc exit data delete(facesSet % faces(domain) % faceIDs)
+                  !$acc exit data delete(facesSet % faces(domain) % faceOffset)
                   !$acc exit data delete(facesSet % faces(domain) % elementSide)
                   !$acc exit data delete(facesSet % faces(domain) % nDOFs)
                   !$acc exit data delete(facesSet % faces(domain) % no_of_faces)
