@@ -90,6 +90,13 @@ MODULE HexMeshClass
          integer, allocatable                      :: HOPRnodeIDs(:)
          character(len=LINE_LENGTH)                :: meshFileName
          type(SolutionStorage_t)                   :: storage              ! Here the solution and its derivative are stored
+#if defined(NAVIERSTOKES) && defined(_OPENACC)
+!        Contiguous device storage. Element fields are views of these arrays on the GPU.
+         integer, allocatable                       :: nodeOffset(:)
+         real(kind=RP), allocatable                 :: volumeQ(:,:), volumeQDot(:,:), volumeGrad(:,:,:)
+         real(kind=RP), allocatable                 :: volumeMu(:,:), volumeJa(:,:,:), volumeFlux(:,:)
+         real(kind=RP), allocatable                 :: volumeG(:,:), volumeSource(:,:), volumeInvJac(:)
+#endif
          type(Node)   , dimension(:), allocatable  :: nodes
          type(Face)   , dimension(:), allocatable  :: faces
          type(Element), dimension(:), allocatable  :: elements
@@ -102,6 +109,7 @@ MODULE HexMeshClass
          integer                                   :: dir2D       = 0               ! If it is in fact a 2D mesh, dir 2D stores the global direction IX, IY or IZ
          integer                                   :: dir2D_ctrl  = 0               ! dir2D as in the control file
          logical                                   :: anisotropic = .FALSE.         ! Is the mesh composed by elements with anisotropic polynomial orders? default false
+         logical                                   :: uniformOrder = .FALSE.       ! Same order in each direction across all local elements
          logical                                   :: ignoreBCnonConformities = .FALSE.
          integer,                     allocatable  :: HO_Elements(:)           !List of elements with polynomial order greater than 1
          integer,                     allocatable  :: LO_Elements(:)           !List of elements with polynomial order less or equal than 1
@@ -1068,10 +1076,18 @@ slavecoord:             DO l = 1, 4
          case(2) !Gauss-Lobatto
 
 !$omp do schedule(runtime)
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+!$acc parallel loop gang collapse(2) vector_length(32) present(self) async(1)
+#else
 !$acc parallel loop gang collapse(2) present(self) num_gangs(size(self % elements)) vector_length(32) async(1)  
+#endif
          do eID = 1, size(self % elements)
             do fID = 1, 6
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+               call CopyLobattoFace(self % elements(eID), self % faces(self % elements(eID) % faceIDs(fID)), fID, nEqn, .false.)
+#else
             call HexElement_ProlongSolToFaces_GL(self % elements(eID), nEqn, self % faces(self % elements(eID) % faceIDs(fID)), fID)                        
+#endif
          end do ; end do
 !$acc end parallel loop
 !$omp end do
@@ -1082,6 +1098,56 @@ slavecoord:             DO l = 1, 4
 !
 !////////////////////////////////////////////////////////////////////////
 !
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+      subroutine CopyLobattoFace(e, f, localFace, nEqn, gradients)
+         !$acc routine vector
+         type(Element), intent(in) :: e
+         type(Face), intent(inout) :: f
+         integer, intent(in) :: localFace, nEqn
+         logical, intent(in) :: gradients
+         integer :: side, nx, ny, i, j, eq, u, v, x, y, z
+
+         side = e % faceSide(localFace)
+         nx = merge(f % NfLeft(1), f % NfRight(1), side == 1)
+         ny = merge(f % NfLeft(2), f % NfRight(2), side == 1)
+         !$acc loop vector collapse(3) private(u,v,x,y,z)
+         do j = 0, ny ; do i = 0, nx ; do eq = 1, nEqn
+            u = i
+            v = j
+            if (side == 2 .and. f % rotation /= 0) then
+               call leftIndexes2Right(i, j, nx, ny, f % rotation, u, v)
+            end if
+            select case (localFace)
+            case (EFRONT, EBACK)
+               x = u
+               y = merge(0, e % Nxyz(2), localFace == EFRONT)
+               z = v
+            case (EBOTTOM, ETOP)
+               x = u
+               y = v
+               z = merge(0, e % Nxyz(3), localFace == EBOTTOM)
+            case (ELEFT, ERIGHT)
+               x = merge(0, e % Nxyz(1), localFace == ELEFT)
+               y = u
+               z = v
+            end select
+
+            ! A 2D MPI face can retain order one along a collapsed element axis.
+            x = min(x, e % Nxyz(1))
+            y = min(y, e % Nxyz(2))
+            z = min(z, e % Nxyz(3))
+
+            if (gradients) then
+               f % storage(side) % U_x(eq,i,j)   = e % storage % U_x(eq,x,y,z)
+               f % storage(side) % U_y(eq,i,j)   = e % storage % U_y(eq,x,y,z)
+               f % storage(side) % U_z(eq,i,j)   = e % storage % U_z(eq,x,y,z)
+            else
+               f % storage(side) % Q(eq,i,j) = e % storage % Q(eq,x,y,z)
+            end if
+         end do ; end do ; end do
+      end subroutine CopyLobattoFace
+#endif
+
       subroutine HexMesh_ProlongGradientsToFaces(self, size_element_list, element_list, nGradEqn)
          implicit none
          type(HexMesh),   intent(inout)   :: self
@@ -1120,6 +1186,18 @@ slavecoord:             DO l = 1, 4
 !$omp end do
 
          case(2) !Gauss-Lobatto
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+!$omp do schedule(runtime) private(eID)
+         !$acc parallel loop gang collapse(2) vector_length(32) present(self,element_list) async(1)
+         do iEl = 1, size_element_list
+            do fID = 1, 6
+               eID = element_list(iEl)
+               call CopyLobattoFace(self % elements(eID), self % faces(self % elements(eID) % faceIDs(fID)), fID, nGradEqn, .true.)
+            end do
+         end do
+         !$acc end parallel loop
+!$omp end do
+#else
 
 !$omp do schedule(runtime)
 !$acc parallel loop gang collapse(2) num_gangs(size(self % elements)) vector_length(32) present(self,element_list) async(1)
@@ -1156,6 +1234,7 @@ slavecoord:             DO l = 1, 4
          end do ; end do
 !$acc end parallel loop
 !$omp end do
+#endif
          end select
 
       end subroutine HexMesh_ProlongGradientsToFaces
@@ -5285,6 +5364,92 @@ slavecoord:             DO l = 1, 4
 
    end subroutine HexMesh_AllocateStorage
 
+#if defined(NAVIERSTOKES) && defined(_OPENACC)
+   subroutine MapVolumeStorage(self, create)
+      use openacc
+      implicit none
+      class(HexMesh) :: self
+      logical, intent(in) :: create
+      integer :: eID, offset, i, j, k, node
+
+      if (create) then
+         allocate(self % volumeQ(NCONS,0:self % NDOF-1), self % volumeQDot(NCONS,0:self % NDOF-1), &
+                  self % volumeGrad(NGRAD,0:self % NDOF-1,NDIM), self % volumeMu(3,0:self % NDOF-1), &
+                  self % volumeG(NCONS,0:self % NDOF-1), self % volumeSource(NCONS,0:self % NDOF-1), &
+                  self % volumeInvJac(0:self % NDOF-1), &
+                  self % volumeJa(NDIM,0:self % NDOF-1,NDIM), self % volumeFlux(NCONS,0:NDIM*self % NDOF-1))
+         !$acc enter data create(self % volumeQ, self % volumeQDot, self % volumeGrad, &
+         !$acc                   self % volumeG, self % volumeSource, self % volumeInvJac, &
+         !$acc                   self % volumeMu, self % volumeJa, self % volumeFlux)
+      end if
+
+!     Keep the host layout. The existing copyin directives attach the element
+!     descriptors to the mapped slices, including on mixed-order meshes.
+      offset = 0
+      do eID = 1, size(self % elements)
+         if (create) self % nodeOffset(eID) = offset
+         associate (s => self % elements(eID) % storage, g => self % elements(eID) % geom)
+            call MapVolumeField(s % Q,      self % volumeQ(1,offset),       NCONS*s % NDOF)
+            call MapVolumeField(s % QDot,   self % volumeQDot(1,offset),    NCONS*s % NDOF)
+            call MapVolumeField(s % G_NS, self % volumeG(1,offset), NCONS*s % NDOF)
+            call MapVolumeField(s % S_NS, self % volumeSource(1,offset), NCONS*s % NDOF)
+            call MapVolumeField(s % U_x,    self % volumeGrad(1,offset,IX), NGRAD*s % NDOF)
+            call MapVolumeField(s % U_y,    self % volumeGrad(1,offset,IY), NGRAD*s % NDOF)
+            call MapVolumeField(s % U_z,    self % volumeGrad(1,offset,IZ), NGRAD*s % NDOF)
+            call MapVolumeField(s % mu_NS,  self % volumeMu(1,offset),      3*s % NDOF)
+            call MapVolumeField(s % contravariantFlux, self % volumeFlux(1,NDIM*offset), NCONS*NDIM*s % NDOF)
+
+            if (size(g % InvJacobian) == s % NDOF) then
+               call MapVolumeField(g % InvJacobian, self % volumeInvJac(offset), s % NDOF)
+               call MapVolumeField(g % jGradXi,   self % volumeJa(1,offset,IX), NDIM*s % NDOF)
+               call MapVolumeField(g % jGradEta,  self % volumeJa(1,offset,IY), NDIM*s % NDOF)
+               call MapVolumeField(g % jGradZeta, self % volumeJa(1,offset,IZ), NDIM*s % NDOF)
+            else if (create) then
+!              The geometry of a 2D MPI element can retain an extra layer.
+!              Copy the active nodes and let the regular copyin map the full geometry.
+               node = offset
+               associate (N => self % elements(eID) % Nxyz)
+               do k = 0, N(3) ; do j = 0, N(2) ; do i = 0, N(1)
+                  self % volumeInvJac(node)  = g % InvJacobian(i,j,k)
+                  self % volumeJa(:,node,IX) = g % jGradXi(:,i,j,k)
+                  self % volumeJa(:,node,IY) = g % jGradEta(:,i,j,k)
+                  self % volumeJa(:,node,IZ) = g % jGradZeta(:,i,j,k)
+                  node = node + 1
+               end do ; end do ; end do
+               end associate
+               !$acc update device(self % volumeInvJac(offset:node-1), self % volumeJa(:,offset:node-1,IX), &
+               !$acc               self % volumeJa(:,offset:node-1,IY), self % volumeJa(:,offset:node-1,IZ))
+            end if
+            offset = offset + s % NDOF
+         end associate
+      end do
+
+      if (create) then
+         !$acc enter data copyin(self % nodeOffset)
+      else
+         !$acc exit data delete(self % nodeOffset, self % volumeQ, self % volumeQDot, self % volumeGrad, &
+         !$acc                  self % volumeG, self % volumeSource, self % volumeInvJac, &
+         !$acc                  self % volumeMu, self % volumeJa, self % volumeFlux)
+         deallocate(self % nodeOffset, self % volumeQ, self % volumeQDot, self % volumeGrad, &
+                    self % volumeG, self % volumeSource, self % volumeInvJac, &
+                    self % volumeMu, self % volumeJa, self % volumeFlux)
+      end if
+
+   contains
+      subroutine MapVolumeField(field, first, n)
+         integer, intent(in) :: n
+         real(kind=RP)       :: field(n), first
+
+         if (create) then
+            call acc_map_data(field, acc_deviceptr(first), int(n,AddrInt)*SIZEOF_RP)
+            !$acc update device(field)
+         else
+            call acc_unmap_data(field)
+         end if
+      end subroutine MapVolumeField
+   end subroutine MapVolumeStorage
+#endif
+
    subroutine HexMesh_CreateDeviceData(self)
       use Physics
 #ifdef _OPENACC
@@ -5323,6 +5488,10 @@ slavecoord:             DO l = 1, 4
       !$acc enter data copyin(self%storage)
       !$acc enter data copyin(self%elements)
       !$acc enter data copyin(self%no_of_elements)
+
+#if defined(NAVIERSTOKES) && defined(_OPENACC)
+      if (allocated(self % nodeOffset)) call MapVolumeStorage(self, .true.)
+#endif
 
       DO eID = 1, SIZE(self % elements)
          !$acc enter data copyin(self % elements(eID))
@@ -5710,6 +5879,10 @@ slavecoord:             DO l = 1, 4
       !$acc exit data delete(self % faces_interior ) 
       !$acc exit data delete(self % faces_boundary )
       !$acc exit data delete (self % elements_sequential )
+
+#if defined(NAVIERSTOKES) && defined(_OPENACC)
+      if (allocated(self % nodeOffset)) call MapVolumeStorage(self, .false.)
+#endif
 
       !$acc exit data delete(self % nodes)
       !$acc exit data delete(self % faces)
@@ -6102,9 +6275,11 @@ subroutine HexMesh_pAdapt_MPI (self, NNew, controlVariables)
 !     **************************************
    if ( maxval(NNew) /= minval(NNew) ) self % anisotropic = .TRUE.
 
+   self % uniformOrder = .TRUE.
    self % NDOF = 0
    do eID=1, self % no_of_elements
       self % NDOF = self % NDOF + product( NNew(:,eID) + 1 )
+      if (any(NNew(:,eID) /= NNew(:,1))) self % uniformOrder = .FALSE.
    end do
 
 !     ********************
@@ -6275,9 +6450,11 @@ end subroutine HexMesh_pAdapt_MPI
 !     **************************************
       if ( maxval(NNew) /= minval(NNew) ) self % anisotropic = .TRUE.
 
+      self % uniformOrder = .TRUE.
       self % NDOF = 0
       do eID=1, self % no_of_elements
          self % NDOF = self % NDOF + product( NNew(:,eID) + 1 )
+         if (any(NNew(:,eID) /= NNew(:,1))) self % uniformOrder = .FALSE.
       end do
 
 !     ********************
@@ -6454,6 +6631,7 @@ end subroutine HexMesh_pAdapt_MPI
       to % dir2D              = from % dir2D
 
       to % anisotropic        = from % anisotropic
+      to % uniformOrder       = from % uniformOrder
       to % child              = from % child
       to % ignoreBCnonConformities = from % child
 
@@ -6665,23 +6843,88 @@ call elementMPIList % destruct
 
    end subroutine HexMesh_ComputeLocalGradient
 
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+   subroutine ComputeLocalGradientFlat(mesh)
+      implicit none
+      type(HexMesh), intent(inout) :: mesh
+      integer, parameter :: width = 128
+      integer :: batch, eID, first, nx, ny, nz, plane, nPoints
+      integer :: i, j, k, l, node, p, dir
+      real(kind=RP) :: xi(NGRAD), eta(NGRAD), zeta(NGRAD), invJac
+
+      batch = 1
+      if (mesh % uniformOrder) batch = max(1, width / product(mesh % elements(1) % Nxyz + 1))
+
+      !$acc parallel loop gang vector_length(width) present(mesh) async(1) private(first,nx,ny,nz,plane,nPoints)
+      do eID = 1, size(mesh % elements), batch
+         nx = mesh % elements(eID) % Nxyz(1)
+         ny = mesh % elements(eID) % Nxyz(2)
+         nz = mesh % elements(eID) % Nxyz(3)
+         plane = (nx + 1)*(ny + 1)
+         first = mesh % nodeOffset(eID)
+         nPoints = plane*(nz + 1)*min(batch, size(mesh % elements) - eID + 1)
+
+         !$acc loop vector private(i,j,k,node,xi,eta,zeta,invJac)
+         do p = 0, nPoints - 1
+            node = first + p
+            i = mod(p, nx + 1)
+            j = mod(p / (nx + 1), ny + 1)
+            k = mod(p / plane, nz + 1)
+
+            xi = 0.0_RP
+            !$acc loop seq
+            do l = 0, nx
+               xi = xi + mesh % volumeQ(:,node+l-i) * NodalStorage(nx) % D(i,l)
+            end do
+            eta = 0.0_RP
+            !$acc loop seq
+            do l = 0, ny
+               eta = eta + mesh % volumeQ(:,node+(l-j)*(nx+1)) * NodalStorage(ny) % D(j,l)
+            end do
+            zeta = 0.0_RP
+            !$acc loop seq
+            do l = 0, nz
+               zeta = zeta + mesh % volumeQ(:,node+(l-k)*plane) * NodalStorage(nz) % D(k,l)
+            end do
+            invJac = mesh % volumeInvJac(node)
+            !$acc loop seq
+            do dir = 1, NDIM
+               mesh % volumeGrad(:,node,dir) = (xi   * mesh % volumeJa(dir,node,IX) + &
+                                                 eta  * mesh % volumeJa(dir,node,IY) + &
+                                                 zeta * mesh % volumeJa(dir,node,IZ)) * invJac
+            end do
+         end do
+      end do
+      !$acc end parallel loop
+   end subroutine ComputeLocalGradientFlat
+#endif
+
    subroutine HexMesh_ComputeLocalGradient_State(self, nGradEqn)
       implicit none
       !-arguments-----------------------------------------
       type(HexMesh), intent(inout)   :: self
       integer,       intent(in)      :: nGradEqn
       !-local-variables-----------------------------------
-      integer :: eID, nStored
+      integer :: eID, nStored, width
       !--------------------------------------------------
       if ( size(self % elements) == 0 ) return
 !
 !     Number of variables stored in Q (e.g. the multiphase solver computes
 !     the concentration gradient from the first entry of the flow state)
 !     --------------------------------------------------------------------
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+      if (allocated(self % volumeInvJac) .and. nGradEqn == NGRAD) then
+         call ComputeLocalGradientFlat(self)
+         return
+      end if
+#endif
       nStored = size(self % elements(1) % storage % Q, 1)
 
+#ifdef _OPENACC
+      width = merge(32, 128, self % NDOF / size(self % elements) <= 27)
+#endif
 !$omp do schedule(runtime)
-      !$acc parallel loop gang vector_length(128) present(self) async(1)
+      !$acc parallel loop gang vector_length(width) present(self) async(1)
       do eID = 1 , size(self % elements)
          call HexElement_ComputeLocalGradient(self % elements(eID), nStored, nGradEqn, self % elements(eID) % storage % Q)
       end do

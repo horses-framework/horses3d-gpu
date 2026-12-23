@@ -301,6 +301,26 @@ module EllipticBR1
          real(kind=RP) :: uStar, jacobian
 
          integer       :: i,j,eq
+#if defined(_OPENACC) && defined(NAVIERSTOKES) && !defined(SPALARTALMARAS)
+         integer :: d
+         real(kind=RP) :: jump
+
+!        Matching, aligned state traces need neither conversion nor projection.
+         if (gradVars == GRADVARS_STATE .and. f % rotation == 0 .and. &
+             f % projectionType(1) == 0 .and. f % projectionType(2) == 0) then
+            !$acc loop vector collapse(3) private(uStar, jump)
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1) ; do eq = 1, nGradEqn
+               uStar = 0.5_RP * (f % storage(2) % Q(eq,i,j) - f % storage(1) % Q(eq,i,j)) * f % geom % jacobian(i,j)
+               !$acc loop seq
+               do d = 1, NDIM
+                  jump = uStar * f % geom % normal(d,i,j)
+                  f % storage(1) % unStar(eq,d,i,j) = jump
+                  f % storage(2) % unStar(eq,d,i,j) = jump
+               end do
+            end do ; end do ; end do
+            return
+         end if
+#endif
 
          !$acc loop vector collapse(2) private(UL, UR, ustar, jacobian)
          do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
