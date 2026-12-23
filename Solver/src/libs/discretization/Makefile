@@ -96,6 +96,19 @@ LIB = discretization
 
 all: lib$(LIB)_ns.a lib$(LIB)_nssa.a lib$(LIB)_ins.a lib$(LIB)_ch.a lib$(LIB)_mu.a  lib$(LIB)_caa.a
 
+# Inline ViscousFlux_STATE from the Navier-Stokes physics module.
+ifneq ($(filter -acc -acc=%,$(FFLAGS)),)
+SPLIT_INLINE = ./build_ns/split_inline
+
+./build_ns/DGIntegrals.o: $(SPLIT_INLINE)/TOC
+./build_ns/DGIntegrals.o: private override FFLAGS += -Minline=lib:$(SPLIT_INLINE),name:viscousflux_state,reshape
+
+$(SPLIT_INLINE)/TOC: ../physics/navierstokes/Physics_NS.f90
+	@mkdir -p ./build_ns
+	$(FC) $(FFLAGS) $(INCLUDE) $(MACROS) $(EXTLIB_INC) -module ./build_ns -c $< \
+	      -Mextract=name:viscousflux_state,lib:$(SPLIT_INLINE)
+endif
+
 ./build_ns/%.o: %.f90
 	@echo
 	@echo $<
@@ -239,6 +252,7 @@ mkdirs: FORCE
 	@mkdir -p ./build_ns ./build_nssa ./build_ins ./build_ch ./build_mu ./build_caa
 
 clean: FORCE
+	$(RM) ./build_ns/split_inline/* ./build_ns/physics_ns.mod
 	$(RM) lib$(LIB)_ns.a lib$(LIB)_nssa.a lib$(LIB)_ins.a lib$(LIB)_ch.a lib$(LIB)_mu.a lib$(LIB)_caa.a
 	$(RM) ./build_ns/*.o ./include_ns/*.mod
 	$(RM) ./build_nssa/*.o ./include_nssa/*.mod

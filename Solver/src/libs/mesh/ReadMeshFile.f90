@@ -54,9 +54,11 @@ contains
          error stop 'Mesh file extension not recognized.'
       end if
       
+      self % uniformOrder = .TRUE.
       self % NDOF = 0
       do eID=1, self % no_of_elements
          self % NDOF = self % NDOF + product(self % elements(eID) % Nxyz + 1)
+         if (any(self % elements(eID) % Nxyz /= self % elements(1) % Nxyz)) self % uniformOrder = .FALSE.
       end do
 !
 !     ******************************************************************************

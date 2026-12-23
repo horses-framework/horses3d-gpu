@@ -16,6 +16,9 @@ module DGIntegrals
    public VectorWeakIntegrals_StdFace
 #if defined(NAVIERSTOKES)
    public   ScalarWeakIntegrals_SplitVolumeDivergence
+#ifdef _OPENACC
+   public   TimeDerivative_VolumetricContribution_Split_State
+#endif
 #endif
 
 
@@ -113,6 +116,122 @@ module DGIntegrals
 !/////////////////////////////////////////////////////////////////////////////////
 !
 #if defined(NAVIERSTOKES)
+#ifdef _OPENACC
+      subroutine TimeDerivative_VolumetricContribution_Split_State( mesh, average )
+         use HexMeshClass, only: HexMesh
+         use Physics, only: ViscousFlux_STATE
+         implicit none
+         type(HexMesh), intent(inout) :: mesh
+         integer, value, intent(in)   :: average
+!
+         integer, parameter :: maxBatchNodes = 128
+         integer       :: nElemPerGang
+         integer       :: i, j, k, l, nodeR, row, stride, N, lane, ijk
+         integer       :: firstElem, firstNode, nNodes, Nx, Ny, Nz
+         integer       :: nodeL, dir, nBatch, nPoints
+         logical       :: useCache
+         real(kind=RP) :: state(1:NCONS,0:maxBatchNodes-1), metric(1:NDIM,1:NDIM,0:maxBatchNodes-1)
+         real(kind=RP) :: Fv(1:NCONS,1:NDIM,0:maxBatchNodes-1)
+         real(kind=RP) :: Q(1:NCONS), Q_x(1:NGRAD), Q_y(1:NGRAD), Q_z(1:NGRAD)
+         real(kind=RP) :: mu, kappa, Ja(1:NDIM,1:NDIM), Flux(1:NCONS,1:NDIM)
+         real(kind=RP) :: Fs(1:NCONS,0:maxBatchNodes-1), viscous(1:NCONS), r_QDot(1:NCONS)
+!
+!        Only elements with the same orders can share a gang.
+!        ---------------------------------------------------
+         nElemPerGang = 1
+         if (mesh % uniformOrder) nElemPerGang = max(1, maxBatchNodes / product(mesh % elements(1) % Nxyz + 1))
+!
+         !$acc parallel present(mesh) vector_length(maxBatchNodes) num_gangs(9750) async(1)
+         !$acc loop gang private(Nx, Ny, Nz, firstNode, nNodes, nPoints, nBatch, useCache, state, metric, Fv, Fs)
+         do firstElem = 1, size(mesh % elements), nElemPerGang
+            !$acc cache(state, metric, Fv, Fs)
+            Nx = mesh % elements(firstElem) % Nxyz(IX)
+            Ny = mesh % elements(firstElem) % Nxyz(IY)
+            Nz = mesh % elements(firstElem) % Nxyz(IZ)
+            firstNode = mesh % nodeOffset(firstElem)
+            nNodes = (Nx+1)*(Ny+1)*(Nz+1)
+            useCache = nNodes <= maxBatchNodes
+            nBatch = min(nElemPerGang, size(mesh % elements) - firstElem + 1)
+            nPoints = nBatch * nNodes
+!
+!           Compute the viscous flux in contravariant form
+!           ----------------------------------------------
+            !$acc loop vector private(ijk, Q, Q_x, Q_y, Q_z, mu, kappa, Flux, Ja, viscous)
+            do nodeL = 0, nPoints - 1
+               ijk = firstNode + nodeL
+               Q     = mesh % volumeQ(:,ijk)
+               Q_x   = mesh % volumeGrad(:,ijk,IX)
+               Q_y   = mesh % volumeGrad(:,ijk,IY)
+               Q_z   = mesh % volumeGrad(:,ijk,IZ)
+               mu    = mesh % volumeMu(1,ijk)
+               kappa = mesh % volumeMu(2,ijk)
+               call ViscousFlux_STATE( NCONS, NGRAD, Q, Q_x, Q_y, Q_z, mu, 0.0_RP, kappa, Flux )
+
+               Ja = mesh % volumeJa(:,ijk,:)
+               if ( useCache ) then
+                  state(:,nodeL)    = Q
+                  metric(:,:,nodeL) = Ja
+               end if
+
+               !$acc loop seq
+               do dir = 1, NDIM
+                  viscous = - Flux(:,IX) * Ja(IX,dir) - Flux(:,IY) * Ja(IY,dir) - Flux(:,IZ) * Ja(IZ,dir)
+                  if ( useCache ) then
+                     Fv(:,dir,nodeL) = viscous
+                  else
+                     mesh % volumeFlux(:,NDIM*firstNode + (dir-1)*nNodes + nodeL) = viscous
+                  end if
+               end do
+            end do
+!
+!           Accumulate the split divergence. Each lane owns one column of Fs.
+!           -----------------------------------------------------------------
+            !$acc loop vector private(i, j, k, nodeL, ijk, nodeR, row, stride, N, viscous, r_QDot)
+            do lane = 0, min(nPoints, maxBatchNodes) - 1
+               !$acc loop seq
+               do nodeL = lane, nPoints - 1, maxBatchNodes
+                  ijk = mod(nodeL,nNodes)
+                  i   = mod(ijk,Nx+1)
+                  ijk = ijk / (Nx+1)
+                  j   = mod(ijk,Ny+1)
+                  k   = ijk / (Ny+1)
+
+                  r_QDot = 0.0_RP
+                  !$acc loop seq
+                  do dir = 1, NDIM
+                     select case (dir)
+                     case (IX) ; row = i ; N = Nx ; stride = 1
+                     case (IY) ; row = j ; N = Ny ; stride = Nx+1
+                     case (IZ) ; row = k ; N = Nz ; stride = (Nx+1)*(Ny+1)
+                     end select
+
+                     !$acc loop seq
+                     do l = 0, N
+                        nodeR = nodeL + (l-row)*stride
+                        if ( useCache ) then
+                           call SplitVolumeFlux( average, state(:,nodeL), state(:,nodeR), &
+                                                 metric(:,dir,nodeL), metric(:,dir,nodeR), Fs(:,lane) )
+                           viscous = Fv(:,dir,nodeR)
+                        else
+                           call SplitVolumeFlux( average, mesh % volumeQ(:,firstNode+nodeL), mesh % volumeQ(:,firstNode+nodeR), &
+                                                 mesh % volumeJa(:,firstNode+nodeL,dir), &
+                                                 mesh % volumeJa(:,firstNode+nodeR,dir), Fs(:,lane) )
+                           viscous = mesh % volumeFlux(:,NDIM*firstNode + (dir-1)*nNodes + nodeR)
+                        end if
+                        r_QDot = r_QDot - NodalStorage(N) % sharpD(row,l) * Fs(:,lane) &
+                                        + NodalStorage(N) % hatD(row,l)   * viscous
+                     end do
+                  end do
+                  mesh % volumeQDot(:,firstNode+nodeL) = r_QDot
+               end do
+            end do
+         end do
+         !$acc end parallel
+      end subroutine TimeDerivative_VolumetricContribution_Split_State
+!
+!/////////////////////////////////////////////////////////////////////////////////
+!
+#endif
       subroutine ScalarWeakIntegrals_SplitVolumeDivergence( e, Fv, QDot )
          !$acc routine vector
          use ElementClass
@@ -120,26 +239,72 @@ module DGIntegrals
 #if defined(_OPENACC)
 #error "Spalart-Allmaras (NSSA) is CPU only: the two-point fluxes of RiemannSolvers_NSSA are host routines and cannot be called from this device routine"
 #endif
-         use RiemannSolvers_NSSA, only: TwoPointFlux_Selector
+         use RiemannSolvers_NSSA, only: whichAverage
 #else
-         use RiemannSolvers_NS
+         use RiemannSolvers_NS, only: whichAverage
+#ifdef _OPENACC
+         use RiemannSolvers_NSKeywordsModule
+#endif
 #endif
          implicit none
          type(Element), intent(in)    :: e
          real(kind=RP), intent(in)    :: Fv  (1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3), 1:NDIM)
          real(kind=RP), intent(inout) :: QDot(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
+
+#ifdef _OPENACC
+!        Pass a constant averaging scheme so the compiler can resolve the
+!        two-point flux before entering the quadrature loops.
+         select case (whichAverage)
+         case (STANDARD_AVG)
+            call SplitVolume( e, Fv, QDot, STANDARD_AVG )
+         case (MORINISHI_AVG)
+            call SplitVolume( e, Fv, QDot, MORINISHI_AVG )
+         case (DUCROS_AVG)
+            call SplitVolume( e, Fv, QDot, DUCROS_AVG )
+         case (KENNEDYGRUBER_AVG)
+            call SplitVolume( e, Fv, QDot, KENNEDYGRUBER_AVG )
+         case (PIROZZOLI_AVG)
+            call SplitVolume( e, Fv, QDot, PIROZZOLI_AVG )
+         case (ENTROPYCONS_AVG)
+            call SplitVolume( e, Fv, QDot, ENTROPYCONS_AVG )
+         case (CHANDRASEKAR_AVG)
+            call SplitVolume( e, Fv, QDot, CHANDRASEKAR_AVG )
+         end select
+#else
+         call SplitVolume( e, Fv, QDot, whichAverage )
+#endif
+      end subroutine ScalarWeakIntegrals_SplitVolumeDivergence
+!
+!/////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine SplitVolume( e, Fv, QDot, average )
+         !$acc routine vector
+         implicit none
+         type(Element), intent(in)    :: e
+         real(kind=RP), intent(in)    :: Fv  (1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3), 1:NDIM)
+         real(kind=RP), intent(inout) :: QDot(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
+         integer,       intent(in)    :: average
 !
 !        ---------------
 !        Local variables
 !        ---------------
 !
-         integer       :: i, j, k, l, eq, Nx, Ny, Nz
+         integer       :: i, j, k, l, eq, Nx, Ny, Nz, partner
+         logical       :: endpoints
          real(kind=RP) :: Fs(1:NCONS)
          real(kind=RP) :: r_QDot(1:NCONS)
 
          Nx = e % Nxyz(1) ; Ny = e % Nxyz(2) ; Nz = e % Nxyz(3)
 
-         !$acc loop vector collapse(3) private(Fs, r_QDot)
+#ifdef _OPENACC
+!        On a linear Lobatto element sharpD has a zero diagonal. Reuse the opposite
+!        endpoint flux for both viscous updates and keep the original summation order.
+         endpoints = Nx == 1 .and. Ny == 1 .and. Nz == 1
+#else
+         endpoints = .false.
+#endif
+
+         !$acc loop vector collapse(3) private(Fs, r_QDot, partner)
          do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
 
             !$acc loop seq
@@ -150,8 +315,11 @@ module DGIntegrals
             ! xi
             !$acc loop seq
             do l = 0, Nx
-               call TwoPointFlux_Selector(e % storage % Q(:,i,j,k), e % storage % Q(:,l,j,k), &
-                                          e % geom % jGradXi(:,i,j,k), e % geom % jGradXi(:,l,j,k), Fs )
+               if (.not. endpoints .or. l == 0) then
+                  partner = merge(1-i, l, endpoints)
+                  call SplitVolumeFlux( average, e % storage % Q(:,i,j,k), e % storage % Q(:,partner,j,k), &
+                                                 e % geom % jGradXi(:,i,j,k), e % geom % jGradXi(:,partner,j,k), Fs )
+               end if
                !$acc loop seq
                do eq = 1, NCONS
                   r_QDot(eq) = r_QDot(eq) - NodalStorage(Nx) % sharpD(i,l) * Fs(eq) &
@@ -162,8 +330,11 @@ module DGIntegrals
             ! eta
             !$acc loop seq
             do l = 0, Ny
-               call TwoPointFlux_Selector( e % storage % Q(:,i,j,k), e % storage % Q(:,i,l,k), &
-                                          e % geom % jGradEta(:,i,j,k), e % geom % jGradEta(:,i,l,k), Fs )
+               if (.not. endpoints .or. l == 0) then
+                  partner = merge(1-j, l, endpoints)
+                  call SplitVolumeFlux( average, e % storage % Q(:,i,j,k), e % storage % Q(:,i,partner,k), &
+                                                 e % geom % jGradEta(:,i,j,k), e % geom % jGradEta(:,i,partner,k), Fs )
+               end if
                !$acc loop seq
                do eq = 1, NCONS
                   r_QDot(eq) = r_QDot(eq) - NodalStorage(Ny) % sharpD(j,l) * Fs(eq) &
@@ -174,8 +345,11 @@ module DGIntegrals
             ! zeta
             !$acc loop seq
             do l = 0, Nz
-               call TwoPointFlux_Selector( e % storage % Q(:,i,j,k), e % storage % Q(:,i,j,l), &
-                                          e % geom % jGradZeta(:,i,j,k), e % geom % jGradZeta(:,i,j,l), Fs )
+               if (.not. endpoints .or. l == 0) then
+                  partner = merge(1-k, l, endpoints)
+                  call SplitVolumeFlux( average, e % storage % Q(:,i,j,k), e % storage % Q(:,i,j,partner), &
+                                                 e % geom % jGradZeta(:,i,j,k), e % geom % jGradZeta(:,i,j,partner), Fs )
+               end if
                !$acc loop seq
                do eq = 1, NCONS
                   r_QDot(eq) = r_QDot(eq) - NodalStorage(Nz) % sharpD(k,l) * Fs(eq) &
@@ -189,8 +363,44 @@ module DGIntegrals
             end do
 
          end do ; end do ; end do
+      end subroutine SplitVolume
+!
+!/////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine SplitVolumeFlux( average, QL, QR, JaL, JaR, Fs )
+         !$acc routine seq
+#if defined(SPALARTALMARAS)
+         use RiemannSolvers_NSSA, only: TwoPointFlux_Selector
+#else
+         use RiemannSolvers_NS
+         use RiemannSolvers_NSKeywordsModule
+#endif
+         implicit none
+         integer,       intent(in)  :: average
+         real(kind=RP), intent(in)  :: QL(NCONS), QR(NCONS), JaL(NDIM), JaR(NDIM)
+         real(kind=RP), intent(out) :: Fs(NCONS)
 
-      end subroutine ScalarWeakIntegrals_SplitVolumeDivergence
+#if defined(SPALARTALMARAS)
+         call TwoPointFlux_Selector( QL, QR, JaL, JaR, Fs )
+#else
+         select case (average)
+         case (STANDARD_AVG)
+            call StandardDG_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (MORINISHI_AVG)
+            call Morinishi_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (DUCROS_AVG)
+            call Ducros_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (KENNEDYGRUBER_AVG)
+            call KennedyGruber_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (PIROZZOLI_AVG)
+            call Pirozzoli_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (ENTROPYCONS_AVG)
+            call EntropyConserving_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         case (CHANDRASEKAR_AVG)
+            call Chandrasekar_TwoPointFlux( QL, QR, JaL, JaR, Fs )
+         end select
+#endif
+      end subroutine SplitVolumeFlux
 #endif
 #if defined(NAVIERSTOKES) || defined(INCNS)
 !
@@ -277,19 +487,20 @@ module DGIntegrals
 !
 !///////////////////////////////////////////////////////////////
 !
-      subroutine ScalarWeakIntegrals_StdFace(NEQ, Nxyz, F_FR, F_BK, F_BOT, F_R, F_T, F_L, sign, intFace)
+      subroutine ScalarWeakIntegrals_StdFace(NEQ, e, F_FR, F_BK, F_BOT, F_R, F_T, F_L, sign, intFace)
          !$acc routine vector
          implicit none
          integer,             intent(in)     :: NEQ
-         integer,             intent(in)     :: Nxyz(3)
-         real(kind=RP),       intent(in)     :: F_FR(1:NCONS,0:Nxyz(1),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_BK(1:NCONS,0:Nxyz(1),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_BOT(1:NCONS,0:Nxyz(1),0:Nxyz(2))
-         real(kind=RP),       intent(in)     :: F_R(1:NCONS,0:Nxyz(2),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_T(1:NCONS,0:Nxyz(1),0:Nxyz(2))
-         real(kind=RP),       intent(in)     :: F_L(1:NCONS,0:Nxyz(2),0:Nxyz(3))
+         type(Element),       intent(in)     :: e
+!        Face data keep the geometry orders when a solution axis is collapsed.
+         real(kind=RP),       intent(in)     :: F_FR(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_BK(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_BOT(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_R(1:NCONS,0:e % geom % Ny,0:*)
+         real(kind=RP),       intent(in)     :: F_T(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_L(1:NCONS,0:e % geom % Ny,0:*)
          integer,             intent(in)     :: sign
-         real(kind=RP),      intent(inout)   :: intFace(1:NCONS, 0:Nxyz(1),0:Nxyz(2),0:Nxyz(3))
+         real(kind=RP),      intent(inout)   :: intFace(1:NCONS, 0:e % Nxyz(1),0:e % Nxyz(2),0:e % Nxyz(3))
 !
 !        ---------------
 !        Local variables
@@ -298,17 +509,17 @@ module DGIntegrals
          integer            :: iXi, iEta, iZeta,eq
   
          !$acc loop vector collapse(4)
-         do iZeta = 0, Nxyz(3) 
-            do iEta = 0, Nxyz(2) 
-               do iXi = 0, Nxyz(1)
+         do iZeta = 0, e % Nxyz(3)
+            do iEta = 0, e % Nxyz(2)
+               do iXi = 0, e % Nxyz(1)
                   do eq = 1, NEQ
                      intFace(eq,iXi,iEta,iZeta) = intFace(eq,iXi,iEta,iZeta) + sign * ( &
-                                                + F_L(eq, iEta, iZeta) * NodalStorage(Nxyz(1)) % b(iXi, LEFT)    &
-                                                + F_R(eq, iEta, iZeta) * NodalStorage(Nxyz(1)) % b(iXi, RIGHT)   &
-                                                + F_FR(eq, iXi, iZeta) * NodalStorage(Nxyz(2)) % b(iEta, LEFT)   &
-                                                + F_BK(eq, iXi, iZeta) * NodalStorage(Nxyz(2)) % b(iEta, RIGHT)  &
-                                                + F_BOT(eq, iXi, iEta) * NodalStorage(Nxyz(3)) % b(iZeta, LEFT)  &
-                                                + F_T(eq, iXi, iEta)   * NodalStorage(Nxyz(3)) % b(iZeta, RIGHT) ) 
+                                                + F_L(eq, iEta, iZeta) * NodalStorage(e % Nxyz(1)) % b(iXi, LEFT)    &
+                                                + F_R(eq, iEta, iZeta) * NodalStorage(e % Nxyz(1)) % b(iXi, RIGHT)   &
+                                                + F_FR(eq, iXi, iZeta) * NodalStorage(e % Nxyz(2)) % b(iEta, LEFT)   &
+                                                + F_BK(eq, iXi, iZeta) * NodalStorage(e % Nxyz(2)) % b(iEta, RIGHT)  &
+                                                + F_BOT(eq, iXi, iEta) * NodalStorage(e % Nxyz(3)) % b(iZeta, LEFT)  &
+                                                + F_T(eq, iXi, iEta)   * NodalStorage(e % Nxyz(3)) % b(iZeta, RIGHT) )
                   enddo
                end do                 
             end do                
@@ -414,12 +625,13 @@ module DGIntegrals
          implicit none
          type(Element),  intent(in)  :: e
          integer,        intent(in)  :: NEQ
-         real(kind=RP),  intent(in)  :: HF  (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HBK (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HBO (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(2))
-         real(kind=RP),  intent(in)  :: HR  (1:NCONS,NDIM, 0:e % Nxyz(2), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HT  (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(2))
-         real(kind=RP),  intent(in)  :: HL  (1:NCONS,NDIM, 0:e % Nxyz(2), 0: e % Nxyz(3))
+!        Face data keep the geometry orders when a solution axis is collapsed.
+         real(kind=RP),  intent(in)  :: HF  (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HBK (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HBO (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HR  (1:NCONS,NDIM, 0:e % geom % Ny, 0:*)
+         real(kind=RP),  intent(in)  :: HT  (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HL  (1:NCONS,NDIM, 0:e % geom % Ny, 0:*)
          real(kind=RP),  intent(inout) :: faceInt_x(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
          real(kind=RP),  intent(inout) :: faceInt_y(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
          real(kind=RP),  intent(inout) :: faceInt_z(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
