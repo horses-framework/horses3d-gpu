@@ -27,6 +27,9 @@ module VolumeMonitorClass
       integer                         :: ID
       integer                         :: bufferLine
       integer                         :: num_of_vars
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+      real(kind=RP)                   :: normalizationVolume = 0.0_RP
+#endif
       real(kind=RP), allocatable      :: values(:,:)
       character(len=STR_LEN_MONITORS) :: monitorName
       character(len=STR_LEN_MONITORS) :: fileName
@@ -295,7 +298,7 @@ module VolumeMonitorClass
          select case ( trim(self % variable) )
 #if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
          case ("kinetic energy")
-            self % values(1,bufferPosition) = ScalarVolumeIntegral(mesh, KINETIC_ENERGY) / ScalarVolumeIntegral(mesh, VOLUME)
+            self % values(1,bufferPosition) = ScalarVolumeIntegral(mesh, KINETIC_ENERGY) / self % normalizationVolume
 
          case ("kinetic energy rate")
             self % values(1,bufferPosition) = ScalarVolumeIntegral(mesh, KINETIC_ENERGY_RATE) / ScalarVolumeIntegral(mesh, VOLUME)
@@ -331,10 +334,10 @@ module VolumeMonitorClass
             self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, VELOCITY, self % num_of_vars) / ScalarVolumeIntegral(mesh, VOLUME)
 
          case ("momentum")
-            self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, MOMENTUM, self % num_of_vars) / ScalarVolumeIntegral(mesh, VOLUME)
+            self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, MOMENTUM, self % num_of_vars) / self % normalizationVolume
 
          case ("source")
-            self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, SOURCE, self % num_of_vars) / ScalarVolumeIntegral(mesh, VOLUME)
+            self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, SOURCE, self % num_of_vars) / self % normalizationVolume
 
          case ("particles source")
             self % values(:,bufferPosition) = VectorVolumeIntegral(mesh, PSOURCE, self % num_of_vars) / ScalarVolumeIntegral(mesh, VOLUME)
@@ -508,5 +511,8 @@ module VolumeMonitorClass
          to % monitorName  = from % monitorName
          to % fileName     = from % fileName
          to % variable     = from % variable
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         to % normalizationVolume = from % normalizationVolume
+#endif
       end subroutine VolumeMonitor_Assign
 end module VolumeMonitorClass

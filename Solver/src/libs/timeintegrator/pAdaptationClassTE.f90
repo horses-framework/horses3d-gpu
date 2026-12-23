@@ -638,6 +638,10 @@ module pAdaptationClassTE
       
       call Stopwatch % Pause("pAdapt: Adaptation")
       
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+      call sem % monitors % RefreshNormalizationVolume(sem % mesh)
+#endif
+
       ! Reconstruct probes
       do i=1, sem % monitors % no_of_probes - sem % monitors % no_of_fileProbes
          call sem % monitors % probes(i) % Initialization (sem % mesh, i, trim(sem % monitors % solution_file), .FALSE.)

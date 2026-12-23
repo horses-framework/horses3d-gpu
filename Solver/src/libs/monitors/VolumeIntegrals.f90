@@ -93,24 +93,49 @@ module VolumeIntegrals
 !
          real(kind=RP) :: localVal
          integer       :: eID, ierr
+#if defined(_OPENACC) && defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         integer       :: i, j, k, Nx, Ny, Nz
+         real(kind=RP) :: weight, kinetic
+#endif
 
 !
 !        Initialization
 !        --------------
          val = 0.0_RP
 !
-!        Loop the mesh
-!        -------------
-!$omp parallel do reduction(+:val) private(eID) schedule(guided)
-         do eID = 1, mesh % no_of_elements
+         select case ( integralType )
+#if defined(_OPENACC) && defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         case ( KINETIC_ENERGY )
 !
-!           Compute the integral
-!           --------------------
-            val = val + ScalarVolumeIntegral_Local(mesh % elements(eID), &
-                                                           integralType    )
+!           Integrate the current device solution.
+!           --------------------------------------
+            !$acc parallel loop gang present(mesh) private(Nx,Ny,Nz) reduction(+:val)
+            do eID = 1, mesh % no_of_elements
+               associate ( e => mesh % elements(eID) )
+                  Nx = e % Nxyz(1)
+                  Ny = e % Nxyz(2)
+                  Nz = e % Nxyz(3)
 
-         end do
+                  !$acc loop vector collapse(3) private(weight,kinetic) reduction(+:val)
+                  do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
+                     weight = NodalStorage(Nx) % w(i) * NodalStorage(Ny) % w(j) * &
+                              NodalStorage(Nz) % w(k) * e % geom % jacobian(i,j,k)
+                     kinetic = 0.5_RP * ( POW2(e % storage % Q(IRHOU,i,j,k)) + &
+                                          POW2(e % storage % Q(IRHOV,i,j,k)) + &
+                                          POW2(e % storage % Q(IRHOW,i,j,k)) ) / e % storage % Q(IRHO,i,j,k)
+                     val = val + weight * kinetic
+                  end do       ; end do       ; end do
+               end associate
+            end do
+            !$acc end parallel loop
+#endif
+         case default
+!$omp parallel do reduction(+:val) private(eID) schedule(guided)
+            do eID = 1, mesh % no_of_elements
+               val = val + ScalarVolumeIntegral_Local(mesh % elements(eID), integralType)
+            end do
 !$omp end parallel do
+         end select
 
 #ifdef _HAS_MPI_
             localVal = val
