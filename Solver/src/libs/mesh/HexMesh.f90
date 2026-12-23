@@ -1250,7 +1250,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx, faceSize
+         integer            :: i, j, linear_idx, offset
          integer  :: ierr, dummyreq
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1273,14 +1273,14 @@ slavecoord:             DO l = 1, 4
             if ( self % MPIfaces % faces(domain) % no_of_faces .eq. 0 ) cycle
 !           Wait until the neighbour has received the previous Qsend before refilling it
             call mpi_wait(self % MPIfaces % faces(domain) % Qsend_req, MPI_STATUS_IGNORE, ierr)
-            !$acc parallel loop gang present(self) copyin(nEqn) private(fID,thisSide,faceSize) wait(1)
+            !$acc parallel loop gang present(self) copyin(nEqn) private(fID,thisSide,offset) wait(1)
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
-               faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
+               offset = nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx = ((mpifID - 1) * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % Qsend(linear_idx:linear_idx+nEqn-1) = self % faces(fID) % storage(thisSide) % Q(1:nEqn,i,j)
                end do               ; end do
             end do
@@ -1311,7 +1311,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
+         integer            :: i, j, offset, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
          integer, parameter :: otherSide(2) = (/2,1/)
          integer  :: ierr, dummyreq
 
@@ -1334,23 +1334,24 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
+               offset = NDIM * nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)      
-                  linear_idx_x = ((mpifID - 1) * 3 * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_x = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_x:linear_idx_x+nEqn-1) = self % faces(fID) % storage(thisSide) % U_x(1:nEqn,i,j)
                end do               ; end do
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_y = ((mpifID - 1) * 3 * faceSize) + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_y = offset + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_y:linear_idx_y+nEqn-1) = self % faces(fID) % storage(thisSide) % U_y(1:nEqn,i,j)
                end do               ; end do
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_z = ((mpifID - 1) * 3 * faceSize) + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_z = offset + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % MPIfaces % faces(domain) % U_xyzsend(linear_idx_z:linear_idx_z+nEqn-1) = self % faces(fID) % storage(thisSide) % U_z(1:nEqn,i,j)
                end do               ; end do
             end do
@@ -1511,7 +1512,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx, faceSize
+         integer            :: i, j, linear_idx, offset
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1533,10 +1534,10 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
-               faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
+               offset = nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx = ((mpifID - 1) * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % Q(1:nEqn,i,j) = self % MPIfaces % faces(domain) % Qrecv(linear_idx:linear_idx+nEqn-1)
                end do               ; end do
             end do
@@ -1556,7 +1557,7 @@ slavecoord:             DO l = 1, 4
 !        ---------------
 !
          integer            :: mpifID, fID, thisSide, domain
-         integer            :: i, j, counter, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
+         integer            :: i, j, offset, linear_idx_x, linear_idx_y, linear_idx_z, faceSize
          integer, parameter :: otherSide(2) = (/2,1/)
 
          if ( .not. MPI_Process % doMPIAction ) return
@@ -1592,21 +1593,22 @@ slavecoord:             DO l = 1, 4
             do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                thisSide = self % MPIfaces % faces(domain) % elementSide(mpifID)
+               offset = NDIM * nEqn * self % MPIfaces % faces(domain) % faceOffset(mpifID)
                faceSize = (self % faces(fID) % Nf(2) + 1) * (self % faces(fID) % Nf(1) + 1) * nEqn  ! Total size of the face data block
 
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_x = ((mpifID - 1) * 3 * faceSize) + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_x = offset + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_x(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_x:linear_idx_x+nEqn-1)
                end do               ; end do
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_y = ((mpifID - 1) * 3 * faceSize) + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_y = offset + faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_y(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_y:linear_idx_y+nEqn-1)
                end do               ; end do
                !$acc loop vector collapse(2)
                do j = 0, self % faces(fID) % Nf(2)  ; do i = 0, self % faces(fID) % Nf(1)
-                  linear_idx_z = ((mpifID - 1) * 3 * faceSize) + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
+                  linear_idx_z = offset + 2 * faceSize + (j * (self % faces(fID) % Nf(1) + 1) + i) * nEqn + 1
                   self % faces(fID) % storage(otherSide(thisSide)) % U_z(1:nEqn,i,j) = self % MPIfaces % faces(domain) % U_xyzrecv(linear_idx_z:linear_idx_z+nEqn-1)
                end do               ; end do
             end do
@@ -2465,6 +2467,7 @@ slavecoord:             DO l = 1, 4
                do mpifID = 1, self % MPIfaces % faces(domain) % no_of_faces
                   fID = self % MPIfaces % faces(domain) % faceIDs(mpifID)
                   associate( fc => self % faces(fID) )
+                  self % MPIfaces % faces(domain) % faceOffset(mpifID) = MPI_NDOFS(domain)
                   MPI_NDOFS(domain) = MPI_NDOFS(domain) + product(fc % Nf + 1)
                   end associate
                end do
@@ -4815,7 +4818,7 @@ slavecoord:             DO l = 1, 4
 !
       subroutine HexMesh_ComputeWallDistances(self,facesList,elementList)
          implicit none
-         class(HexMesh)     :: self
+         class(HexMesh), target            :: self
          integer, optional , intent(in)    :: facesList(:)
          integer, optional , intent(in)    :: elementList(:)
 !
@@ -4823,15 +4826,50 @@ slavecoord:             DO l = 1, 4
 !        Local variables
 !        ---------------
 !
-         integer       :: eID, ii, i, j, k, no_of_wallDOFS, num_of_elems, num_of_faces
-         real(kind=RP) :: currentDistance, minimumDistance
-         integer       :: fID
+         integer       :: eID, ii, i, no_of_wallDOFS, num_of_elems, num_of_faces
+         real(kind=RP) :: minimumDistance
          real(kind=RP) :: xP(NDIM)
          real(kind=RP), allocatable    :: Xwall(:,:)
+         real(kind=RP), allocatable    :: lower(:,:), upper(:,:)
+#ifdef _OPENACC
+         integer, parameter :: batchSize = 2048, blockSize = 64
+         type :: WallNodes_t
+            real(kind=RP), pointer :: x(:,:,:,:), dWall(:)
+         end type WallNodes_t
+         type(WallNodes_t), allocatable :: batch(:)
+         integer :: nItems, nBlocks, start, finish
+         real(kind=RP), allocatable :: sample(:,:)
+#else
+         integer, parameter :: leafSize = 32
+         integer :: j, k, nBoxes
+#endif
 !
 !        Gather all walls coordinates
 !        ----------------------------
          call HexMesh_GatherAllWallCoordinates(self, no_of_wallDOFS, Xwall)
+
+         if (no_of_wallDOFS > 0 .and. .not. self % IBM % active) then
+#ifdef _OPENACC
+!           Bound each group of wall nodes and keep one sample per box.
+            nBlocks = (no_of_wallDOFS + blockSize - 1) / blockSize
+            allocate(lower(NDIM,nBlocks), upper(NDIM,nBlocks), sample(NDIM,nBlocks))
+            do i = 1, nBlocks
+               start = (i-1)*blockSize + 1
+               finish = min(i*blockSize, no_of_wallDOFS)
+               lower(:,i) = minval(Xwall(:,start:finish), dim=2)
+               upper(:,i) = maxval(Xwall(:,start:finish), dim=2)
+               sample(:,i) = Xwall(:,start)
+            end do
+            !$acc enter data copyin(Xwall, lower, upper, sample)
+            allocate(batch(batchSize))
+            nItems = 0
+#else
+!           On the CPU, visit the nearest boxes first in a binary tree.
+            nBoxes = 4*((no_of_wallDOFS + leafSize - 1)/leafSize)
+            allocate(lower(NDIM,nBoxes), upper(NDIM,nBoxes))
+            call BuildBoxes(1, 1, no_of_wallDOFS)
+#endif
+         end if
 !
 !        Get the minimum distance to each elements nodal degree of freedom
 !        -----------------------------------------------------------------
@@ -4851,21 +4889,26 @@ slavecoord:             DO l = 1, 4
             if( self% IBM% active ) then
                allocate(e % geom % normal(NDIM, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                e % geom % dWall = huge(1.0_RP)
-            endif
-
-            if( .not. self% IBM% active ) then
+            else if (no_of_wallDOFS == 0) then
+               e % geom % dWall = sqrt(huge(1.0_RP))
+            else
+#ifdef _OPENACC
+!              In 2D, ignore any extra layer of geometry nodes on MPI elements.
+               nItems = nItems + 1
+               batch(nItems) % x => e % geom % x(:,0:e % Nxyz(1),0:e % Nxyz(2),0:e % Nxyz(3))
+               batch(nItems) % dWall(1:size(e % geom % dWall)) => e % geom % dWall
+               if (nItems == batchSize) call ComputeBatch()
+#else
                do k = 0, e % Nxyz(3)   ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
                   xP = e % geom % x(:,i,j,k)
 
                   minimumDistance = HUGE(1.0_RP)
-                  do fID = 1, no_of_wallDOFS
-                     currentDistance = sum(POW2(xP - Xwall(:,fID)))
-                     minimumDistance = min(minimumDistance, currentDistance)
-                  end do
+                  call ClosestWall(1, 1, no_of_wallDOFS)
 
                   e % geom % dWall(i,j,k) = sqrt(minimumDistance)
 
                end do                  ; end do                ; end do
+#endif
             end if
             
             end associate
@@ -4889,27 +4932,137 @@ slavecoord:             DO l = 1, 4
             allocate(fe % geom % dWall(0:fe % Nf(1), 0:fe % Nf(2)))
             if( self% IBM% active ) then
                fe % geom % dWall = huge(1.0_RP)
-            endif
-            
-            if( .not. self% IBM% active ) then
+            else if (no_of_wallDOFS == 0) then
+               fe % geom % dWall = sqrt(huge(1.0_RP))
+            else
+#ifdef _OPENACC
+               nItems = nItems + 1
+               batch(nItems) % x(1:NDIM,0:fe % Nf(1),0:fe % Nf(2),1:1) => fe % geom % x
+               batch(nItems) % dWall(1:size(fe % geom % dWall)) => fe % geom % dWall
+               if (nItems == batchSize) call ComputeBatch()
+#else
                do j = 0, fe % Nf(2) ; do i = 0, fe % Nf(1)
                   xP = fe % geom % x(:,i,j)
 
                   minimumDistance = HUGE(1.0_RP)
-                  do fID = 1, no_of_wallDOFS
-                     currentDistance = sum(POW2(xP - Xwall(:,fID)))
-                     minimumDistance = min(minimumDistance, currentDistance)
-                  end do
+                  call ClosestWall(1, 1, no_of_wallDOFS)
 
                   fe % geom % dWall(i,j) = sqrt(minimumDistance)
 
                 end do                ; end do
+#endif
             end if
             
             end associate
          end do
 
+#ifdef _OPENACC
+         if (allocated(batch)) then
+            if (nItems > 0) call ComputeBatch()
+            !$acc exit data delete(Xwall, lower, upper, sample)
+         end if
+#endif
          deallocate(Xwall)
+
+      contains
+
+#ifdef _OPENACC
+         ! The explicit shape reads the active nodes in storage order without RESHAPE.
+         subroutine PackPoints(coords, points)
+            real(kind=RP), intent(out), contiguous :: points(:,:)
+            real(kind=RP), intent(in)              :: coords(NDIM,size(points,2))
+            points = coords
+         end subroutine PackPoints
+
+         ! One kernel per batch of elements and faces.
+         subroutine ComputeBatch()
+            integer :: id, p, wall, block, nPoints, offset(0:batchSize)
+            real(kind=RP) :: bound, delta(NDIM)
+            real(kind=RP), allocatable :: x(:,:), distance(:)
+
+            offset(0) = 0
+            do id = 1, nItems
+               offset(id) = offset(id-1) + size(batch(id) % dWall)
+            end do
+
+            nPoints = offset(nItems)
+            allocate(x(NDIM,nPoints), distance(nPoints))
+            do id = 1, nItems
+               call PackPoints(batch(id) % x, x(:,offset(id-1)+1:offset(id)))
+            end do
+
+            !$acc parallel loop gang vector_length(32) present(Xwall,lower,upper,sample) copyin(x) copyout(distance) &
+            !$acc& private(xP,minimumDistance,bound)
+            do p = 1, nPoints
+               xP = x(:,p)
+               ! The nearest sample bounds the squared distance from above.
+               bound = huge(1.0_RP)
+               !$acc loop vector reduction(min:bound)
+               do block = 1, nBlocks
+                  bound = min(bound, sum(POW2(xP - sample(:,block))))
+               end do
+
+               ! Only search boxes that could contain a closer point.
+               minimumDistance = bound
+               !$acc loop vector reduction(min:minimumDistance) private(delta,wall)
+               do block = 1, nBlocks
+                  delta = max(0.0_RP, lower(:,block) - xP, xP - upper(:,block))
+                  if (sum(POW2(delta)) >= bound) cycle
+                  !$acc loop seq
+                  do wall = (block - 1)*blockSize + 1, min(block*blockSize,no_of_wallDOFS)
+                     minimumDistance = min(minimumDistance, sum(POW2(xP - Xwall(:,wall))))
+                  end do
+               end do
+               distance(p) = sqrt(minimumDistance)
+            end do
+            !$acc end parallel loop
+
+            do id = 1, nItems
+               batch(id) % dWall = distance(offset(id-1)+1:offset(id))
+            end do
+            nItems = 0
+         end subroutine ComputeBatch
+#else
+         recursive subroutine BuildBoxes(box, first, last)
+            integer, intent(in) :: box, first, last
+            integer :: middle
+            if (last-first < leafSize) then
+               lower(:,box) = minval(Xwall(:,first:last), dim=2)
+               upper(:,box) = maxval(Xwall(:,first:last), dim=2)
+            else
+               middle = (first+last)/2
+               call BuildBoxes(2*box, first, middle)
+               call BuildBoxes(2*box+1, middle+1, last)
+               lower(:,box) = min(lower(:,2*box), lower(:,2*box+1))
+               upper(:,box) = max(upper(:,2*box), upper(:,2*box+1))
+            end if
+         end subroutine BuildBoxes
+
+         recursive subroutine ClosestWall(box, first, last)
+            integer, intent(in) :: box, first, last
+            integer :: middle, point
+            real(kind=RP) :: left, right
+
+            if (last-first < leafSize) then
+               do point = first, last
+                  minimumDistance = min(minimumDistance, sum(POW2(xP - Xwall(:,point))))
+               end do
+               return
+            end if
+
+            ! Visit the closer box first. Its result can exclude the other box.
+            middle = (first+last)/2
+            left  = sum(POW2(max(0.0_RP, lower(:,2*box)   - xP, xP - upper(:,2*box))))
+            right = sum(POW2(max(0.0_RP, lower(:,2*box+1) - xP, xP - upper(:,2*box+1))))
+            if (left <= right) then
+               if (left  < minimumDistance) call ClosestWall(2*box, first, middle)
+               if (right < minimumDistance) call ClosestWall(2*box+1, middle+1, last)
+            else
+               if (right < minimumDistance) call ClosestWall(2*box+1, middle+1, last)
+               if (left  < minimumDistance) call ClosestWall(2*box, first, middle)
+            end if
+         end subroutine ClosestWall
+#endif
 
       end subroutine HexMesh_ComputeWallDistances
 
@@ -5247,6 +5400,15 @@ slavecoord:             DO l = 1, 4
       !$acc enter data copyin(self % elements_sequential )
 
       do iFace = 1, size(self % faces)
+#if defined(_OPENACC) && defined(NAVIERSTOKES)
+!        The device routines rotate face data but do not project it onto a mortar.
+         if ( any(self % faces(iFace) % projectionType > 0) ) then
+            write(STD_OUT,*) "ERROR. OpenACC requires matching tangential orders on face", iFace, &
+                             self % faces(iFace) % NfLeft, self % faces(iFace) % NfRight
+            errorMessage(STD_OUT)
+            error stop
+         end if
+#endif
          !$acc enter data copyin(self % faces(iFace))
          !$acc enter data copyin(self % faces(iFace) % Nf)
          !$acc enter data copyin(self % faces(iFace) % NfRight)

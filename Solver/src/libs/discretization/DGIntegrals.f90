@@ -277,19 +277,20 @@ module DGIntegrals
 !
 !///////////////////////////////////////////////////////////////
 !
-      subroutine ScalarWeakIntegrals_StdFace(NEQ, Nxyz, F_FR, F_BK, F_BOT, F_R, F_T, F_L, sign, intFace)
+      subroutine ScalarWeakIntegrals_StdFace(NEQ, e, F_FR, F_BK, F_BOT, F_R, F_T, F_L, sign, intFace)
          !$acc routine vector
          implicit none
          integer,             intent(in)     :: NEQ
-         integer,             intent(in)     :: Nxyz(3)
-         real(kind=RP),       intent(in)     :: F_FR(1:NCONS,0:Nxyz(1),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_BK(1:NCONS,0:Nxyz(1),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_BOT(1:NCONS,0:Nxyz(1),0:Nxyz(2))
-         real(kind=RP),       intent(in)     :: F_R(1:NCONS,0:Nxyz(2),0:Nxyz(3))
-         real(kind=RP),       intent(in)     :: F_T(1:NCONS,0:Nxyz(1),0:Nxyz(2))
-         real(kind=RP),       intent(in)     :: F_L(1:NCONS,0:Nxyz(2),0:Nxyz(3))
+         type(Element),       intent(in)     :: e
+!        Face data keep the geometry orders when a solution axis is collapsed.
+         real(kind=RP),       intent(in)     :: F_FR(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_BK(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_BOT(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_R(1:NCONS,0:e % geom % Ny,0:*)
+         real(kind=RP),       intent(in)     :: F_T(1:NCONS,0:e % geom % Nx,0:*)
+         real(kind=RP),       intent(in)     :: F_L(1:NCONS,0:e % geom % Ny,0:*)
          integer,             intent(in)     :: sign
-         real(kind=RP),      intent(inout)   :: intFace(1:NCONS, 0:Nxyz(1),0:Nxyz(2),0:Nxyz(3))
+         real(kind=RP),      intent(inout)   :: intFace(1:NCONS, 0:e % Nxyz(1),0:e % Nxyz(2),0:e % Nxyz(3))
 !
 !        ---------------
 !        Local variables
@@ -298,17 +299,17 @@ module DGIntegrals
          integer            :: iXi, iEta, iZeta,eq
   
          !$acc loop vector collapse(4)
-         do iZeta = 0, Nxyz(3) 
-            do iEta = 0, Nxyz(2) 
-               do iXi = 0, Nxyz(1)
+         do iZeta = 0, e % Nxyz(3)
+            do iEta = 0, e % Nxyz(2)
+               do iXi = 0, e % Nxyz(1)
                   do eq = 1, NEQ
                      intFace(eq,iXi,iEta,iZeta) = intFace(eq,iXi,iEta,iZeta) + sign * ( &
-                                                + F_L(eq, iEta, iZeta) * NodalStorage(Nxyz(1)) % b(iXi, LEFT)    &
-                                                + F_R(eq, iEta, iZeta) * NodalStorage(Nxyz(1)) % b(iXi, RIGHT)   &
-                                                + F_FR(eq, iXi, iZeta) * NodalStorage(Nxyz(2)) % b(iEta, LEFT)   &
-                                                + F_BK(eq, iXi, iZeta) * NodalStorage(Nxyz(2)) % b(iEta, RIGHT)  &
-                                                + F_BOT(eq, iXi, iEta) * NodalStorage(Nxyz(3)) % b(iZeta, LEFT)  &
-                                                + F_T(eq, iXi, iEta)   * NodalStorage(Nxyz(3)) % b(iZeta, RIGHT) ) 
+                                                + F_L(eq, iEta, iZeta) * NodalStorage(e % Nxyz(1)) % b(iXi, LEFT)    &
+                                                + F_R(eq, iEta, iZeta) * NodalStorage(e % Nxyz(1)) % b(iXi, RIGHT)   &
+                                                + F_FR(eq, iXi, iZeta) * NodalStorage(e % Nxyz(2)) % b(iEta, LEFT)   &
+                                                + F_BK(eq, iXi, iZeta) * NodalStorage(e % Nxyz(2)) % b(iEta, RIGHT)  &
+                                                + F_BOT(eq, iXi, iEta) * NodalStorage(e % Nxyz(3)) % b(iZeta, LEFT)  &
+                                                + F_T(eq, iXi, iEta)   * NodalStorage(e % Nxyz(3)) % b(iZeta, RIGHT) )
                   enddo
                end do                 
             end do                
@@ -414,12 +415,13 @@ module DGIntegrals
          implicit none
          type(Element),  intent(in)  :: e
          integer,        intent(in)  :: NEQ
-         real(kind=RP),  intent(in)  :: HF  (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HBK (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HBO (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(2))
-         real(kind=RP),  intent(in)  :: HR  (1:NCONS,NDIM, 0:e % Nxyz(2), 0: e % Nxyz(3))
-         real(kind=RP),  intent(in)  :: HT  (1:NCONS,NDIM, 0:e % Nxyz(1), 0: e % Nxyz(2))
-         real(kind=RP),  intent(in)  :: HL  (1:NCONS,NDIM, 0:e % Nxyz(2), 0: e % Nxyz(3))
+!        Face data keep the geometry orders when a solution axis is collapsed.
+         real(kind=RP),  intent(in)  :: HF  (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HBK (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HBO (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HR  (1:NCONS,NDIM, 0:e % geom % Ny, 0:*)
+         real(kind=RP),  intent(in)  :: HT  (1:NCONS,NDIM, 0:e % geom % Nx, 0:*)
+         real(kind=RP),  intent(in)  :: HL  (1:NCONS,NDIM, 0:e % geom % Ny, 0:*)
          real(kind=RP),  intent(inout) :: faceInt_x(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
          real(kind=RP),  intent(inout) :: faceInt_y(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))
          real(kind=RP),  intent(inout) :: faceInt_z(1:NCONS, 0:e%Nxyz(1), 0:e%Nxyz(2), 0:e%Nxyz(3))

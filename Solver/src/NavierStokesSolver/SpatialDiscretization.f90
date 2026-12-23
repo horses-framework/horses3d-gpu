@@ -1618,7 +1618,7 @@ module SpatialDiscretization
 
          integer                 :: i,j,k,eID,eq
 
-         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &
@@ -1663,6 +1663,19 @@ module SpatialDiscretization
                                    fc % storage(side) % unStar)
  
       end subroutine computeElementInterfaceFlux_viscous
+
+!     The viscous flux is in face order until projection to the right element.
+      pure function NetFaceFlux(f, viscousFlux, eq, i, j) result(flux)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in) :: f
+         real(kind=RP), intent(in) :: viscousFlux(1:NCONS,0:f % Nf(1),0:*)
+         integer,       intent(in) :: eq, i, j
+         real(kind=RP)             :: flux
+
+         flux = (f % storage(1) % FStar(eq,i,j) - viscousFlux(eq,i,j)) * f % geom % jacobian(i,j)
+      end function NetFaceFlux
 
       subroutine computeElementInterfaceFlux(fc)
          !$acc routine vector
@@ -1714,13 +1727,13 @@ module SpatialDiscretization
 !           outside the node loop to keep the loop without shock capturing unchanged.
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
+                  fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j) &
                                                   - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
             end do ; end do ;  end do
          else
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+                  fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j)
             end do ; end do ;  end do
          end if
 !
@@ -1797,7 +1810,7 @@ module SpatialDiscretization
          do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1)
             !$acc loop seq
             do eq = 1, NCONS
-               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+               fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j)
             enddo
 !
 !           Artificial viscosity (see computeElementInterfaceFlux)
