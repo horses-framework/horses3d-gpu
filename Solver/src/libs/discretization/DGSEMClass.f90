@@ -683,7 +683,24 @@ Module DGSEMClass
       c    = 0.0_RP 
       nanFlag = 0
 
-!$acc parallel loop gang present(mesh) reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag)
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+      if (allocated(mesh % volumeQDot)) then
+         !$acc parallel loop gang vector present(mesh) reduction(max:R1,R2,R3,R4,R5,nanFlag)
+         do id = 0, mesh % NDOF - 1
+            R1 = max(R1,abs(mesh % volumeQDot(1,id)))
+            R2 = max(R2,abs(mesh % volumeQDot(2,id)))
+            R3 = max(R3,abs(mesh % volumeQDot(3,id)))
+            R4 = max(R4,abs(mesh % volumeQDot(4,id)))
+            R5 = max(R5,abs(mesh % volumeQDot(5,id)))
+            !$acc loop seq
+            do eq = 1, NCONS
+               if (IsNaNBits(mesh % volumeQDot(eq,id))) nanFlag = 1
+            end do
+         end do
+         !$acc end parallel loop
+      else
+#endif
+!$acc parallel loop gang present(mesh) private(N) reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag)
 !$omp parallel shared(maxResidual, R1, R2, R3, R4, R5, R6, c, nanFlag, mesh) default(private)
 !$omp do reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag) schedule(runtime)
       DO id = 1, SIZE( mesh % elements )
@@ -762,6 +779,9 @@ Module DGSEMClass
 !$omp end do
 !$omp end parallel
 !$acc end parallel loop
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+      end if
+#endif
       
 
 #if defined FLOW && (!(SPALARTALMARAS))

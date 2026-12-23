@@ -132,10 +132,10 @@ module MonitorsClass
       real(kind=RP)                , allocatable :: SolverSimuTime(:)
       real(kind=RP)                , allocatable :: TotalSimuTime(:)
       type(Residuals_t)                          :: residuals
-      class(VolumeMonitor_t)       , allocatable :: volumeMonitors(:)
-      class(LoadBalancingMonitor_t), allocatable :: loadBalancingMonitors(:)
+      type(VolumeMonitor_t)        , allocatable :: volumeMonitors(:)
+      type(LoadBalancingMonitor_t) , allocatable :: loadBalancingMonitors(:)
 #ifdef FLOW
-      class(Probe_t)               , allocatable :: probes(:)
+      type(Probe_t)                , allocatable :: probes(:)
 #endif
 #ifdef _OPENACC
       integer                                    :: fp_Nmax = 0
@@ -148,7 +148,7 @@ module MonitorsClass
       real(kind=RP)       , allocatable          :: fp_values_gpu(:,:)
 #endif
 #if defined(NAVIERSTOKES) || defined(INCNS)
-      class(SurfaceMonitor_t)      , allocatable :: surfaceMonitors(:)
+      type(SurfaceMonitor_t)       , allocatable :: surfaceMonitors(:)
       type(StatisticsMonitor_t)                  :: stats
 #endif
       contains
@@ -157,6 +157,9 @@ module MonitorsClass
          procedure   :: WriteUnderlines => Monitor_WriteUnderlines
          procedure   :: WriteValues     => Monitor_WriteValues
          procedure   :: UpdateValues    => Monitor_UpdateValues
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         procedure   :: RefreshNormalizationVolume => Monitor_RefreshNormalizationVolume
+#endif
          procedure   :: WriteToFile     => Monitor_WriteToFile
          procedure   :: WritePostProcessingSummary => Monitor_WritePostProcessingSummary
          procedure   :: ResumeFileProbes => Monitor_ResumeFileProbes
@@ -313,6 +316,9 @@ module MonitorsClass
          do i = 1 , Monitors % no_of_volumeMonitors
             call Monitors % volumeMonitors(i) % Initialization ( mesh , i, solution_file , FirstCall  )
          end do
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+         call Monitors % RefreshNormalizationVolume(mesh)
+#endif
 
          allocate ( Monitors % loadBalancingMonitors ( Monitors % no_of_loadBalancingMonitors )  )
          !$acc update device(Monitors)
@@ -391,6 +397,27 @@ module MonitorsClass
          !$acc update device(Monitors)
 
       end subroutine Monitors_Construct
+
+#if defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
+      subroutine Monitor_RefreshNormalizationVolume ( self, mesh )
+         use VolumeIntegrals, only: ScalarVolumeIntegral, VOLUME
+         implicit none
+         class(Monitor_t), intent(inout) :: self
+         class(HexMesh),   intent(in)    :: mesh
+         integer                         :: i
+!
+!        The quadrature can change with the polynomial order.
+!        Compute the global volume once for all normalized monitors.
+!
+         do i = 1, self % no_of_volumeMonitors
+            select case ( self % volumeMonitors(i) % variable )
+            case ("kinetic energy", "momentum", "source")
+               self % volumeMonitors % normalizationVolume = ScalarVolumeIntegral(mesh, VOLUME)
+               return
+            end select
+         end do
+      end subroutine Monitor_RefreshNormalizationVolume
+#endif
 
       subroutine Monitor_WriteLabel ( self )
 !

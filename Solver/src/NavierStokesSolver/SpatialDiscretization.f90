@@ -232,6 +232,14 @@ module SpatialDiscretization
             call Initialize_ShockCapturing(ShockCapturingDriver, controlVariables, sem, &
                                            ComputeTimeDerivative, ComputeTimeDerivativeIsolated)
             call ShockCapturingDriver % Describe
+#ifdef _OPENACC
+!
+!           Use contiguous device storage for split form with state gradients.
+            if (trim(inviscidDiscretizationName) == "split-form" .and. .not. rotationParams % srfEnabled .and. &
+                computeGradients .and. grad_vars == GRADVARS_STATE .and. .not. SCdev_isActive) then
+               allocate(sem % mesh % nodeOffset(size(sem % mesh % elements)))
+            end if
+#endif
 
          end if
 
@@ -441,6 +449,15 @@ module SpatialDiscretization
 !        ***********************************************
 !
          if (flowIsNavierStokes) then
+#ifdef _OPENACC
+            if (allocated(mesh % volumeQ)) then
+               !$acc parallel loop gang vector present(mesh) async(1)
+               do i = 0, mesh % NDOF - 1
+                  call get_laminar_mu_kappa(mesh % volumeQ(:,i), mesh % volumeMu(1,i), mesh % volumeMu(2,i))
+               end do
+               !$acc end parallel loop
+            else
+#endif
 !$omp do schedule(runtime) private(i,j,k)
             !$acc parallel loop gang present(mesh) async(1)
             do eID = 1, size(mesh % elements)
@@ -453,6 +470,9 @@ module SpatialDiscretization
             end do
             !$acc end parallel loop
 !$omp end do
+#ifdef _OPENACC
+            end if
+#endif
          end if
 
 
@@ -720,6 +740,17 @@ module SpatialDiscretization
 !        ***********************
 !        Now add the source term
 !        ***********************
+#ifdef _OPENACC
+         if (allocated(mesh % volumeSource)) then
+            !$acc parallel loop gang vector collapse(2) present(mesh) async(1)
+            do i = 0, mesh % NDOF - 1
+               do eq = 1, NCONS
+                  mesh % volumeQDot(eq,i) = mesh % volumeQDot(eq,i) + mesh % volumeSource(eq,i)
+               end do
+            end do
+            !$acc end parallel loop
+         else
+#endif
 !$omp do schedule(runtime) private(i,j,k)
 !$acc parallel loop gang vector_length(128) present(mesh) async(1)
          do eID = 1, mesh % no_of_elements
@@ -730,6 +761,9 @@ module SpatialDiscretization
          end do
 !$acc end parallel loop
 !$omp end do
+#ifdef _OPENACC
+         end if
+#endif
 !
 !        *********************
 !        Add IBM source term
@@ -1131,7 +1165,8 @@ module SpatialDiscretization
 
          if (flowIsNavierStokes) then
 !$omp do schedule(runtime) private(i,j)
-            !$acc parallel loop gang present(mesh, face_ids) async(1)
+            !$acc parallel loop gang present(mesh, face_ids) async(1) &
+            !$acc& vector_length(merge(32, 128, mesh % NDOF / max(1, size(mesh % elements)) <= 64))
             do iFace = 1, no_of_faces
                fID = face_ids(iFace)
                !$acc loop vector collapse(3)
@@ -1538,9 +1573,23 @@ module SpatialDiscretization
          integer       :: i, j, k,l,eq, eID
          real(kind=RP) :: Flux(1:NCONS, 1:NDIM)
 
+#ifdef _OPENACC
+         integer       :: width
+!
+         if ( size(mesh % elements) == 0 ) return
+         if ( allocated(mesh % nodeOffset) ) then
+            call TimeDerivative_VolumetricContribution_Split_State( mesh, whichAverage )
+            return
+         end if
+!
+!        Other gradient variables and artificial viscosity
+!        ------------------------------------------------
+         width = merge(32, 128, mesh % NDOF / size(mesh % elements) <= 8)
+#endif
+
 !        Orphaned omp do: this runs inside the !$omp parallel region of ComputeTimeDerivative
 !$omp do schedule(runtime)
-         !$acc parallel present(mesh) vector_length(128) num_gangs(9750) async(1)
+         !$acc parallel present(mesh) vector_length(width) num_gangs(9750) async(1)
          !$acc loop gang
          do eID = 1 , size(mesh % elements)
          
@@ -1618,7 +1667,7 @@ module SpatialDiscretization
 
          integer                 :: i,j,k,eID,eq
 
-         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &
@@ -1663,6 +1712,19 @@ module SpatialDiscretization
                                    fc % storage(side) % unStar)
  
       end subroutine computeElementInterfaceFlux_viscous
+
+!     The viscous flux is in face order until projection to the right element.
+      pure function NetFaceFlux(f, viscousFlux, eq, i, j) result(flux)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in) :: f
+         real(kind=RP), intent(in) :: viscousFlux(1:NCONS,0:f % Nf(1),0:*)
+         integer,       intent(in) :: eq, i, j
+         real(kind=RP)             :: flux
+
+         flux = (f % storage(1) % FStar(eq,i,j) - viscousFlux(eq,i,j)) * f % geom % jacobian(i,j)
+      end function NetFaceFlux
 
       subroutine computeElementInterfaceFlux(fc)
          !$acc routine vector
@@ -1714,13 +1776,23 @@ module SpatialDiscretization
 !           outside the node loop to keep the loop without shock capturing unchanged.
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
+                  fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j) &
                                                   - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
             end do ; end do ;  end do
+#ifdef _OPENACC
+         else if (fc % rotation == 0 .and. fc % projectionType(1) == 0 .and. fc % projectionType(2) == 0) then
+!           Both element sides use the same node indices with opposite flux signs.
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+               fc % storage(2) % FStar(eq,i,j) = -fc % storage(1) % FStar(eq,i,j)
+            end do ; end do ; end do
+            return
+#endif
          else
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+                  fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j)
             end do ; end do ;  end do
          end if
 !
@@ -1797,7 +1869,7 @@ module SpatialDiscretization
          do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1)
             !$acc loop seq
             do eq = 1, NCONS
-               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+               fc % storage(1) % FStar(eq,i,j) = NetFaceFlux(fc, fc % storage(2) % FStar, eq, i, j)
             enddo
 !
 !           Artificial viscosity (see computeElementInterfaceFlux)
