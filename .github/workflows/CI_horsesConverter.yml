@@ -1,0 +1,76 @@
+name: CI HORSESCONVERTER
+
+########################################################################
+# Tests the horsesConverter addon (Solver/src/addons/horsesConverter).
+#
+# The three tasks are run on the small cases of Solver/test/AddOns/horsesConverter:
+#   * HorsesMesh2OF  : .hmesh -> OpenFOAM polyMesh        (foamFiles/constant/polyMesh/*)
+#   * OF2Horses      : OpenFOAM VTK result -> .hsol       (Result_OF.hsol)
+#   * MappingResult  : .hsol interpolated to another mesh (Result_interpolation.hsol)
+#
+# Besides checking that every task finishes and writes its output, the threaded builds
+# check REPRODUCIBILITY, which is what data races break:
+#   * HorsesMesh2OF and OF2Horses must give identical files with 1 and 4 OpenMP threads.
+#   * MappingResult must give identical files when run twice with the same number of threads.
+#     (Points lying on an interface between elements of the source mesh may legitimately be
+#      interpolated from either neighbour, so different thread counts are not compared.)
+########################################################################
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'Solver/src/addons/horsesConverter/**'
+      - 'Solver/src/addons/horses2tecplot/**'
+      - 'Solver/test/AddOns/horsesConverter/**'
+      - '.github/workflows/CI_horsesConverter.yml'
+  pull_request:
+    paths:
+      - 'Solver/src/addons/horsesConverter/**'
+      - 'Solver/src/addons/horses2tecplot/**'
+      - 'Solver/test/AddOns/horsesConverter/**'
+      - '.github/workflows/CI_horsesConverter.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: HORSESCONVERTER - gfortran - DEBUG - OpenMP
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    env:
+      MAKE_FLAGS: MODE=DEBUG COMPILER=gfortran COMM=SEQUENTIAL ENABLE_THREADS=YES WITH_METIS=NO
+      TEST_DIR: Solver/test/AddOns/horsesConverter
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show gfortran version
+        run: gfortran --version
+
+      - name: Configure
+        working-directory: ./Solver
+        run: ./configure
+
+      # horses2tecplot is built first: horsesConverter links its Storage and sharedSpectralBasis objects
+      - name: Compile horsesConverter
+        working-directory: ./Solver
+        run: |
+          make allclean $MAKE_FLAGS
+          make ns $MAKE_FLAGS
+          make addons ADDONS="horses2tecplot horsesConverter" $MAKE_FLAGS
+          ls -l bin
+          [ -x bin/horsesConverter ] || { echo "bin/horsesConverter was not built"; exit 1; }
+
+      - name: horsesMesh2OF - polyMesh, same result with 1 and 4 threads
+        run: ${{ env.TEST_DIR }}/test_mesh2OF.sh
+        if: '!cancelled()'
+
+      - name: OF2Horses - solution, same result with 1 and 4 threads
+        run: ${{ env.TEST_DIR }}/test_OF2Horses.sh
+        if: '!cancelled()'
+
+      - name: meshInterpolation - solution, reproducible with the same number of threads
+        run: ${{ env.TEST_DIR }}/test_interpolation.sh
+        if: '!cancelled()'
