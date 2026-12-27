@@ -11,6 +11,9 @@ name: CI GPU (single SLURM job)
 
 ########################################################################
 on:
+  # TEMPORARY, to test the BR2/IP fix (PR #197) on GPUs: remove before merging.
+  push:
+    branches: [arr/ip_br2_fix_gpu]
   # Manual trigger only
   workflow_dispatch:
     inputs:
@@ -58,9 +61,10 @@ jobs:
 
       - name: Run the GPU CI in one SLURM job
         env:
-          IN_WORKFLOWS: ${{ inputs.workflows }}
-          IN_FILTER: ${{ inputs.filter }}
-          IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait }}
+          # defaults for the push trigger, which has no inputs
+          IN_WORKFLOWS: ${{ inputs.workflows || 'serial,parallel' }}
+          IN_FILTER: ${{ inputs.filter || 'NSCylinder(IP|BR2)$' }}
+          IN_MAX_QUEUE_WAIT: ${{ inputs.max_queue_wait || '8:00:00' }}
         run: |
           # The workspace belongs to the cluster account (the GPU workflows chown
           # it) and the runner is root: let git use it. A global config file for
