@@ -11,6 +11,8 @@ Reynolds number         = 20.0d0
 Prandtl number          = 0.72d0
 AOA theta               = 0.0d0
 AOA phi                 = 0.0d0
+/* Different from the reference temperature, so that Sutherland's temperature renormalisation is not 1 */
+sutherland reference temperature = 400.0d0
 
 solution file name      = "RESULTS/AnalyticalJacobian.hsol"
 save gradients with solution = .false.

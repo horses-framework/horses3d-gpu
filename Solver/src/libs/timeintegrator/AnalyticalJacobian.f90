@@ -110,6 +110,22 @@ contains
          end if
          error stop
       end if
+#if defined(NAVIERSTOKES)
+!
+!     The analytical Jacobian does not include the IP variant factor: it is only correct for SIPG
+!     --------------------------------------------------------------------------------------------
+      if (flowIsNavierStokes) then
+         select type (ViscousDiscretization)
+         type is (InteriorPenalty_t)
+            if (ViscousDiscretization % IPmethod /= SIPG) then
+               if (MPI_Process % isRoot) then
+                  write(STD_OUT,'(A)') "ERROR: the analytical Jacobian only supports the SIPG variant of the interior penalty method"
+               end if
+               error stop
+            end if
+         end select
+      end if
+#endif
 !
 !     Construct parent
 !     ----------------
@@ -873,8 +889,9 @@ contains
 !     Computes the boundary viscous flux on the faces of a zone, Fv(Q⁺,∇Q⁺)·n modified by
 !     BCs(zoneID) % bc % FlowNeumann, and stores it in storage(2) % FStar (as in the time
 !     derivative). If kGrad > 0, the component (kGrad,dirGrad) of ∇Q⁺ is perturbed by eps.
-!     The viscosity and conductivity follow Sutherland's law at Q⁺, as in the time derivative
-!     (storage(1) % mu_NS), so the finite differences include dmu/dQ⁺.
+!     The laminar viscosity and conductivity follow Sutherland's law at Q⁺, as in the time
+!     derivative, so the finite differences include dmu/dQ⁺. The turbulent viscosity that an LES
+!     model adds to storage(1) % mu_NS is not included.
 !  -----------------------------------------------------------------------------------------------
    subroutine ZoneViscousFlux(mesh, zoneID, kGrad, dirGrad, eps)
       implicit none

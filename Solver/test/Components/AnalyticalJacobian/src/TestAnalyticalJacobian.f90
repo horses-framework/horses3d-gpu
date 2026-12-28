@@ -23,7 +23,7 @@
 !        - numerical (EPS_NUM = 1e-8) vs. central FD: ~2e-7  (forward-difference error)
 !        - numerical with its default step:           ~6e-3  (see EPS_NUM below)
 !
-!     Supported by the analytical Jacobian: Lax-Friedrichs, IP, standard (non-split)
+!     Supported by the analytical Jacobian: Lax-Friedrichs, SIPG, standard (non-split)
 !     volume integral, state gradient variables, no LES/SVV/shock capturing. On
 !     curved elements the analytical Jacobian is only approximate, so use affine
 !     meshes.
