@@ -110,6 +110,22 @@ contains
          end if
          error stop
       end if
+#if defined(NAVIERSTOKES)
+!
+!     The analytical Jacobian does not include the IP variant factor: it is only correct for SIPG
+!     --------------------------------------------------------------------------------------------
+      if (flowIsNavierStokes) then
+         select type (ViscousDiscretization)
+         type is (InteriorPenalty_t)
+            if (ViscousDiscretization % IPmethod /= SIPG) then
+               if (MPI_Process % isRoot) then
+                  write(STD_OUT,'(A)') "ERROR: the analytical Jacobian only supports the SIPG variant of the interior penalty method"
+               end if
+               error stop
+            end if
+         end select
+      end if
+#endif
 !
 !     Construct parent
 !     ----------------
