@@ -959,8 +959,17 @@ module MonitorsClass
          
 #if defined(NAVIERSTOKES) || defined(INCNS)
          write(6,*) "TEMPDBG Monitors: surfaceMonitors" ; flush(6)
-         call self % surfaceMonitors % destruct
-         safedeallocate (self % surfaceMonitors)
+!
+!        A zero-size surfaceMonitors array is not deallocated: with NVFORTRAN
+!        (GPU builds) deallocating it segfaults inside the runtime
+!        (pgf90_dealloc_poly03). SurfaceMonitor_t is the only monitor type with
+!        an allocatable scalar component. Only an empty array is left behind.
+         if ( allocated(self % surfaceMonitors) ) then
+            if ( size(self % surfaceMonitors) > 0 ) then
+               call self % surfaceMonitors % destruct
+               deallocate(self % surfaceMonitors)
+            end if
+         end if
          write(6,*) "TEMPDBG Monitors: end" ; flush(6)
          
          !call self % stats % destruct
