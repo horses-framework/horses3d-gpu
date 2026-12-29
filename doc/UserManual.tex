@@ -383,10 +383,19 @@ averaging & \textit{CHARACTER}: Type of averaging function to use in numerical f
     \item Pirozzoli
     \item Entropy conserving
     \item Chandrasekar
+    \item Ranocha (only for compressible Navier–Stokes, not including RANS)
+    \item Shima (only for compressible Navier–Stokes, not including RANS)
+    \item De Michele-Coppola (only for compressible Navier–Stokes, not including RANS)
+    \item De Michele-Coppola harmonic (only for compressible Navier–Stokes, not including RANS)
+    \item De Michele-Coppola geometric (only for compressible Navier–Stokes, not including RANS)
+    \item Pirozzoli harmonic (only for compressible Navier–Stokes, not including RANS)
     \item Skew-symmetric 1 (only for Incompressible Navier–Stokes)
     \item Skew-symmetric 2 (only for Incompressible Navier–Stokes)
     \end{itemize} 
                     & -- \\ \hline
+
+averaging series order & \textit{INTEGER}: Truncation order $N$ of the series in the averagings De Michele-Coppola and De Michele-Coppola harmonic, from 0 to 20. It has no effect with the others.
+                    & 2 \\ \hline
 
 viscous discretization & \textit{CHARACTER}: Method for viscous fluxes. Options are:
     \begin{itemize}
@@ -414,6 +423,42 @@ riemann solver      & \textit{CHARACTER}: Riemann solver for inviscid fluxes. Op
                     & \textbf{Mandatory keyword} \\ \hline
 
 \end{longtable}
+
+\section{Kinetic energy and pressure equilibrium preserving averagings}\label{sec:KEPEPAveragings}
+
+In the compressible Navier-Stokes solver, the averaging defines the two-point flux of the volume terms of the split-form, and the central part of all the Riemann solvers except Roe and Rusanov, which do not use it.
+
+The averagings Ranocha, Shima, De Michele-Coppola (three variants) and Pirozzoli harmonic preserve the kinetic energy and the pressure equilibrium: where the velocity and the pressure are constant, they remain constant while the density is transported. With $\{a\}=(a_L+a_R)/2$, the flux in the direction $\boldsymbol{n}$ is:
+\begin{align}
+f_{\rho} &= \bar{\rho}\,\{v_n\}, \\
+f_{\rho \boldsymbol{v}} &= f_{\rho}\,\{\boldsymbol{v}\} + \{p\}\,\boldsymbol{n}, \\
+f_{\rho E} &= f_{\rho}\left(\bar{e} + \tfrac{1}{2}\,\boldsymbol{v}_L\cdot\boldsymbol{v}_R\right) + \tfrac{1}{2}\left(p_L\,v_{n,R} + p_R\,v_{n,L}\right),
+\end{align}
+where $v_n=\boldsymbol{v}\cdot\boldsymbol{n}$, and the means of the density, $\bar{\rho}$, and of the internal energy $e=p/((\gamma-1)\rho)$, $\bar{e}$, depend on the averaging, see Table~\ref{tab:KEPEPAveragings}.
+
+\begin{table}[htbp]
+\centering
+\caption{Means of the density and of the internal energy. $a^{log}=(a_R-a_L)/(\ln a_R-\ln a_L)$ is the logarithmic mean, $a^{H}=2a_La_R/(a_L+a_R)$ the harmonic mean, $\hat{a}=(a_R-a_L)/(a_R+a_L)$, $S_N(x)=\sum_{n=0}^{N}x^{2n}/(2n+1)$ and $G_N(x)=\sum_{n=0}^{N}x^{2n}$. The order $N$ is set with \texttt{averaging series order}.}\label{tab:KEPEPAveragings}
+\begin{tabular}{|l|c|c|c|}
+\hline
+\textbf{Averaging} & $\bar{\rho}$ & $\bar{e}$ & \textbf{Conserves entropy} \\ \hline
+Ranocha [1] & $\rho^{log}$ & $1/(1/e)^{log}$ & Yes \\ \hline
+Shima [1] & $\{\rho\}$ & $\{p\}/((\gamma-1)\{\rho\})$ & No \\ \hline
+De Michele-Coppola [2] & $\{\rho\}/S_N(\hat{\rho})$ & $e^{H}\,S_N(\hat{e})$ & As $N$ increases \\ \hline
+De Michele-Coppola harmonic [3] & $\rho^{H}\,G_N(\hat{\rho})/S_N(\hat{\rho})$ & $\{e\}\,S_N(\hat{e})/G_N(\hat{e})$ & As $N$ increases \\ \hline
+De Michele-Coppola geometric [2] & $\sqrt{\rho_L\rho_R}$ & $\sqrt{e_L e_R}$ & No \\ \hline
+Pirozzoli harmonic [3] & $\rho^{H}$ & $f_{\rho E}=f_{\rho}\,\{E+p/\rho\}$ instead & No \\ \hline
+\end{tabular}
+\end{table}
+
+In the Riemann solvers Standard Roe, Roe-Pike, Low dissipation Roe, Matrix dissipation and Viscous NS, the eigenvalues of the dissipation are corrected for these averagings as for Pirozzoli and Kennedy-Gruber, except for Ranocha.
+
+References:
+\begin{enumerate}
+\item[{[1]}] H. Ranocha and G.J. Gassner, \textit{Preventing pressure oscillations does not fix local linear stability issues of entropy-based split-form high-order schemes}, Communications on Applied Mathematics and Computation, 2021. \href{https://arxiv.org/abs/2009.13139}{arXiv:2009.13139}
+\item[{[2]}] C. De Michele and G. Coppola, \textit{Asymptotically entropy-conservative and kinetic-energy preserving numerical fluxes for compressible Euler equations}, Journal of Computational Physics, 2023. \href{https://arxiv.org/abs/2307.10918}{arXiv:2307.10918}
+\item[{[3]}] C. De Michele and G. Coppola, \textit{Novel pressure-equilibrium and kinetic-energy preserving fluxes for compressible flows based on the harmonic mean}, Journal of Computational Physics, 2024. \href{https://arxiv.org/abs/2407.03299}{arXiv:2407.03299}
+\end{enumerate}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -682,7 +727,7 @@ wall rotation rate & \textit{REAL}: (NoSlipWall and FreeSlipWall boundary blocks
 
 \begin{itemize}
 \item Only available for the compressible Navier-Stokes solver.
-\item Riemann solvers: central, lax-friedrichs and roe. With the split-form discretization, the averaging can be standard, kennedy-gruber or chandrasekar.
+\item Riemann solvers: central, lax-friedrichs and roe. With the split-form discretization or the central Riemann solver, the averaging must be standard, kennedy-gruber or chandrasekar.
 \item SRF can be combined with periodic revolution boundaries (\texttt{periodic enabled = .true.}) to compute a single sector, see Section~\ref{sec:PeriodicRevolution}.
 \end{itemize}
 

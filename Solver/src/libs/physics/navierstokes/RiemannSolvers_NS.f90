@@ -5,6 +5,7 @@ module RiemannSolvers_NSKeywordsModule
      character(len=KEYWORD_LENGTH), parameter :: RIEMANN_SOLVER_NAME_KEY  = "riemann solver"
      character(len=KEYWORD_LENGTH), parameter :: LAMBDA_STABILIZATION_KEY = "lambda stabilization"
      character(len=KEYWORD_LENGTH), parameter :: AVG_NAME_KEY             = "averaging"
+     character(len=KEYWORD_LENGTH), parameter :: AVG_SERIES_ORDER_KEY     = "averaging series order"
 !
 !    --------------------------
 !    Riemann solver definitions
@@ -39,14 +40,30 @@ module RiemannSolvers_NSKeywordsModule
      character(len=KEYWORD_LENGTH), parameter :: PIROZZOLI_AVG_NAME     = "pirozzoli"
      character(len=KEYWORD_LENGTH), parameter :: ENTROPYCONS_AVG_NAME   = "entropy conserving"
      character(len=KEYWORD_LENGTH), parameter :: CHANDRASEKAR_AVG_NAME  = "chandrasekar"
+!
+!    Kinetic energy and pressure equilibrium preserving, see KEPEP_NormalFlux (DMC: De Michele-Coppola)
+     character(len=KEYWORD_LENGTH), parameter :: RANOCHA_AVG_NAME            = "ranocha"
+     character(len=KEYWORD_LENGTH), parameter :: SHIMA_AVG_NAME              = "shima"
+     character(len=KEYWORD_LENGTH), parameter :: DMC_AVG_NAME                = "de michele-coppola"
+     character(len=KEYWORD_LENGTH), parameter :: DMC_HARMONIC_AVG_NAME       = "de michele-coppola harmonic"
+     character(len=KEYWORD_LENGTH), parameter :: DMC_GEOMETRIC_AVG_NAME      = "de michele-coppola geometric"
+     character(len=KEYWORD_LENGTH), parameter :: PIROZZOLI_HARMONIC_AVG_NAME = "pirozzoli harmonic"
+!
+!    Truncation order of the series in the DMC and DMC harmonic averages
+     integer, parameter :: DEFAULT_AVG_SERIES_ORDER = 2
+     integer, parameter :: MAX_AVG_SERIES_ORDER     = 20
 
      enum, bind(C)
         enumerator :: STANDARD_AVG = 1, MORINISHI_AVG
         enumerator :: DUCROS_AVG, KENNEDYGRUBER_AVG
         enumerator :: PIROZZOLI_AVG, ENTROPYCONS_AVG
         enumerator :: CHANDRASEKAR_AVG
+        enumerator :: RANOCHA_AVG, SHIMA_AVG
+        enumerator :: DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG
+        enumerator :: PIROZZOLI_HARMONIC_AVG
      end enum
      !$acc declare copyin(STANDARD_AVG, MORINISHI_AVG, DUCROS_AVG, KENNEDYGRUBER_AVG, PIROZZOLI_AVG, ENTROPYCONS_AVG, CHANDRASEKAR_AVG)
+     !$acc declare copyin(RANOCHA_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 
 end module RiemannSolvers_NSKeywordsModule
 !
@@ -66,6 +83,7 @@ module RiemannSolvers_NS
    public whichAverage, whichRiemannSolver
    public SetRiemannSolver, DescribeRiemannSolver
    public AveragedStates, TwoPointFlux, RiemannSolver_dFdQ, TwoPointFlux_Selector
+   public KEPEP_TwoPointFlux
    public RiemannSolver_Selector
    public RiemannSolverRotref_Selector, TwoPointFluxRotref_Selector
    public CheckRotrefSupport
@@ -131,6 +149,8 @@ module RiemannSolvers_NS
    !$acc declare create(whichRiemannSolver)
    integer :: whichAverage = -1
    !$acc declare create(whichAverage)
+   integer :: averagingSeriesOrder = 2
+   !$acc declare create(averagingSeriesOrder)
    real(RP)           :: lambdaStab = 1.0_RP
    !$acc declare copyin(lambdaStab)
 !
@@ -146,6 +166,7 @@ module RiemannSolvers_NS
          use Utilities, only: toLower
          use FTValueDictionaryClass
          use RiemannSolvers_NSKeywordsModule
+         use MPI_Process_Info
 !
 !        ---------
 !        Interface
@@ -290,6 +311,36 @@ module RiemannSolvers_NS
                TwoPointFlux => Chandrasekar_TwoPointFlux
                whichAverage = CHANDRASEKAR_AVG
 
+            case (RANOCHA_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = RANOCHA_AVG
+
+            case (SHIMA_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = SHIMA_AVG
+
+            case (DMC_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = DMC_AVG
+
+            case (DMC_HARMONIC_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = DMC_HARMONIC_AVG
+
+            case (DMC_GEOMETRIC_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = DMC_GEOMETRIC_AVG
+
+            case (PIROZZOLI_HARMONIC_AVG_NAME)
+               AveragedStates => AveragedState_Selector
+               TwoPointFlux => TwoPointFlux_Selector
+               whichAverage = PIROZZOLI_HARMONIC_AVG
+
             case default
                print*, "Averaging not recognized."
                errorMessage(STD_OUT)
@@ -306,8 +357,34 @@ module RiemannSolvers_NS
             whichAverage = STANDARD_AVG
 
          end if
+!
+!        ------------------------------------------------------------------
+!        Truncation order of the series used by the De Michele-Coppola ones
+!        ------------------------------------------------------------------
+         averagingSeriesOrder = DEFAULT_AVG_SERIES_ORDER
+
+         if (controlVariables % containsKey(AVG_SERIES_ORDER_KEY)) then
+            averagingSeriesOrder = controlVariables % integerValueForKey(AVG_SERIES_ORDER_KEY)
+!
+!           Text and decimals are read as huge(1), so they stop here too
+!           ------------------------------------------------------------
+            if (averagingSeriesOrder .lt. 0 .or. averagingSeriesOrder .gt. MAX_AVG_SERIES_ORDER) then
+               print*, "The averaging series order must be an integer between 0 and", MAX_AVG_SERIES_ORDER
+               errorMessage(STD_OUT)
+               error stop
+            end if
+
+            select case (whichAverage)
+            case (DMC_AVG, DMC_HARMONIC_AVG)
+            case default
+               if (MPI_Process % isRoot) write(STD_OUT,'(5X,A)') &
+                  "WARNING: 'averaging series order' has no effect with this averaging function."
+            end select
+
+         end if
 
          !$acc update device(whichAverage)
+         !$acc update device(averagingSeriesOrder)
          !$acc update device(whichRiemannSolver)
 
          call CheckRotrefSupport(controlVariables, checkAverage = .false.)
@@ -373,6 +450,26 @@ module RiemannSolvers_NS
 
          case (CHANDRASEKAR_AVG)
             write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","Chandrasekar"
+
+         case (RANOCHA_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","Ranocha"
+
+         case (SHIMA_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","Shima"
+
+         case (DMC_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","De Michele-Coppola"
+            write(STD_OUT,'(30X,A,A30,I0)') "->","Averaging series order: ", averagingSeriesOrder
+
+         case (DMC_HARMONIC_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","De Michele-Coppola (harmonic)"
+            write(STD_OUT,'(30X,A,A30,I0)') "->","Averaging series order: ", averagingSeriesOrder
+
+         case (DMC_GEOMETRIC_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","De Michele-Coppola (geometric)"
+
+         case (PIROZZOLI_HARMONIC_AVG)
+            write(STD_OUT,'(30X,A,A30,A)') "->","Averaging function: ","Pirozzoli (harmonic)"
 
          end select
 
@@ -445,6 +542,14 @@ module RiemannSolvers_NS
 
          case (CHANDRASEKAR_AVG)
             call ChandrasekarAverage(QLeft,QRight, pL, pR, invRhoL, invRhoR, flux)
+
+         case (RANOCHA_AVG, SHIMA_AVG, DMC_AVG, &
+               DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+            call KEPEPAverage(whichAverage, QLeft,QRight, pL, pR, invRhoL, invRhoR, flux)
+
+         case default
+!           Average without implementation: device code cannot stop, so make it evident
+            flux = huge(1.0_RP)
          end select
          
       end subroutine AveragedState_Selector
@@ -526,6 +631,14 @@ module RiemannSolvers_NS
 
          case (CHANDRASEKAR_AVG)
             call Chandrasekar_TwoPointFlux(QL,QR,JaL,JaR,fSharp)
+
+         case (RANOCHA_AVG, SHIMA_AVG, DMC_AVG, &
+               DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+            call KEPEP_TwoPointFlux(whichAverage, QL,QR,JaL,JaR,fSharp)
+
+         case default
+!           Average without implementation: device code cannot stop, so make it evident
+            fSharp = huge(1.0_RP)
          end select
          
       end subroutine TwoPointFlux_Selector
@@ -817,10 +930,12 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
+              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
+!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
+!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -968,10 +1083,12 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
+              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
+!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
+!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1131,10 +1248,12 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
+              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
+!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
+!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1337,10 +1456,12 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
+              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
+!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
+!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1509,10 +1630,12 @@ module RiemannSolvers_NS
 !        Compute the stabilization
 !        -------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
+              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
+!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
+!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -2430,6 +2553,20 @@ module RiemannSolvers_NS
          flux(IRHOE) = rho * u * h
 
       end subroutine ChandrasekarAverage
+
+      subroutine KEPEPAverage(average, QLeft,QRight, pL, pR, invRhoL, invRhoR, flux)
+         !$acc routine seq
+         implicit none
+         integer,       intent(in)       :: average
+         real(kind=RP), intent(in)       :: QLeft(1:NCONS)
+         real(kind=RP), intent(in)       :: QRight(1:NCONS)
+         real(kind=RP), intent(in)       :: pL, pR
+         real(kind=RP), intent(in)       :: invRhoL, invRhoR
+         real(kind=RP), intent(out)      :: flux(1:NCONS)
+
+         call KEPEP_NormalFlux(average, QLeft, QRight, pL, pR, invRhoL, invRhoR, 1.0_RP, 0.0_RP, 0.0_RP, flux)
+
+      end subroutine KEPEPAverage
 !
 !///////////////////////////////////////////////////////////////////////
 !
@@ -2982,6 +3119,183 @@ module RiemannSolvers_NS
          fSharp = ff*Ja(IX) + gg*Ja(IY) + hh*Ja(IZ)
 
       end subroutine Chandrasekar_TwoPointFlux
+
+      subroutine KEPEP_TwoPointFlux(average, QL,QR,JaL,JaR,fSharp)
+         !$acc routine seq
+         implicit none
+         integer,       intent(in)       :: average
+         real(kind=RP), intent(in)       :: QL(1:NCONS)
+         real(kind=RP), intent(in)       :: QR(1:NCONS)
+         real(kind=RP), intent(in)       :: JaL(1:NDIM)
+         real(kind=RP), intent(in)       :: JaR(1:NDIM)
+         real(kind=RP), intent(out)      :: fSharp(NCONS)
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         real(kind=RP)     :: invRhoL, pL
+         real(kind=RP)     :: invRhoR, pR
+
+         invRhoL = 1.0_RP / QL(IRHO)   ; invRhoR = 1.0_RP / QR(IRHO)
+
+         pL = thermodynamics % GammaMinus1 * ( QL(IRHOE) - 0.5_RP * invRhoL * (   POW2(QL(IRHOU)) &
+                                                                                + POW2(QL(IRHOV)) &
+                                                                                + POW2(QL(IRHOW)) ))
+
+         pR = thermodynamics % GammaMinus1 * ( QR(IRHOE) - 0.5_RP * invRhoR * (   POW2(QR(IRHOU)) &
+                                                                                + POW2(QR(IRHOV)) &
+                                                                                + POW2(QR(IRHOW)) ))
+
+         call KEPEP_NormalFlux(average, QL, QR, pL, pR, invRhoL, invRhoR, AVERAGE(JaL(IX), JaR(IX)), &
+                               AVERAGE(JaL(IY), JaR(IY)), AVERAGE(JaL(IZ), JaR(IZ)), fSharp)
+
+      end subroutine KEPEP_TwoPointFlux
+!
+!     ------------------------------------------------------------------------------------------
+!     Kinetic energy and pressure equilibrium preserving fluxes in the direction n, which is
+!     the averaged contravariant metric vector in the volume terms (not a unit vector). With
+!     {{a}} = (aL+aR)/2, vn = v.n and e = p/((gamma-1)rho), they share the structure
+!
+!        mass:       f_rho = rho# {{vn}}
+!        momentum:   f_rho {{v}} + {{p}} n
+!        energy:     f_rho e# + f_rho (vL.vR)/2 + (pL vnR + pR vnL)/2
+!
+!     and differ in the means rho# and e#. With a^ = (aR-aL)/(aR+aL), a^H = 2 aL aR/(aL+aR),
+!     S_N(x) = sum_{n=0}^N x^2n/(2n+1) and G_N(x) = sum_{n=0}^N x^2n:
+!
+!        average                        rho#                       e#
+!        ranocha                        rho^log                    1/((gamma-1)(rho/p)^log)
+!        shima                          {{rho}}                    {{p}}/((gamma-1){{rho}})
+!        de michele-coppola             {{rho}}/S_N(rho^)          e^H S_N(e^)
+!        de michele-coppola harmonic    rho^H G_N/S_N(rho^)        {{e}} S_N/G_N(e^)
+!        de michele-coppola geometric   sqrt(rhoL rhoR)            sqrt(eL eR)
+!        pirozzoli harmonic             rho^H                      energy flux f_rho {{H}} instead
+!
+!     Only ranocha conserves entropy. The first two De Michele-Coppola fluxes tend to it as N
+!     grows, since a^log = {{a}}/S_inf(a^).
+!
+!     References:
+!        Ranocha and Gassner 2021, arXiv:2009.13139, Eq. 14 (ranocha) and Eq. 36 (shima)
+!        De Michele and Coppola 2023, arXiv:2307.10918, Eq. 13 (de michele-coppola) and Eq. 9
+!           (geometric)
+!        De Michele and Coppola 2024, arXiv:2407.03299, Eqs. 51-52 (harmonic) and Eq. 53
+!           (pirozzoli harmonic). The definitions of a^ and a^H are those of the 2023 paper:
+!           the ones printed in the preprint of 2024 miss a factor 1/2 and 2, respectively
+!     ------------------------------------------------------------------------------------------
+!
+      subroutine KEPEP_NormalFlux(average, QL, QR, pL, pR, invRhoL, invRhoR, nx, ny, nz, flux)
+         !$acc routine seq
+         use RiemannSolvers_NSKeywordsModule
+         use Utilities, only: logarithmicMeanRatio
+         implicit none
+         integer,       intent(in)       :: average
+         real(kind=RP), intent(in)       :: QL(1:NCONS)
+         real(kind=RP), intent(in)       :: QR(1:NCONS)
+         real(kind=RP), intent(in)       :: pL, pR
+         real(kind=RP), intent(in)       :: invRhoL, invRhoR
+         real(kind=RP), intent(in)       :: nx, ny, nz
+         real(kind=RP), intent(out)      :: flux(1:NCONS)
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         real(kind=RP)     :: rhoL, uL, vL, wL, vnL, eL
+         real(kind=RP)     :: rhoR, uR, vR, wR, vnR, eR
+         real(kind=RP)     :: rho, e, p, S, G
+
+         rhoL = QL(IRHO)               ; rhoR = QR(IRHO)
+         uL = invRhoL * QL(IRHOU)      ; uR = invRhoR * QR(IRHOU)
+         vL = invRhoL * QL(IRHOV)      ; vR = invRhoR * QR(IRHOV)
+         wL = invRhoL * QL(IRHOW)      ; wR = invRhoR * QR(IRHOW)
+         vnL = uL*nx + vL*ny + wL*nz   ; vnR = uR*nx + vR*ny + wR*nz
+         eL = pL * invRhoL * thermodynamics % invGammaMinus1
+         eR = pR * invRhoR * thermodynamics % invGammaMinus1
+         p  = AVERAGE(pL, pR)
+!
+!        Mean density and mean internal energy
+!        -------------------------------------
+         rho = AVERAGE(rhoL, rhoR)
+         e   = 0.0_RP
+
+         select case (average)
+         case (RANOCHA_AVG)
+            call logarithmicMeanRatio(rhoL, rhoR, S)
+            rho = rho / S
+            call logarithmicMeanRatio(eL, eR, S)
+            e   = 2.0_RP * eL * eR / (eL + eR) * S
+
+         case (SHIMA_AVG)
+            e   = p * thermodynamics % invGammaMinus1 / rho
+
+         case (DMC_AVG)
+            call TruncatedMeanSeries(rhoL, rhoR, S, G)
+            rho = rho / S
+            call TruncatedMeanSeries(eL, eR, S, G)
+            e   = 2.0_RP * eL * eR / (eL + eR) * S
+
+         case (DMC_HARMONIC_AVG)
+            call TruncatedMeanSeries(rhoL, rhoR, S, G)
+            rho = rhoL * rhoR / rho * G / S
+            call TruncatedMeanSeries(eL, eR, S, G)
+            e   = AVERAGE(eL, eR) * S / G
+
+         case (DMC_GEOMETRIC_AVG)
+            rho = sqrt(rhoL * rhoR)
+            e   = sqrt(eL * eR)
+
+         case (PIROZZOLI_HARMONIC_AVG)
+            rho = rhoL * rhoR / rho
+
+         end select
+!
+!        Compute the flux
+!        ----------------
+         flux(IRHO)  = rho * AVERAGE(vnL, vnR)
+         flux(IRHOU) = flux(IRHO) * AVERAGE(uL, uR) + p * nx
+         flux(IRHOV) = flux(IRHO) * AVERAGE(vL, vR) + p * ny
+         flux(IRHOW) = flux(IRHO) * AVERAGE(wL, wR) + p * nz
+
+         if (average .eq. PIROZZOLI_HARMONIC_AVG) then
+            flux(IRHOE) = flux(IRHO) * AVERAGE((QL(IRHOE) + pL)*invRhoL, (QR(IRHOE) + pR)*invRhoR)
+
+         else
+            flux(IRHOE) = flux(IRHO) * (e + 0.5_RP*(uL*uR + vL*vR + wL*wR)) + 0.5_RP*(pL*vnR + pR*vnL)
+
+         end if
+
+      end subroutine KEPEP_NormalFlux
+!
+!     ------------------------------------------------------------------------------
+!     S = sum_{n=0}^N x^2n/(2n+1) and G = sum_{n=0}^N x^2n, with x = (aR-aL)/(aR+aL)
+!     and N = averagingSeriesOrder
+!     ------------------------------------------------------------------------------
+!
+      subroutine TruncatedMeanSeries(aL, aR, S, G)
+         !$acc routine seq
+         implicit none
+         real(kind=RP), intent(in)  :: aL, aR
+         real(kind=RP), intent(out) :: S, G
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer           :: n
+         real(kind=RP)     :: x2
+
+         x2 = POW2((aR - aL) / (aR + aL))
+         S  = 1.0_RP / real(2*averagingSeriesOrder + 1, kind=RP)
+         G  = 1.0_RP
+
+         !$acc loop seq
+         do n = averagingSeriesOrder - 1, 0, -1
+            S = 1.0_RP / real(2*n + 1, kind=RP) + x2 * S
+            G = 1.0_RP + x2 * G
+         end do
+
+      end subroutine TruncatedMeanSeries
 
       subroutine CentralRiemannSolver_Rotref(Nx, Ny, QLeft, QRight, nHat, t1, t2, x, omega, x0, flux)
          !$acc routine vector

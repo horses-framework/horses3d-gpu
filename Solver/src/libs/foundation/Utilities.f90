@@ -20,7 +20,7 @@ module Utilities
    private
    public   AlmostEqual, UnusedUnit, SolveThreeEquationLinearSystem, GreatestCommonDivisor, outer_product, AlmostEqualRelax
    public   toLower, Qsort, QsortWithFriend, BubblesortWithFriend, my_findloc
-   public   logarithmicMean, dot_product
+   public   logarithmicMean, logarithmicMeanRatio, dot_product
    public   LeastSquaresLinRegression, ContainsNaN, IsNaNBits
    
    interface dot_product
@@ -342,6 +342,45 @@ module Utilities
       lnMean = 0.5_RP * (aL + aR) / FF
          
    end subroutine logarithmicMean
+
+   pure subroutine logarithmicMeanRatio(aL, aR, ratio)
+      !$acc routine seq
+!
+!     ****************************************************************************
+!        Ratio between the arithmetic and the logarithmic mean, {{a}}/a^log, exact
+!        to round-off (the series of logarithmicMean is shorter: error < 1.1e-9).
+!
+!        It gives the logarithmic mean of a, and also that of its inverse:
+!           a^log = {{a}}/ratio   ,   (1/a)^log = {{1/a}}/ratio
+!     ****************************************************************************
+!
+      implicit none
+      real(kind=RP), intent(in)  :: aL, aR
+      real(kind=RP), intent(out) :: ratio
+!
+!     ---------------
+!     Local variables
+!     ---------------
+!
+      real(kind=RP), parameter   :: eps = 0.01_RP
+      real(kind=RP)              :: f, u
+
+      f = (aR - aL) / (aR + aL)
+      u = f * f
+
+      if ( u .lt. eps ) then
+!
+!        Series of atanh(f)/f. The first term neglected is u^8/17 < 6e-18
+!        ----------------------------------------------------------------
+         ratio = 1.0_RP + u*(1.0_RP/ 3.0_RP + u*(1.0_RP/ 5.0_RP + u*(1.0_RP/ 7.0_RP + u*(1.0_RP/9.0_RP &
+                        + u*(1.0_RP/11.0_RP + u*(1.0_RP/13.0_RP + u*(1.0_RP/15.0_RP)))))))
+
+      else
+         ratio = log(aR / aL) / (2.0_RP * f)
+
+      end if
+
+   end subroutine logarithmicMeanRatio
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

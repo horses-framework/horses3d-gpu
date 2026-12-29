@@ -143,7 +143,7 @@ rotation center = [0.0, 0.0, 0.0]
 Notes:
 
 - Only available for the compressible Navier-Stokes solver.
-- Riemann solvers: central, lax-friedrichs and roe. With the split-form discretization, the averaging can be standard, kennedy-gruber or chandrasekar.
+- Riemann solvers: central, lax-friedrichs and roe. With the split-form discretization or the central Riemann solver, the averaging must be standard, kennedy-gruber or chandrasekar.
 - SRF can be combined with periodic revolution boundaries (`periodic enabled = .true.`) to compute a single sector, see [boundary conditions](running-a-simulation.html).
 
 ### Acoustic
