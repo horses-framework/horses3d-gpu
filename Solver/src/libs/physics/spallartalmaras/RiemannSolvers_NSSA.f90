@@ -631,7 +631,7 @@ module RiemannSolvers_NSSA
 !
          integer        :: i, j, k
          real(kind=RP)  :: QLRot(NCONS), QRRot(NCONS), betaL, betaR
-         real(kind=RP)  :: EVL(5), EVR(5)
+         real(kind=RP)  :: EVL(NGRAD), EVR(NGRAD)
          real(kind=RP)  :: dQ(5)
          real(kind=RP)  :: a_bar, h_bar
          real(kind=RP)  :: R1(5,5), T(5), Lambda(5)
@@ -661,6 +661,7 @@ module RiemannSolvers_NSSA
          QRRot(4) = QRight(2) * t2(1) + QRight(3) * t2(2) + QRight(4) * t2(3)
 
          QLRot(5) = QLeft(5) ; QRRot(5) = QRight(5)
+         QLRot(6) = QLeft(6) ; QRRot(6) = QRight(6)
 
          thetaL = QLeft(IRHOTHETA)/QLeft(1)  ;  thetaR = QRight(IRHOTHETA)/QRight(1)
 
