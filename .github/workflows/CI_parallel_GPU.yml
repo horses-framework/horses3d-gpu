@@ -366,6 +366,10 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
 # 1d) CYLINDER PROBE FILE (bulk "#define probe file" block, OpenACC
 #     Monitor_FileProbeKernel path, 2 MPI ranks -> exercises cross-rank
 #     file-probe ownership resolution on GPU. WITH_HDF5 is not configured
@@ -452,6 +456,10 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileASCII
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileASCII
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileASCII mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileASCII.control
@@ -546,6 +554,10 @@ jobs:
           export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
           export NVCOMPILER_COMM_LIBS_HOME=$NVHPC_ROOT/comm_libs/12.6
           export OPAL_PREFIX=$NVHPC_ROOT/comm_libs/mpi
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileAnalytic
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileAnalytic
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileAnalytic mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileAnalytic.control
@@ -613,6 +625,8 @@ jobs:
             echo "Test failed with state '${state}' and exit code '${exit_code}'"
             exit 1
           fi
+        if: '!cancelled()'
+
       - name: Run NSCylinderProbeFileHDF5
         working-directory: ./Solver/test/NavierStokes/CylinderProbeFileHDF5
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderProbeFileHDF5 mpirun -np 2 --bind-to none ./horses3d.ns CylinderProbeFileHDF5.control
