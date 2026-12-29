@@ -825,7 +825,11 @@ module RiemannSolvers_NS
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
 !
-            lambda(1) = lambda(5)
+!           Both are set to the largest one, |u|+a (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6).
+!           With u+a, the flux would depend on which side of the face is the left one.
+!
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
          end select
 
          stab = 0.0_RP
@@ -976,7 +980,11 @@ module RiemannSolvers_NS
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
 !
-            lambda(1) = lambda(5)
+!           Both are set to the largest one, |u|+a (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6).
+!           With u+a, the flux would depend on which side of the face is the left one.
+!
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
          end select
 
 !       this reduces flops 
@@ -1139,7 +1147,11 @@ module RiemannSolvers_NS
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
 !
-            lambda(1) = lambda(5)
+!           Both are set to the largest one, |u|+a (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6).
+!           With u+a, the flux would depend on which side of the face is the left one.
+!
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
          end select
 
          stab = 0.0_RP
@@ -1345,7 +1357,11 @@ module RiemannSolvers_NS
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
 !
-            lambda(1) = lambda(5)
+!           Both are set to the largest one, |u|+a (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6).
+!           With u+a, the flux would depend on which side of the face is the left one.
+!
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
          end select
 
          stab = 0.0_RP
@@ -1517,7 +1533,11 @@ module RiemannSolvers_NS
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
 !
-            lambda(1) = lambda(5)
+!           Both are set to the largest one, |u|+a (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6).
+!           With u+a, the flux would depend on which side of the face is the left one.
+!
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
          end select
 !
 !        Use the non-rotated velocities
