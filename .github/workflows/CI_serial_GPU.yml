@@ -133,11 +133,14 @@ jobs:
             echo "slurm-${job_id}.out was not created"
           fi
 
-          # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
+          # Pass only if SLURM recorded the job as COMPLETED with exit code 0:0 (ExitCode:Signal).
+          # The exit code alone is not enough: a job killed by its time limit is "TIMEOUT 0:0"
           timeout 120 sacct -j "$job_id" --format=JobID,State,ExitCode,Elapsed --noheader || echo "sacct failed or timed out"
-          exit_code=$(timeout 120 sacct -j "$job_id" --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
-          if [ "$exit_code" != "0" ]; then
-            echo "Test failed with exit code: '${exit_code}'"
+          record=$(timeout 120 sacct -j "$job_id" --format=State,ExitCode --noheader) || record=""
+          read -r state exit_code <<< "$record"   # first line only: the job, not its steps
+          exit_code=${exit_code##* }              # the state can have more words: "CANCELLED by 1234"
+          if [ "$state" != "COMPLETED" ] || [ "$exit_code" != "0:0" ]; then
+            echo "Test failed with state '${state}' and exit code '${exit_code}'"
             exit 1
           fi
           RUNNER_EOF
@@ -440,9 +443,13 @@ jobs:
 
           cat slurm-${job_id}.out
 
-          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
-          if [ "$exit_code" != "0" ]; then
-            echo "Test failed with exit code: $exit_code"
+          # Pass only if SLURM recorded the job as COMPLETED with exit code 0:0 (ExitCode:Signal).
+          # The exit code alone is not enough: a job killed by its time limit is "TIMEOUT 0:0"
+          record=$(sacct -j $job_id --format=State,ExitCode --noheader) || record=""
+          read -r state exit_code <<< "$record"   # first line only: the job, not its steps
+          exit_code=${exit_code##* }              # the state can have more words: "CANCELLED by 1234"
+          if [ "$state" != "COMPLETED" ] || [ "$exit_code" != "0:0" ]; then
+            echo "Test failed with state '${state}' and exit code '${exit_code}'"
             exit 1
           fi
         if: '!cancelled()'
@@ -520,9 +527,13 @@ jobs:
 
           cat slurm-${job_id}.out
 
-          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
-          if [ "$exit_code" != "0" ]; then
-            echo "Test failed with exit code: $exit_code"
+          # Pass only if SLURM recorded the job as COMPLETED with exit code 0:0 (ExitCode:Signal).
+          # The exit code alone is not enough: a job killed by its time limit is "TIMEOUT 0:0"
+          record=$(sacct -j $job_id --format=State,ExitCode --noheader) || record=""
+          read -r state exit_code <<< "$record"   # first line only: the job, not its steps
+          exit_code=${exit_code##* }              # the state can have more words: "CANCELLED by 1234"
+          if [ "$state" != "COMPLETED" ] || [ "$exit_code" != "0:0" ]; then
+            echo "Test failed with state '${state}' and exit code '${exit_code}'"
             exit 1
           fi
         if: '!cancelled()'
@@ -588,9 +599,13 @@ jobs:
 
           cat slurm-${job_id}.out
 
-          exit_code=$(sacct -j $job_id --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
-          if [ "$exit_code" != "0" ]; then
-            echo "Test failed with exit code: $exit_code"
+          # Pass only if SLURM recorded the job as COMPLETED with exit code 0:0 (ExitCode:Signal).
+          # The exit code alone is not enough: a job killed by its time limit is "TIMEOUT 0:0"
+          record=$(sacct -j $job_id --format=State,ExitCode --noheader) || record=""
+          read -r state exit_code <<< "$record"   # first line only: the job, not its steps
+          exit_code=${exit_code##* }              # the state can have more words: "CANCELLED by 1234"
+          if [ "$state" != "COMPLETED" ] || [ "$exit_code" != "0:0" ]; then
+            echo "Test failed with state '${state}' and exit code '${exit_code}'"
             exit 1
           fi
       - name: Run NSCylinderProbeFileHDF5
