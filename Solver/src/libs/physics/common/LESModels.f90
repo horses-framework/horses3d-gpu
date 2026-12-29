@@ -126,8 +126,6 @@ module LESModels
             if (.not. allocated(model)) allocate(LESModel_t  :: model)
 
          end if
-
-         call model % Initialize(controlVariables)
          
 !        Select wall model
 !        -----------------
@@ -144,11 +142,11 @@ module LESModels
                model % WallModel             = LINEAR_WALLMODEL
                model % requiresWallDistances = .true.
 
-            case ("Wale")
+            case ("wale")
                model % WallModel = NO_WALLMODEL
                model % requiresWallDistances = .true.
 
-            case ("Vreman")
+            case ("vreman")
                model % WallModel = NO_WALLMODEL
                model % requiresWallDistances = .true.
 
@@ -168,6 +166,12 @@ module LESModels
             !model % WallModel = LINEAR_WALLMODEL
             model % WallModel = NO_WALLMODEL
          end if
+         
+!        Initialize the model
+!        --------------------
+!        After the wall model selection: Initialize copies the model to the GPU, and a component
+!        set on the host afterwards would keep its old value on the device.
+         call model % Initialize(controlVariables)
          
 !        Describe
 !        --------
