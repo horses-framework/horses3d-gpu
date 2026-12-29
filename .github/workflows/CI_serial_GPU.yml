@@ -196,6 +196,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# UNIT TESTS: TWO-POINT FLUXES (exact values, KEP, PEP and EC properties, Roe-type dissipation)
+# ---------------------------------------------------------------------------------------------
+
+      - name: Build unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestTwoPointFluxes_Serial ./bin/TestTwoPointFluxes
+        if: '!cancelled()'
+
+#
 # HORSES2PLT: WALL SHEAR STRESS VECTOR (u_tau_x/y/z, tau, tau_x/y/z)
 # Same checks as CI_horses2plt.yml (CPU): generate surface solution with
 # "surface save utau/utau vector/turbulent", convert it and check

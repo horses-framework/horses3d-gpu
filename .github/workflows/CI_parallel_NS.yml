@@ -267,6 +267,22 @@ jobs:
         run: mpirun --oversubscribe -np 2 ./bin/TestNaNResiduals
         if: '!cancelled()'
 
+#
+# UNIT TESTS: TWO-POINT FLUXES (exact values, KEP, PEP and EC properties, Roe-type dissipation)
+# ---------------------------------------------------------------------------------------------
+
+      - name: Build unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: |
+         make unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
+      - name: Run unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: |
+         make run-unittest MODE=${{matrix.mode}} COMPILER=${{matrix.compiler}} COMM=${{matrix.comm}} ENABLE_THREADS=${{matrix.enable_threads}} WITH_METIS=YES WITH_MKL=${{matrix.mkl}} WITH_HDF5=${{matrix.hdf5}} EXTRA_FFLAGS="${{ env.EXTRA_COV }}"
+        if: '!cancelled()'
+
 # GRC 30/10/2025 - DEACTIVATE EULER TEST CASES - NOT WORKING IN GPU         
 # ########################################################################
 # #######                         EULER                           ########
