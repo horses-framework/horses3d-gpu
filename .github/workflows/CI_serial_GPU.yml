@@ -4,12 +4,19 @@ name: CI SERIAL GPU
 on:
   # Manual trigger only
   workflow_dispatch:
+    # TEMP (branch claude/adoring-rubin-hgawjt, to be removed before the pull request)
+    inputs:
+      two_point_fluxes_only:
+        description: "TEMP: build only horses3d.ns and run only the TwoPointFluxes tests"
+        type: boolean
+        default: false
 
 jobs:
   serial-gpu-tests:
     # Uses self-hosted runner on nibbler with GPU access
     name: Serial GPU Tests (NVFORTRAN)
     runs-on: [self-hosted, nibbler, gpu]
+    if: ${{ !inputs.two_point_fluxes_only }}
     # Prevent runaway jobs from consuming cluster resources indefinitely
     timeout-minutes: 120
 
@@ -1366,4 +1373,172 @@ jobs:
       - name: Run MultiphaseEntropyConservingTest
         working-directory: ./Solver/test/Multiphase/EntropyConservingTest
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh MultiphaseEntropyConservingTest ./horses3d.mu EntropyConservingTest.control
+        if: '!cancelled()'
+
+  # TEMP (branch claude/adoring-rubin-hgawjt, to be removed before the pull request): only the
+  # TwoPointFluxes steps of the job above, copied from it, with a build of horses3d.ns only
+  two-point-fluxes-only:
+    # Uses self-hosted runner on nibbler with GPU access
+    name: TEMP Two-point fluxes only
+    runs-on: [self-hosted, nibbler, gpu]
+    if: ${{ inputs.two_point_fluxes_only }}
+    # Prevent runaway jobs from consuming cluster resources indefinitely
+    timeout-minutes: 120
+
+    # Run every step in a login shell so that "module" is defined;
+    # -e keeps the default stop-on-first-error behaviour
+    defaults:
+      run:
+        shell: bash -l -e {0}
+
+    env:
+      METIS_HOME: ${{ github.workspace }}/metis-5.1.0/build/Linux-x86_64
+
+      # Cluster account the tests run as
+      CI_USER: a.ballout
+
+      # Set HOME explicitly: the runner is a systemd service and nvfortran
+      # refuses to compile without it
+      HOME: /home/a.ballout
+    
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create environment script
+        run: |
+          cat > "$GITHUB_WORKSPACE/ci_env.sh" << 'ENV_EOF'
+          module purge
+          module load hpc_sdk
+          module load nvhpc/24.11
+          export NVHPC_CUDA_HOME=$NVHPC_ROOT/cuda
+          export CUDA_HOME=$NVHPC_CUDA_HOME
+          export CUDA_PATH=$NVHPC_CUDA_HOME
+          export LD_LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LD_LIBRARY_PATH
+          export LIBRARY_PATH=$NVHPC_ROOT/math_libs/12.6/targets/x86_64-linux/lib:$NVHPC_CUDA_HOME/lib64:$LIBRARY_PATH
+          ENV_EOF
+          chmod +x "$GITHUB_WORKSPACE/ci_env.sh"
+
+      - name: Create test runner script
+        run: |
+          cat > "$GITHUB_WORKSPACE/ci_run_slurm_test.sh" << 'RUNNER_EOF'
+          #!/bin/bash -l
+          # Usage: ci_run_slurm_test.sh <job name> <command to run on the compute node>
+          set -e   # stop at the first failing command, as the workflow shell does
+
+          job_name="$1"
+          shift
+          test_cmd="$*"
+
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+
+          cat > run_test.sh << SBATCH_EOF
+          #!/bin/bash -l
+          #SBATCH --job-name=${job_name}
+          #SBATCH --ntasks=1
+          #SBATCH --mem=20G
+          #SBATCH --partition=gpu
+          #SBATCH --gres=gpu:1
+          #SBATCH --time=00:15:00
+
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          ${test_cmd}
+          SBATCH_EOF
+
+          job_id=$(sbatch --uid=$CI_USER --parsable run_test.sh)
+          echo "[$(date +%T)] Submitted SLURM job '${job_name}' with id '${job_id}'"
+          if [ -z "$job_id" ]; then
+            echo "sbatch did not return a job id"
+            exit 1
+          fi
+
+          # Cancelling a GitHub run does not cancel the SLURM job: do it here, also on time-out
+          # ("wait" so that the trap runs at once and not when the sleep ends)
+          trap 'scancel "$job_id" 2>/dev/null || true' EXIT INT TERM
+
+          max_wait=1800   # seconds in the queue plus running; the job itself has a 15 min limit
+          waited=0
+          while squeue -j "$job_id" -h 2>/dev/null | grep -q .; do
+            if [ $((waited % 60)) -eq 0 ]; then
+              echo "[$(date +%T)] job ${job_id}: $(squeue -j "$job_id" -h -o '%T (%r), running time %M' 2>/dev/null)," \
+                   "$(squeue -p gpu -h -t R 2>/dev/null | wc -l) job(s) running in the gpu partition"
+            fi
+            if [ $waited -ge $max_wait ]; then
+              echo "Time-out: job ${job_id} did not finish in ${max_wait} s"
+              scontrol show job "$job_id" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 10 &
+            wait $!
+            waited=$((waited + 10))
+          done
+          echo "[$(date +%T)] job ${job_id} is no longer in the queue"
+
+          if [ -f "slurm-${job_id}.out" ]; then
+            cat "slurm-${job_id}.out"
+          else
+            echo "slurm-${job_id}.out was not created"
+          fi
+
+          # Check exit code (ExitCode:Signal, e.g., "0:0" means success)
+          timeout 120 sacct -j "$job_id" --format=JobID,State,ExitCode,Elapsed --noheader || echo "sacct failed or timed out"
+          exit_code=$(timeout 120 sacct -j "$job_id" --format=ExitCode --noheader | head -1 | tr -d ' ' | cut -d':' -f1)
+          if [ "$exit_code" != "0" ]; then
+            echo "Test failed with exit code: '${exit_code}'"
+            exit 1
+          fi
+          RUNNER_EOF
+          chmod +x "$GITHUB_WORKSPACE/ci_run_slurm_test.sh"
+
+      - name: Configure Horses3D
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          cd Solver
+          ./configure
+
+      - name: Compile horses3d
+        working-directory: ./Solver
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make allclean COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+
+      - name: Fix workspace ownership
+        run: sudo chown -R "$CI_USER:$CI_USER" $GITHUB_WORKSPACE
+
+      - name: Build unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make unittest COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run unit test TwoPointFluxes
+        working-directory: ./Solver/test/Components/TwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh UnitTestTwoPointFluxes_Serial ./bin/TestTwoPointFluxes
+        if: '!cancelled()'
+
+      - name: Build TwoPointFluxes
+        working-directory: ./Solver/test/Euler/TwoPointFluxes/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run TwoPointFluxes
+        working-directory: ./Solver/test/Euler/TwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TwoPointFluxes ../../run_all_controls.sh ./horses3d.ns
+        if: '!cancelled()'
+
+      - name: Build NSCylinderTwoPointFluxes
+        working-directory: ./Solver/test/NavierStokes/CylinderTwoPointFluxes/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderTwoPointFluxes
+        working-directory: ./Solver/test/NavierStokes/CylinderTwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderTwoPointFluxes ../../run_all_controls.sh ./horses3d.ns
         if: '!cancelled()'
