@@ -1,0 +1,69 @@
+Flow equations        = "NSSA"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 30
+Output Interval       = 10
+Number of plot points = 5
+Convergence tolerance = 1.d-10
+cfl                   = 0.3
+dcfl                  = 0.3
+mach number           = 0.3
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderFarfieldSA.hsol"
+save gradients with solution = .true.
+restart               = .false.
+restart file name     = "RESULTS/CylinderFarfieldSA.hsol"
+riemann solver        = roe
+viscous discretization = BR1
+
+gradient variables    = state
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+!  The farfield freestream (Mach 0.35, 10 degrees off the flow direction)
+!  differs from the initial uniform flow (Mach 0.3), so the farfield state
+!  acts on the boundary flux from the first step, on its inflow (back, left,
+!  front) and outflow (right) parts.
+#define boundary back__left__front__right
+  type   = Farfield
+  mach   = 0.35
+  AoAPhi = 80.0
+  Turbulence parameter theta = 1.0   ! Pa s; default is the reference viscosity (0.624)
+#end
+
+#define surface monitor 1
+   Name = cyl-drag
+   Marker = innercylinder
+   Variable = drag
+   Direction = [0.0,0.0,1.0]
+   Reference surface = 1.0
+#end
+
+!  Monitors on the farfield: they integrate the interior trace, which the
+!  farfield boundary flux drives directly. The residuals and the drag are
+!  set near the cylinder, which the farfield does not reach in 30 steps.
+#define surface monitor 2
+   Name = inflow-mass
+   Marker = left
+   Variable = mass-flow
+#end
+
+#define surface monitor 3
+   Name = outflow-mass
+   Marker = right
+   Variable = mass-flow
+#end
+
+#define surface monitor 4
+   Name = side-pressure
+   Marker = front
+   Variable = pressure-average
+#end

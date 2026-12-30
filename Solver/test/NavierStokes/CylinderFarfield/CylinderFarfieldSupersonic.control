@@ -1,0 +1,82 @@
+Flow equations        = "NS"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 30
+Output Interval       = 10
+Number of plot points = 5
+Convergence tolerance = 1.d-10
+!  CFL 0.1: the impulsive supersonic start around the cylinder is not
+!  stable at CFL 0.3, with Inflow/Outflow as well.
+cfl                   = 0.1
+dcfl                  = 0.1
+mach number           = 1.5
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderFarfieldSupersonic.hsol"
+save gradients with solution = .true.
+restart               = .false.
+restart file name     = "RESULTS/CylinderFarfieldSupersonic.hsol"
+riemann solver        = roe
+viscous discretization = BR1
+
+gradient variables    = energy
+
+!  Shock capturing everywhere ('ones'), so that its AV reaches the farfield
+!  faces, where FlowNeumann cancels the whole viscous flux (AV included).
+enable shock-capturing = .true.
+shock sensor           = ones
+sensor lower limit     = 0.0
+sensor higher limit    = 2.0
+shock first method     = non-filtered
+shock second method    = none
+shock viscous flux 1   = physical
+shock update strategy  = constant
+shock mu 1             = 0.05
+shock alpha 1          = 0.0
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+!  Supersonic freestream (Mach 1.6, 10 degrees off the initial flow at
+!  Mach 1.5): all invariants come from the freestream on the supersonic
+!  inflow and from the interior on the supersonic outflow.
+#define boundary back__left__front__right
+  type   = Farfield
+  mach   = 1.6
+  AoAPhi = 80.0
+#end
+
+#define surface monitor 1
+   Name = cyl-drag
+   Marker = innercylinder
+   Variable = drag
+   Direction = [0.0,0.0,1.0]
+   Reference surface = 1.0
+#end
+
+!  Monitors on the farfield: they integrate the interior trace, which the
+!  farfield boundary flux drives directly. The residuals and the drag are
+!  set near the cylinder, which the farfield does not reach in 30 steps.
+#define surface monitor 2
+   Name = inflow-mass
+   Marker = left
+   Variable = mass-flow
+#end
+
+#define surface monitor 3
+   Name = outflow-mass
+   Marker = right
+   Variable = mass-flow
+#end
+
+#define surface monitor 4
+   Name = side-pressure
+   Marker = front
+   Variable = pressure-average
+#end

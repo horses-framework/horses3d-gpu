@@ -7,6 +7,9 @@ module BoundaryConditions
    use FileReadingUtilities,          only: GetKeyword, GetValueAsString, PreprocessInputLine
    use GenericBoundaryConditionClass, only: GenericBC_t, NS_BC, C_BC, MU_BC
    use InflowBCClass,                 only: InflowBC_t
+#if defined(NAVIERSTOKES) && !defined(CAHNHILLIARD)
+   use FarfieldBCClass,               only: FarfieldBC_t
+#endif
    use OutflowBCClass,                only: OutflowBC_t
    use NoSlipWallBCClass,             only: NoSlipWallBC_t
    use FreeSlipWallBCClass,           only: FreeSlipWallBC_t
@@ -86,6 +89,18 @@ module BoundaryConditions
                type is (OutflowBC_t)
                   bc = OutflowBC_t(trim(zoneNames(zID)))
                end select
+            case(FARFIELD_BC)
+#if defined(NAVIERSTOKES) && !defined(CAHNHILLIARD)
+               allocate(FarfieldBC_t :: BCs(zID) % bc)
+               select type(bc => BCs(zID) % bc)
+               type is (FarfieldBC_t)
+                  bc = FarfieldBC_t(trim(zoneNames(zID)))
+               end select
+#else
+               print*, "Farfield is only supported for single-phase compressible flow (Euler, Navier-Stokes, LES, SA)."
+               errorMessage(STD_OUT)
+               error stop 99
+#endif
             case(NOSLIPWALL_BC)
                allocate(NoSlipWallBC_t   :: BCs(zID) % bc)
                select type(bc => BCs(zID) % bc)

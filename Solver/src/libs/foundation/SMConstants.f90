@@ -64,15 +64,17 @@
          enum, bind(C)
             enumerator :: INFLOW_BC = 1 , OUTFLOW_BC
             enumerator :: NOSLIPWALL_BC , FREESLIPWALL_BC
-            enumerator :: PERIODIC_BC   , USERDEFINED_BC
+            enumerator :: PERIODIC_BC   , FARFIELD_BC
+            enumerator :: USERDEFINED_BC
          end enum
    
-         character(len=BC_STRING_LENGTH), dimension(8)  :: implementedBCNames = [&
+         character(len=BC_STRING_LENGTH), dimension(9)  :: implementedBCNames = [&
                    "inflow              ",  &
                    "outflow             ",  &
                    "noslipwall          ",  &
                    "freeslipwall        ",  &
                    "periodic            ",  &
+                   "farfield            ",  &
                    "user-defined        ",  &
                    "manufacturedsol     ",  &
                    "msoutflowspecifyp   "]
