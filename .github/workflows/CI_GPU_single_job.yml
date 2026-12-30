@@ -91,4 +91,6 @@ jobs:
             ${{ env.CI_RUN_DIR }}/summary.csv
             ${{ env.CI_RUN_DIR }}/job-*.out
             ${{ env.CI_RUN_DIR }}/*/logs/
+          # CI_RUN_DIR is a hidden folder, which the action skips by default
+          include-hidden-files: true
           if-no-files-found: warn
