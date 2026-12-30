@@ -1,0 +1,53 @@
+/* Uniform flow with Spalart-Allmaras: matrix dissipation Riemann solver with the standard averaging */
+Flow equations          = "NSSA"
+mesh file name          = "../../TestMeshes/Box27.mesh"
+partitioning            = SFC
+Polynomial order        = 3
+simulation type         = time-accurate
+Number of time steps    = 10
+Output Interval         = 1
+Convergence tolerance   = 1.d-10
+cfl                     = 0.4
+dcfl                    = 0.4
+mach number             = 0.5
+Reynolds number         = 1000.0
+AOA theta               = 30.0
+AOA phi                 = 30.0
+solution file name      = "RESULTS/UniformFlowSA_MatrixDissipation.hsol"
+restart                 = .false.
+restart file name       = "RESULTS/UniformFlowSA_MatrixDissipation.hsol"
+
+Discretization nodes    = Gauss
+Inviscid discretization = standard
+averaging               = standard
+riemann solver          = matrix dissipation
+
+#define boundary left
+   type = periodic
+   coupled boundary = right
+#end
+
+#define boundary right
+   type = periodic
+   coupled boundary = left
+#end
+
+#define boundary front
+   type = periodic
+   coupled boundary = back
+#end
+
+#define boundary back
+   type = periodic
+   coupled boundary = front
+#end
+
+#define boundary bottom
+   type = periodic
+   coupled boundary = top
+#end
+
+#define boundary top
+   type = periodic
+   coupled boundary = bottom
+#end
