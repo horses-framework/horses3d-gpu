@@ -44,6 +44,7 @@ module GenericLinSolverClass
       procedure :: GetXValue
       procedure :: GetX
       procedure :: destroy
+      procedure :: DestroyJacobian
       procedure :: SetOperatorDt
       procedure :: ReSetOperatorDt
       procedure :: AssemblyRHS
@@ -215,8 +216,23 @@ contains
       implicit none
       class(GenericLinSolver_t), intent(inout) :: this
       
+      call this % DestroyJacobian
       write(STD_OUT,*) 'WARNING :: destroy not implemented for desired linear solver'
    end subroutine destroy
+!
+!///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+!  Destructs and deallocates the Jacobian computer (allocated in construct). To be called by the
+!  destroy procedures of the linear solvers.
+   subroutine DestroyJacobian(this)
+      implicit none
+      class(GenericLinSolver_t), intent(inout) :: this
+      
+      if ( allocated(this % Jacobian) ) then
+         call this % Jacobian % Destruct
+         deallocate(this % Jacobian)
+      end if
+   end subroutine DestroyJacobian
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !

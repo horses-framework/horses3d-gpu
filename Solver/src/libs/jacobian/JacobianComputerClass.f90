@@ -243,8 +243,10 @@ module JacobianComputerClass
          class(JacobianComputer_t), intent(inout) :: this
          !---------------------------------------------------
          
-         deallocate (this % ndofelm)
-         deallocate (this % firstIdx)
+         if ( allocated(this % ndofelm  ) ) deallocate (this % ndofelm  )
+         if ( allocated(this % firstIdx ) ) deallocate (this % firstIdx )
+         if ( allocated(this % ndofelm_l) ) deallocate (this % ndofelm_l)
+         if ( allocated(this % globIDs_l) ) deallocate (this % globIDs_l)
          
       end subroutine Jacobian_Destruct
 !

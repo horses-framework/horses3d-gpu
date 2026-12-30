@@ -1,0 +1,187 @@
+name: MMS convergence
+
+# Manufactured-solution convergence study of the Navier-Stokes (NS, horses3d.ns) and
+# multiphase (MU, horses3d.mu) solvers, run by hand from the Actions tab or with
+# gh workflow run mms.yml --ref <branch>. See Solver/test/MMS/README.md.
+#
+# By default it runs the default sweep of each selected case in Solver/test/MMS/sweeps.json,
+# the same runs as python3 Solver/test/MMS/run.py CASE. Each run, one polynomial order on one
+# mesh, has its own job and so its own 6-hour limit; for each case, the largest mesh and the
+# highest order are listed first. A final job per case merges its runs, compares the errors
+# with the references and draws the convergence plot. The solver is built with gfortran,
+# without OpenMP and without OpenACC.
+
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: Equation set
+        type: choice
+        options: [all, NS, MU]
+        default: all
+      P:
+        description: Polynomial orders, e.g. "2 3", instead of those of the default sweep of each case
+        default: ""
+      meshes:
+        description: Elements per side of the cube meshes, e.g. "4 8", instead of those of the default sweep of each case
+        default: ""
+      set:
+        description: Control file changes for every selected case, e.g. "Reynolds number = 100; Riemann solver = Roe" with case NS
+        default: ""
+      check:
+        description: Also compare the errors with reference.csv (committed control files only); a failed run always fails
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  SET: ${{ inputs.set }}
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.lists.outputs.cases }}
+      runs: ${{ steps.lists.outputs.runs }}
+      sweeps: ${{ steps.lists.outputs.sweeps }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: Solver/test/MMS/sweeps.json
+          sparse-checkout-cone-mode: false
+
+      - id: lists
+        env:
+          CASE: ${{ inputs.case }}
+          P: ${{ inputs.P }}
+          MESHES: ${{ inputs.meshes }}
+        run: |
+          # Orders and meshes separated by spaces or commas; empty for those of the default sweep
+          set -f
+          P=$(echo ${P//,/ }); MESHES=$(echo ${MESHES//,/ })
+          for n in $P $MESHES; do
+            [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "::error::P and meshes must be positive integers, not '$n'"; exit 1; }
+          done
+          # The cases, the orders and meshes of each, and one job per run: per case, the largest
+          # mesh and the highest order first
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os
+          sweeps = json.load(open("Solver/test/MMS/sweeps.json"))
+          cases = ["NS", "MU"] if os.environ["CASE"] == "all" else [os.environ["CASE"]]
+          lists, runs = {}, []
+          for case in cases:
+              default = sweeps.get(case, sweeps["default"])
+              P = sorted({int(p) for p in os.environ["P"].split()} or set(default["P"]))
+              meshes = sorted({int(n) for n in os.environ["MESHES"].split()} or set(default["meshes"]))
+              lists[case] = {"P": " ".join(map(str, P)), "meshes": " ".join(map(str, meshes))}
+              runs += [{"case": case, "N": n, "P": p} for n in reversed(meshes) for p in reversed(P)]
+          print("cases=" + json.dumps(cases))
+          print("sweeps=" + json.dumps(lists))
+          print("runs=" + json.dumps(runs))
+          EOF
+
+  run:
+    name: ${{ matrix.case }} P=${{ matrix.P }} N=${{ matrix.N }}
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.runs) }}
+    env:
+      CASE: ${{ matrix.case }}
+      ORDER: ${{ matrix.P }}
+      MESH: ${{ matrix.N }}
+      CHECK: ${{ inputs.check }}
+      ENABLE_THREADS: "NO"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Gmsh and SymPy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglu1-mesa libgl1 libxcursor1 libxft2 libxinerama1 libfontconfig1
+          pip install sympy==1.14.0 gmsh==4.15.2
+
+      - name: Build HORSES3D
+        working-directory: Solver
+        run: |
+          solver=$(python3 -c "import sys; sys.path.insert(0, 'test/MMS'); from generate import CASES; print(CASES['$CASE'][1])")
+          gfortran --version | head -1
+          ./configure
+          make $solver COMPILER=gfortran MODE=RELEASE COMM=SEQUENTIAL ENABLE_THREADS=NO WITH_METIS=NO
+
+      - name: Run
+        run: |
+          args=(--P $ORDER --meshes $MESH)
+          if [ -n "$SET" ]; then args+=(--set "$SET"); fi
+          if [ "$CHECK" = "true" ]; then args+=(--check); fi
+          python3 Solver/test/MMS/run.py "$CASE" "${args[@]}"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: run-${{ matrix.case }}-P${{ matrix.P }}-N${{ matrix.N }}
+          path: |
+            Solver/test/MMS/${{ matrix.case }}/errors.csv
+            Solver/test/MMS/${{ matrix.case }}/CONTROL/
+            Solver/test/MMS/${{ matrix.case }}/SETUP/make.log
+            Solver/test/MMS/${{ matrix.case }}/SETUP/ProblemFile.f90
+
+  report:
+    name: Report ${{ matrix.case }}
+    needs: [setup, run]
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.setup.outputs.cases) }}
+    env:
+      CASE: ${{ matrix.case }}
+      P: ${{ fromJSON(needs.setup.outputs.sweeps)[matrix.case].P }}
+      MESHES: ${{ fromJSON(needs.setup.outputs.sweeps)[matrix.case].meshes }}
+      CHECK: ${{ inputs.check }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python packages
+        run: pip install sympy==1.14.0 matplotlib
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: run-${{ matrix.case }}-P*
+          path: runs
+
+      - name: Merge, report and plot
+        run: |
+          # A single artifact is extracted into runs/ itself, several into runs/<name>/
+          shopt -s globstar nullglob
+          csvs=(runs/**/errors.csv)
+          if [ ${#csvs[@]} -eq 0 ]; then echo "::error::No errors.csv from the run jobs of $CASE"; exit 1; fi
+          args=(--P $P --meshes $MESHES --merge "${csvs[@]}")
+          if [ -n "$SET" ]; then args+=(--set "$SET"); fi
+          if [ "$CHECK" = "true" ]; then args+=(--check); fi
+          # Runs without a result or a failed check fail the job, after the plot and the files are saved
+          status=0
+          python3 Solver/test/MMS/run.py "$CASE" "${args[@]}" || status=$?
+          python3 Solver/test/MMS/plot.py "$CASE"
+          cp Solver/test/MMS/$CASE/errors.csv Solver/test/MMS/$CASE/convergence.png runs/
+          exit $status
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mms-${{ matrix.case }}
+          path: runs/

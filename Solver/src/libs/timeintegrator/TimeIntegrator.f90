@@ -18,13 +18,13 @@
       USE Physics
       USE ExplicitMethods
       USE IMEXMethods
-      use AutosaveClass                   , only: Autosave_t, AUTOSAVE_BY_TIME
+      use AutosaveClass                   , only: Autosave_t, AutosaveLambVector_t, AUTOSAVE_BY_TIME
       use StopwatchClass
       use MPI_Process_Info
       use TimeIntegratorDefinitions
       use MonitorsClass
       use ParticlesClass
-      use Utilities                       , only: ToLower, AlmostEqual
+      use Utilities                       , only: ToLower, AlmostEqual, ContainsNaN
       use FileReadingUtilities            , only: getFileName
       use ProblemFileFunctions            , only: UserDefinedPeriodicOperation_f
       use pAdaptationClass                , only: pAdaptation_t, ADAPT_DYNAMIC_TIME, ADAPT_STATIC, getAdaptationType
@@ -48,8 +48,10 @@
          INTEGER                                :: initial_iter, numTimeSteps, outputInterval, iter
          REAL(KIND=RP)                          :: dt, tolerance, cfl, dcfl
          LOGICAL                                :: Compute_dt                    ! Is st computed from an inputted CFL number?
+         logical                                :: nanDetected = .false.
          type(Autosave_t)                       :: autosave
          class(pAdaptation_t), allocatable      :: pAdaptator
+         type(AutosaveLambVector_t)             :: lambSave
          type(MultiTauEstim_t)                  :: TauEstimator
          character(len=LINE_LENGTH)             :: integration_method
          integer                                :: RKStep_key
@@ -103,6 +105,9 @@
          logical                               :: limit
          real(RP)                              :: limiter_minimum
          integer                               :: adaptationType  ! 0 for Truncation Error and 1 for Reinforcement Learning (VI algorithm)
+         character(len=LINE_LENGTH)            :: simulationType
+         logical                               :: imexStepChanges
+         real(RP)                              :: nStepsToFinal
 !
 !        ----------------------------------------------------------------------------------
 !        Set time-stepping variables
@@ -219,7 +224,9 @@
 !        Integrator-dependent initializations
 !        ------------------------------------
 !
-         SELECT CASE (controlVariables % StringValueForKey("simulation type",LINE_LENGTH))
+         simulationType = controlVariables % StringValueForKey("simulation type",LINE_LENGTH)
+         call toLower(simulationType)
+         SELECT CASE (simulationType)
             CASE ('time-accurate')
                IF (controlVariables % containsKey("final time")) THEN
                   self % tFinal         = controlVariables % doublePrecisionValueForKey("final time")
@@ -227,6 +234,14 @@
                   self % tFinal         = huge(self % tFinal)
 !~                  error stop '"final time" keyword must be specified for time-accurate integrators'
                ENDIF
+!              Check that the final time is bigger than the initial time
+               if ( self % tFinal .lt. initial_time ) then
+                  if ( MPI_Process % isRoot ) then
+                     write(STD_OUT,'(A,ES12.5,A,ES12.5,A)') "*** ERROR: Final time (", self % tFinal, &
+                          ") is earlier than the initial/restart time (", initial_time, ")."
+                  end if
+                  error stop
+               end if
                self % integratorType = TIME_ACCURATE
             CASE DEFAULT ! Using 'steady-state' even if not specified in input file
                self % integratorType = STEADY_STATE
@@ -248,9 +263,45 @@
                error stop 'Adaptation type not recognized'
          end select
          call self % pAdaptator % construct (controlVariables, initial_time)      ! If not requested, the constructor returns doing nothing
+!
+!        File probes ("#define probe file") store element IDs and Lagrange weights
+!        for the initial polynomial orders, and they are not rebuilt after an
+!        adaptation, so the two features cannot be combined yet.
+!        --------------------------------------------------------------------------
+         if ( self % pAdaptator % Constructed .and. sem % monitors % no_of_fileProbes > 0 ) then
+            error stop "'#define probe file' cannot be used together with p-adaptation"
+         end if
+         call sem % monitors % CheckFileProbeGradients()
          call surfacesMesh % autosaveConfig (controlVariables, initial_time)      ! If not requested, the procedure returns only setting not save values
 
          call self % TauEstimator % construct(controlVariables, sem)
+
+         call self % lambSave % Configure(controlVariables, initial_time)
+
+!        The IMEX matrix is factorized for the first dt only, so nothing may change or shorten the step (see CorrectDt)
+         if ( self % integration_method == IMEX_SOLVER ) then
+            imexStepChanges = self % Compute_dt                                           .or. &
+                              self % autosave % mode           == AUTOSAVE_BY_TIME        .or. &
+                              surfacesMesh % autosave % mode   == AUTOSAVE_BY_TIME        .or. &
+                              self % lambSave % mode           == AUTOSAVE_BY_TIME        .or. &
+                              self % pAdaptator % adaptation_mode == ADAPT_DYNAMIC_TIME
+            if ( (.not. imexStepChanges) .and. (self % integratorType == TIME_ACCURATE) &
+                                         .and. (self % tFinal < huge(self % tFinal)) ) then
+               nStepsToFinal = (self % tFinal - initial_time) / self % dt
+               imexStepChanges = .not. AlmostEqual(nStepsToFinal, anint(nStepsToFinal), 1.0e-10_RP)
+            end if
+
+            if ( imexStepChanges ) then
+               if ( MPI_Process % isRoot ) then
+                  write(STD_OUT,'(A)') '*** ERROR: IMEX can only be used with a fixed time step. It requires:'
+                  write(STD_OUT,'(A)') '***    - "dt", without "cfl"'
+                  write(STD_OUT,'(A)') '***    - "autosave mode = iteration", and no time-based surface or Lamb vector saves'
+                  write(STD_OUT,'(A)') '***    - no time-based p-adaptation'
+                  write(STD_OUT,'(A)') '***    - "final time" - initial/restart time to be a multiple of "dt"'
+               end if
+               error stop
+            end if
+         end if
 
          if (.not. MPI_Process % isRoot ) return
 
@@ -297,6 +348,8 @@
 
          write(STD_OUT,'(30X,A,A28,L)') "->" , "Derivative after timestep: ", CTD_AFTER_STEPS
 
+         call sem % monitors % WritePostProcessingSummary()
+
       END SUBROUTINE constructTimeIntegrator
 !
 !     ////////////////////////////////////////////////////////////////////////////////////////
@@ -337,12 +390,15 @@
       real(kind=RP)        :: FMGres    ! Target residual for FMG solver
       REAL(KIND=RP)        :: maxResidual(NCONS)
       type(FASMultigrid_t) :: FMGSolver ! FAS multigrid solver for Full-Multigrid (FMG) initialization
+      logical              :: nanStop
 
 !     Initializations
 !     ---------------
 
       sem  % numberOfTimeSteps = self % initial_iter
+      self % nanDetected = .false.
       if (.not. self % Compute_dt) monitors % dt_restriction = DT_FIXED
+      nanStop = .false.
 
 !     Measure solver time
 !     -------------------
@@ -382,7 +438,9 @@
 !              Lower the residual to 0.1 * truncation error threshold
 !              -> See Kompenhans et al. "Adaptation strategies for high order discontinuous Galerkin methods based on Tau-estimation." Journal of Computational Physics 306 (2016): 216-236.
 !              ------------------------------------------------------
-               call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, self % pAdaptator % reqTE*0.1_RP)
+               call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, &
+                                     self % pAdaptator % reqTE*0.1_RP, nanStop=nanStop )
+               if (nanStop) exit
             end if
 
             call self % pAdaptator % pAdapt(sem,sem  % numberOfTimeSteps, self % time, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, controlVariables)
@@ -393,7 +451,9 @@
 
 !     Finish time integration
 !     -----------------------
-      call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated )
+      if (.not. nanStop) call IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, &
+                                               ComputeTimeDerivativeIsolated, nanStop=nanStop )
+      self % nanDetected = nanStop
 
 !     Measure solver time
 !     -------------------
@@ -408,7 +468,7 @@
 !  -> If "tolerance" is provided, the value in controlVariables is ignored.
 !     This is only relevant for STEADY_STATE computations.
 !  ------------------------------------------------------------------------
-   subroutine IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, tolerance, CTD_linear, CTD_nonlinear)
+   subroutine IntegrateInTime( self, sem, controlVariables, monitors, ComputeTimeDerivative, ComputeTimeDerivativeIsolated, tolerance, CTD_linear, CTD_nonlinear, nanStop)
 
       use BDFTimeIntegrator
       use FASMultigridClass
@@ -445,12 +505,14 @@
       real(kind=RP), optional, intent(in)          :: tolerance   !< ? tolerance to integrate down to
       procedure(ComputeTimeDerivative_f), optional :: CTD_linear
       procedure(ComputeTimeDerivative_f), optional :: CTD_nonlinear
+      logical, optional, intent(out)               :: nanStop
 !
 !     ---------------
 !     Local variables
 !     ---------------
 !
       real(kind=RP)                 :: Tol                                 ! Tolerance used for STEADY_STATE computations
+      logical                       :: initialNaN                          ! NaN in the residuals before the first time step
       REAL(KIND=RP)                 :: t
       REAL(KIND=RP)                 :: maxResidual(NCONS)
       REAL(KIND=RP)                 :: dt
@@ -480,6 +542,7 @@
 !     Initializations
 !     ---------------
 !
+      if (present(nanStop)) nanStop = .false.
       if (present(tolerance)) then
          Tol = tolerance
       else
@@ -489,7 +552,14 @@
       t = self % time
 
 #if defined(NAVIERSTOKES)
-      if( .not. sem % mesh % IBM % active ) call Initialize_WallConnection(controlVariables, sem % mesh)
+      if( .not. sem % mesh % IBM % active ) then
+         call Initialize_WallConnection(controlVariables, sem % mesh)
+!        The friction-velocity vector is only computed from the resolved velocity gradient
+!        (getU_tauInSurfaces), which is skipped when wall functions are active
+         if ( useWallFunc .and. surfacesMesh % active .and. surfacesMesh % saveUtauVector ) then
+            error stop "'surface save utau vector' is not supported together with wall functions"
+         end if
+      end if
       if (useTrip) call randomTrip % construct(sem % mesh, controlVariables)
       call initializeChannel(controlVariables)
 #endif
@@ -544,8 +614,27 @@
       if( sem % mesh % IBM % active ) call sem % mesh % IBM % SemiImplicitCorrection( sem % mesh % elements, dt )
       maxResidual       = ComputeMaxResiduals(sem % mesh)
       sem % maxResidual = maxval(maxResidual)
+#if defined(NAVIERSTOKES)
+      call SC_UpdateHostArtificialDiss(sem % mesh)   ! SVV dissipation to the host, for the monitors
+#endif
       call Monitors % UpdateValues( sem % mesh, t, sem % numberOfTimeSteps, maxResidual, .false., dt )
       call self % Display(sem % mesh, monitors, sem  % numberOfTimeSteps)
+!
+!     NaN in the initial residuals (e.g. a corrupt restart file): do not even start the time loop
+!     ------------------------------------------------------------------------------------------
+      initialNaN = ContainsNaN(maxResidual)
+      if ( initialNaN ) then
+         if (present(nanStop)) nanStop = .true.
+         if (MPI_Process % isRoot) then
+            write(STD_OUT,'(/,A)') "   *** NaN detected in the initial residuals. Stopping the simulation."
+         end if
+!        (the flush after the time loop is skipped when k = 0)
+         if ( sem % numberOfTimeSteps == 0 ) then
+            call Stopwatch % Pause("Solver")
+            call Monitors % WriteToFile(sem % mesh, force = .true.)
+            call Stopwatch % Start("Solver")
+         end if
+      end if
 
       if (self % pAdaptator % adaptation_mode    == ADAPT_DYNAMIC_TIME .and. &
           self % pAdaptator % nextAdaptationTime == self % time) then
@@ -611,6 +700,7 @@
 !     ----------------
 !
       DO k = sem  % numberOfTimeSteps, self % initial_iter + self % numTimeSteps-1
+         if ( initialNaN ) exit
 
 !
 !        CFL-bounded time step
@@ -726,7 +816,29 @@
 !
 !        Update monitors
 !        ---------------
+#if defined(NAVIERSTOKES)
+         call SC_UpdateHostArtificialDiss(sem % mesh)   ! SVV dissipation to the host, for the monitors
+#endif
          call Monitors % UpdateValues( sem % mesh, t, k+1, maxResidual, self% autosave% Autosave(k+1), dt )
+!
+!        Stop the simulation if any residual is NaN
+!        (maxResidual is already on the host and identical in all MPI ranks, so no extra cost/communication)
+!        -------------------------------------------------------------------------------------------------
+         if ( ContainsNaN(maxResidual) ) then
+            if (present(nanStop)) nanStop = .true.
+            call self % Display(sem % mesh, monitors, k+1)
+            if (MPI_Process % isRoot) then
+               write(STD_OUT,'(/,A,I0,A,ES10.3,A)') "   *** NaN detected in the residuals at iteration ",k+1," (t = ", t, ")"
+               write(STD_OUT,'(A)') "   *** Stopping the simulation."
+            end if
+            sem % numberOfTimeSteps = k + 1
+            if (k == 0) then
+               call Stopwatch % Pause("Solver")
+               call Monitors % WriteToFile(sem % mesh, force = .true.)
+               call Stopwatch % Start("Solver")
+            end if
+            exit
+         end if
 !
 !        Exit if the target is reached
 !        -----------------------------
@@ -793,6 +905,12 @@
                call sem % particles % ExportToVTK ( k+1, monitors % solution_file )
             end if
 #endif
+         end if
+         ! Lamb vector autosave
+         if ( self % lambsave % Autosave(k+1) ) then
+            call Stopwatch % Pause("Solver")
+            call sem % mesh % SaveLambVector(k+1,t,SolutionFileName, controlVariables)
+            call Stopwatch % Start("Solver")
          end if
 !
 !        Save surfaces solution
@@ -966,8 +1084,9 @@
       integer, parameter :: DO_NOTHING  = 0
       integer, parameter :: AUTOSAVE    = 1
       integer, parameter :: ADAPT       = 2
-      integer, parameter :: SURFSAVE     = 3
-      integer, parameter :: DONT_KNOW   = 4
+      integer, parameter :: SURFSAVE    = 3
+      integer, parameter :: LAMBSAVE    = 4
+      integer, parameter :: DONT_KNOW   = 5
       integer, save :: next_time_will = DONT_KNOW
       !----------------------------------------------------------
 
@@ -977,6 +1096,7 @@
       self % pAdaptator % performPAdaptationT = .FALSE.
       self % autosave   % performAutosave = .FALSE.
       surfacesMesh % autosave % performAutosave = .FALSE.
+      self % lambsave   % performAutosave = .FALSE.
       dt_out = dt_in
 
 !
@@ -1012,8 +1132,13 @@
                   surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
                end if
 
+               if ( AlmostEqual(self % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               end if
+
                self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
-               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime],1)
+               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
             end if
 
          case (ADAPT)
@@ -1032,8 +1157,13 @@
                   surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave%time_interval
                end if
 
+               if ( AlmostEqual(self % pAdaptator % nextAdaptationTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               end if
+
                self % pAdaptator % nextAdaptationTime = self % pAdaptator % nextAdaptationTime + self % pAdaptator % time_interval
-               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime],1)
+               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
             end if
 
          case (SURFSAVE)
@@ -1052,17 +1182,48 @@
                   self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
                end if
 
+               if ( AlmostEqual(surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime) ) then
+                  self % lambsave % performAutosave = .TRUE.
+                  self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               end if
+
                surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
-               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime],1)
+               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
+            end if
+
+         case (LAMBSAVE)
+
+            if ( self % lambsave % nextAutosaveTime < (t + dt_out) ) then
+               dt_out = self % lambsave % nextAutosaveTime - t
+               self % lambsave % performAutosave = .TRUE.
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, self % autosave % nextAutosaveTime) ) then
+                  self % autosave % performAutosave = .TRUE.
+                  self % autosave % nextAutosaveTime = self % autosave % nextAutosaveTime + self % autosave % time_interval
+               end if
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime) ) then
+                  self % pAdaptator % performPAdaptationT = .TRUE.
+                  self % pAdaptator % nextAdaptationTime = self % pAdaptator % nextAdaptationTime + self % pAdaptator % time_interval
+               end if
+
+               if ( AlmostEqual(self % lambsave % nextAutosaveTime, surfacesMesh % autosave % nextAutosaveTime) ) then
+                  surfacesMesh % autosave % performAutosave = .TRUE.
+                  surfacesMesh % autosave % nextAutosaveTime = surfacesMesh % autosave % nextAutosaveTime + surfacesMesh % autosave % time_interval
+               end if
+
+               self % lambsave % nextAutosaveTime = self % lambsave % nextAutosaveTime + self % lambsave % time_interval
+               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
             end if
 
          case (DONT_KNOW)
 
             if (  self % pAdaptator % adaptation_mode == ADAPT_DYNAMIC_TIME .or. &
                   surfacesMesh % autosave % mode      == AUTOSAVE_BY_TIME .or. &
-                  self % autosave % mode              == AUTOSAVE_BY_TIME) then
+                  self % autosave % mode              == AUTOSAVE_BY_TIME .or. &
+                  self % lambsave % mode              == AUTOSAVE_BY_TIME) then
 
-               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime],1)
+               next_time_will = minloc([self % autosave % nextAutosaveTime, self % pAdaptator % nextAdaptationTime, surfacesMesh % autosave % nextAutosaveTime, self % lambsave % nextAutosaveTime],1)
                dt_temp = self % CorrectDt (t, dt_out)
                dt_out  = dt_temp
             else

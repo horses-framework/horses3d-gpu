@@ -613,6 +613,8 @@ module PetscSolverClass
       call CheckPetscErr(ierr2,'error in VecDestroy b')
       call CheckPetscErr(ierr3,'error in KSPDestroy')
       call CheckPetscErr(ierr4,'error in PetscFinalize')
+
+      call this % DestroyJacobian
 #else
       error stop ':: PETSc is not linked correctly'
 #endif

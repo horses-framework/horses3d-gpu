@@ -52,6 +52,8 @@ module SolutionFile
    public      :: getSolutionFileArrayDimensions, getSolutionFileReferenceValues
    public      :: getSolutionFileNodeType, getSolutionFileTimeAndIteration
    public      :: putSolutionFileInReadDataMode, putSolutionFileInWriteDataMode
+   public      :: getStatsFileLayout
+   public      :: getSolutionFileNoOfLESVars, NO_OF_LES_VARS, NO_OF_LES_VARS_OLD
    
    public      :: POS_FILETYPE
 !
@@ -66,6 +68,12 @@ module SolutionFile
    integer, parameter      :: ZONE_SOLUTION_AND_DOT_FILE             = 7
    integer, parameter      :: SOLUTION_AND_SENSOR_FILE               = 8
    integer, parameter      :: SOLUTION_AND_GRADIENTS_AND_SENSOR_FILE = 9
+!
+!  LES block of the solution files ("save les with solution"), stored last for each element:
+!  mu (total viscosity), mu_sgs and L_s (SGS length scale). Older files store only mu and mu_sgs.
+!  ---------------------------------------------------------------------------------------------
+   integer, parameter      :: NO_OF_LES_VARS     = 3
+   integer, parameter      :: NO_OF_LES_VARS_OLD = 2
 
    integer, parameter      :: SOLFILE_STR_LEN = 128
    integer, parameter      :: END_OF_FILE    = 99
@@ -596,7 +604,7 @@ module SolutionFile
          implicit none
          integer, intent(in)           :: fid
          integer, intent(out)          :: N(:)
-         integer, intent(in), optional :: pos
+         integer(kind=AddrInt), intent(in), optional :: pos
 !
 !        ---------------
 !        Local variables
@@ -622,5 +630,157 @@ module SolutionFile
          read(fid) N
 
       end subroutine getSolutionFileArrayDimensions
+!
+!//////////////////////////////////////////////////////////////////////////////////////////////////////
+!
+      subroutine getStatsFileLayout(fileName, nReynolds, nCons, nFavre, nGrad, nSGS, hasReynolds, hasFavre, hasGradients, hasSGS)
+!
+!        **********************************************************************
+!        Detect which blocks a statistics file stores for each element:
+!           [Reynolds (nReynolds)] [Q (nCons)] [Favre (nFavre)] [3 x gradients (nGrad)] [SGS (nSGS)]
+!        Only Q is always present. The first array of each element carries the
+!        array header, so its leading dimension tells whether the Reynolds block
+!        is there. The optional trailing blocks are found from the position of
+!        the second element header (or from the file size for one element).
+!        **********************************************************************
+!
+         implicit none
+         character(len=*), intent(in)  :: fileName
+         integer,          intent(in)  :: nReynolds, nCons, nFavre, nGrad, nSGS
+         logical,          intent(out) :: hasReynolds, hasFavre, hasGradients, hasSGS
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer                :: fid, no_of_elements, i, ndim
+         integer                :: N(4), Nnext(4)
+         integer                :: nExtra(8)
+         logical                :: extraFavre(8), extraGrads(8), extraSGS(8), found
+         integer(kind=AddrInt)  :: Npts, posAfterQ, posNext, fsize, remaining
+
+         no_of_elements = getSolutionFileNoOfElements(fileName)
+         fid = putSolutionFileInReadDataMode(fileName)
+         call getSolutionFileArrayDimensions(fid, N, pos=int(POS_INIT_DATA, kind=AddrInt))
+
+         if ( N(1) .eq. nReynolds ) then
+            hasReynolds = .true.
+         else if ( N(1) .eq. nCons ) then
+            hasReynolds = .false.
+         else
+            write(STD_OUT,'(A,I0,A)') "Statistics file: unexpected number of variables in the first array (", N(1), ")."
+            errorMessage(STD_OUT)
+            error stop
+         end if
+
+         Npts = int(N(2),AddrInt) * int(N(3),AddrInt) * int(N(4),AddrInt)
+         posAfterQ = POS_INIT_DATA + 5_AddrInt*SIZEOF_INT &
+                   + (merge(nReynolds, 0, hasReynolds) + nCons) * Npts * SIZEOF_RP
+
+!        All the combinations of the optional trailing blocks (Favre, gradients, SGS)
+         do i = 1, size(nExtra)
+            extraFavre(i) = btest(i-1, 0)
+            extraGrads(i) = btest(i-1, 1)
+            extraSGS(i)   = btest(i-1, 2)
+            nExtra(i)     = merge(nFavre, 0, extraFavre(i)) + merge(3*nGrad, 0, extraGrads(i)) + merge(nSGS, 0, extraSGS(i))
+         end do
+
+         inquire(unit=fid, size=fsize)
+!        Data after Q up to the end-of-file terminator written by SealSolutionFile (one-element files)
+         remaining = fsize - SIZEOF_INT - (posAfterQ - 1_AddrInt)
+
+         found = .false.
+         do i = 1, size(nExtra)
+            if ( no_of_elements .eq. 1 ) then
+               found = ( remaining .eq. nExtra(i) * Npts * SIZEOF_RP )
+            else
+!              The next element header must be [4, nvars, Nx+1, Ny+1, Nz+1], with the same number of variables
+               posNext = posAfterQ + nExtra(i) * Npts * SIZEOF_RP
+               if ( posNext + 5_AddrInt*SIZEOF_INT - 1_AddrInt .gt. fsize ) cycle
+               read(fid, pos=posNext) ndim
+               if ( ndim .ne. 4 ) cycle
+               read(fid) Nnext
+               found = ( Nnext(1) .eq. N(1) ) .and. all( Nnext(2:4) .ge. 1 )
+            end if
+            if ( found ) then
+               hasFavre     = extraFavre(i)
+               hasGradients = extraGrads(i)
+               hasSGS       = extraSGS(i)
+               exit
+            end if
+         end do
+         close(fid)
+
+         if ( .not. found ) then
+            write(STD_OUT,'(A,A,A)') 'Could not determine the layout of the statistics file "', trim(fileName), '".'
+            errorMessage(STD_OUT)
+            error stop
+         end if
+
+      end subroutine getStatsFileLayout
+
+!
+!/////////////////////////////////////////////////////////////////////////////////////////
+!
+      integer function getSolutionFileNoOfLESVars(fileName, nPerNode, nPerElement) result(nLES)
+!
+!        **********************************************************************
+!        Number of values per node of the LES block ("save les with solution")
+!        of a solution file, which the file type does not record. Each element
+!        stores: [nPerNode values per node (Q, gradients)] [nPerElement values
+!        (sensor)] [LES block: 0, NO_OF_LES_VARS_OLD or NO_OF_LES_VARS per node].
+!        It is found from the position of the second element header (or from
+!        the file size for one element), as in getStatsFileLayout. Returns -1
+!        if no candidate matches (the caller decides whether that is an error).
+!        **********************************************************************
+!
+         implicit none
+         character(len=*), intent(in)  :: fileName
+         integer,          intent(in)  :: nPerNode, nPerElement
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer, parameter     :: candidates(3) = [0, NO_OF_LES_VARS_OLD, NO_OF_LES_VARS]
+         integer                :: fid, no_of_elements, i, ndim
+         integer                :: N(4), Nnext(4)
+         logical                :: found
+         integer(kind=AddrInt)  :: Npts, posAfterKnown, posNext, fsize, remaining
+
+         no_of_elements = getSolutionFileNoOfElements(fileName)
+         fid = putSolutionFileInReadDataMode(fileName)
+         call getSolutionFileArrayDimensions(fid, N, pos=int(POS_INIT_DATA, kind=AddrInt))
+
+         Npts = int(N(2),AddrInt) * int(N(3),AddrInt) * int(N(4),AddrInt)
+         posAfterKnown = POS_INIT_DATA + 5_AddrInt*SIZEOF_INT &
+                       + (int(nPerNode,AddrInt) * Npts + int(nPerElement,AddrInt)) * SIZEOF_RP
+
+         inquire(unit=fid, size=fsize)
+!        Data after the known blocks up to the end-of-file terminator written by SealSolutionFile (one-element files)
+         remaining = fsize - SIZEOF_INT - (posAfterKnown - 1_AddrInt)
+
+         nLES  = -1
+         found = .false.
+         do i = 1, size(candidates)
+            if ( no_of_elements .eq. 1 ) then
+               found = ( remaining .eq. candidates(i) * Npts * SIZEOF_RP )
+            else
+!              The next element header must be [4, nvars, Nx+1, Ny+1, Nz+1], with the same number of variables
+               posNext = posAfterKnown + candidates(i) * Npts * SIZEOF_RP
+               if ( posNext + 5_AddrInt*SIZEOF_INT - 1_AddrInt .gt. fsize ) cycle
+               read(fid, pos=posNext) ndim
+               if ( ndim .ne. 4 ) cycle
+               read(fid) Nnext
+               found = ( Nnext(1) .eq. N(1) ) .and. all( Nnext(2:4) .ge. 1 )
+            end if
+            if ( found ) then
+               nLES = candidates(i)
+               exit
+            end if
+         end do
+         close(fid)
+
+      end function getSolutionFileNoOfLESVars
 
 end module SolutionFile

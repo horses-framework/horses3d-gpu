@@ -237,7 +237,6 @@ module SpatialDiscretization
          INTEGER                 :: k, eID, fID, i, j, iFace, ierr
          real(kind=RP)           :: sqrtRho, invMa2, jacobian
          class(Element), pointer :: e
-         logical                 :: set_mu   
          real(RP) :: cs_1, cs_2, Qclip
 
 !$omp parallel shared(mesh, time)
@@ -311,8 +310,6 @@ module SpatialDiscretization
 !        Get concentration (lifted) gradients (also prolong to faces)
 !        ------------------------------------------------------------
 !
-         set_mu = .false.
-         call HexMesh_ComputeLocalGradientCH(mesh, set_mu)
          ! This is chGradientVariables in master but it is not used here - dummy input
          call CHDiscretization % ComputeGradient(NCOMP, NCOMP, mesh, time, mGradientVariables) 
 !
@@ -447,9 +444,6 @@ module SpatialDiscretization
 !           Get concentration (lifted) gradients (also prolong to faces)
 !           ------------------------------------------------------------
 !
-            !set_mu is always false for CH
-            set_mu = .false.
-            call HexMesh_ComputeLocalGradientCH(mesh, set_mu)
             ! This is chGradientVariables in master but it is not used here - dummy input
             call CHDiscretization % ComputeGradient(NCOMP, NCOMP, mesh, time, mGradientVariables)
 !
@@ -601,9 +595,10 @@ endif
 !        Compute local entropy variables gradient
 !        ----------------------------------------
 !
-         !set_mu is always true for MU
-         set_mu = .true.
-         call HexMesh_ComputeLocalGradientMU(mesh, set_mu)
+!        The non-conservative terms below use the local (not lifted) gradients,
+!        so the local gradients and the lifting are computed separately here
+!        ----------------------------------------------------------------------
+         call ViscousDiscretization % ComputeLocalGradients(NCONS, NCONS, mesh)
 !
 !        --------------------
 !        Update MPI Gradients
@@ -716,9 +711,6 @@ endif
 !           Get concentration (lifted) gradients (also prolong to faces)
 !           ------------------------------------------------------------
 !
-            !set_mu is always false for CH
-            set_mu = .false.
-            call HexMesh_ComputeLocalGradientCH(mesh, set_mu)
             ! This is chGradientVariables in master but it is not used here - dummy input
             call CHDiscretization % ComputeGradient(NCOMP, NCOMP, mesh, time, mGradientVariables)
 !
@@ -840,10 +832,6 @@ endif
                                                                               + sqrtRho * dimensionless % invFr2 * dimensionless % gravity_dir(2)
                mesh % elements(eID) % storage % QDot(IMSQRHOW,i,j,k) = mesh % elements(eID) % storage % QDot(IMSQRHOW,i,j,k) & 
                                                                               + sqrtRho * dimensionless % invFr2 * dimensionless % gravity_dir(3)
-!
-!            + Add user defined source terms
-             !  call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, e % storage % S_NS(:,i,j,k), thermodynamics, dimensionless, refValues, multiphase)
-             !  e % storage % QDot(:,i,j,k) = e % storage % QDot(:,i,j,k) + e % storage % S_NS(:,i,j,k) / [1.0_RP,sqrtRho,sqrtRho,sqrtRho,1.0_RP]
 
             end do         ; end do          ; end do 
          end do
@@ -924,6 +912,23 @@ endif
 !           Add source term
 !           ***************
 !The scale with sqrtRho is done in the subroutines, not done againg here
+#ifndef _OPENACC
+!        The user source term is a host routine of the problem file library, so it is only
+!        called in CPU builds. Its momentum is scaled with 1/sqrt(rho), as in legacy.
+!$omp do schedule(runtime) private(i,j,k,Source,invSqrtRho)
+         do eID = 1, mesh % no_of_elements
+            associate ( e => mesh % elements(eID) )
+            do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
+               Source = 0.0_RP
+               call UserDefinedSourceTermNS(e % geom % x(:,i,j,k), e % storage % Q(:,i,j,k), t, Source, &
+                                            thermodynamics, dimensionless, refValues, multiphase)
+               invSqrtRho = 1.0_RP / sqrt(e % storage % rho(i,j,k))
+               e % storage % S_NS(:,i,j,k) = Source * [1.0_RP, invSqrtRho, invSqrtRho, invSqrtRho, 1.0_RP]
+            end do ; end do ; end do
+            end associate
+         end do
+!$omp end do
+#endif
          !$acc wait
          call ForcesFarm(farm, mesh, t)
          !$acc wait

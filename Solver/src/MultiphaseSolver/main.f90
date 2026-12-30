@@ -31,6 +31,7 @@
 #endif
       
       IMPLICIT NONE
+      logical :: nanStopped   ! The time integrator stopped because the residuals are NaN
       TYPE( FTValueDictionary)            :: controlVariables
       TYPE( DGSem )                       :: sem
       TYPE( TimeIntegrator_t )            :: timeIntegrator
@@ -159,10 +160,13 @@
 !     Let the user perform actions on the computed solution
 !     -----------------------------------------------------
 !
-      CALL UserDefinedFinalize(sem % mesh, timeIntegrator % time, sem % numberOfTimeSteps, &
-                              sem % maxResidual, thermodynamics, dimensionless, refValues, multiphase,&
-                              sem % monitors, Stopwatch % ElapsedTime("Solver"), &
-                              Stopwatch % CPUTime("Solver"))
+      !     (not with the NaN solution of a diverged run: its reference checks would fail confusingly)
+      if (.not. timeIntegrator % nanDetected) then
+         CALL UserDefinedFinalize(sem % mesh, timeIntegrator % time, sem % numberOfTimeSteps, &
+                                 sem % maxResidual, thermodynamics, dimensionless, refValues, multiphase,&
+                                 sem % monitors, Stopwatch % ElapsedTime("Solver"), &
+                                 Stopwatch % CPUTime("Solver"))
+      end if
 #ifdef _HAS_MPI_
       if ( MPI_Process % doMPIAction ) then
          call mpi_barrier(MPI_COMM_WORLD, ierr)
@@ -176,7 +180,8 @@
       IF(controlVariables % stringValueForKey(solutionFileNameKey,LINE_LENGTH) /= "none")     THEN 
          solutionFileName = trim(getFileName(controlVariables % stringValueForKey(solutionFileNameKey,LINE_LENGTH))) // ".hsol"
          saveGradients    = controlVariables % logicalValueForKey(saveGradientsToSolutionKey)
-         CALL sem % mesh % SaveSolution(sem % numberOfTimeSteps, timeIntegrator % time, solutionFileName, saveGradients)
+         if (.not. timeIntegrator % nanDetected) &
+            CALL sem % mesh % SaveSolution(sem % numberOfTimeSteps, timeIntegrator % time, solutionFileName, saveGradients)
       END IF
       call Stopwatch % WriteSummaryFile(getFileName(controlVariables % stringValueForKey(solutionFileNameKey,LINE_LENGTH)))
 !
@@ -184,7 +189,18 @@
 !     Finish up
 !     ---------
 !
+!     ----------------------------
+!     Delete the data from the GPU
+!     ----------------------------
+!
+#ifdef _OPENACC
+      call sem % mesh % ExitDeviceData()
+!     Balance the 'enter data copyin(sem)' done before the construction
+      !$acc exit data delete(sem)
+#endif
+
       call Stopwatch % destruct
+      nanStopped = timeIntegrator % nanDetected
       CALL timeIntegrator % destruct()
       CALL sem % destruct()
       call DestructBoundaryConditions
@@ -199,6 +215,12 @@
       call h5close_f(ierr)
 #endif
       call MPI_Process % Close
+
+      ! Non-zero exit code (after cleanup) so that scripts/CI do not take a diverged run as successful
+      if (nanStopped) then
+         if (MPI_Process % isRoot) print '(A)', "HORSES3D: simulation stopped because the residuals are NaN"
+         error stop 1
+      end if
       
       END PROGRAM HORSES3DMainMU
 !

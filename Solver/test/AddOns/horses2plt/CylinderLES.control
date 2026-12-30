@@ -1,0 +1,53 @@
+!
+!  LES cylinder for the horses2plt CI (LES data):
+!     * RESULTS/CylinderLES_*.hsol     -> solutions with gradients and the LES data (mu, mu_sgs, L_s)
+!     * RESULTS/CylinderLES.stats.hsol -> statistics with Reynolds, Favre and SGS averages
+!
+Flow equations        = "NS"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 20
+Output Interval       = 10
+Convergence tolerance = 1.d-10
+cfl                   = 0.3
+dcfl                  = 0.3
+mach number           = 0.3
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderLES.hsol"
+save gradients with solution = .true.
+autosave mode         = "iteration"
+autosave interval     = 10
+riemann solver        = roe
+
+! -------------------------
+! LES: Vreman (L_s = sqrt(C) Delta), saved in the solution files
+! -------------------------
+LES model             = Vreman
+LES model intensity   = 0.07
+save les with solution = .true.
+restart               = .false.
+restart file name     = "RESULTS/CylinderLES.hsol"
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+#define boundary back__left__front
+  type = Inflow
+#end
+
+#define boundary right
+  type = Outflow
+#end
+
+#define statistics
+   Sampling interval  = 1
+   Starting iteration = 0
+   averaging          = reynolds, favre, sgs
+#end

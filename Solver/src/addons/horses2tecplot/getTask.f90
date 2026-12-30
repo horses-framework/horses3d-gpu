@@ -15,6 +15,13 @@
 !           --output-basis=Gauss: Gauss-Legendre points.
 !           --output-basis=Homogeneous: Equally spaced points.
 !
+!     * The flag --gradient-variables selects the gradient variables of the gradients stored
+!        in the solution file (same as the solver keyword "gradient variables"):
+!           --gradient-variables=state (default), entropy or energy.
+!
+!     * The flags --les-model=smagorinsky/wale/vreman and --les-constant=C give the LES model
+!        of the simulation, to compute ksgs from solution files that store mu_sgs but not L_s.
+!
 !/////////////////////////////////////////////////////////////////////////////////////////////////
 !
 #include "Includes.h"
@@ -54,6 +61,9 @@ module getTask
    character(len=*), parameter   :: PARTITION_FILE_FLAG="--partition-file="
    character(len=*), parameter   :: OUTPUT_FILE_TYPE="--output-type="
    character(len=*), parameter   :: WRITE_MESH_TYPE="--write-mesh="
+   character(len=*), parameter   :: GRADIENT_VARIABLES_FLAG="--gradient-variables="
+   character(len=*), parameter   :: LES_MODEL_FLAG="--les-model="
+   character(len=*), parameter   :: LES_CONSTANT_FLAG="--les-constant="
 
    contains
 
@@ -119,7 +129,7 @@ module getTask
 
       subroutine getTaskTypeControl(taskType, meshName, no_of_solutions, solutionNames, solutionTypes, fixedOrder, Nout, basis,mode, oldStats, writeMesh)
          use FTValueDictionaryClass, only: FTValueDictionary
-         use FileReaders           , only: ReadControlFile 
+         use FileReaders           , only: ReadControlFile
          use FileReadingUtilities, only: getCharArrayFromString
          use SolutionFile
          use Storage
@@ -334,6 +344,19 @@ module getTask
          else
              flowEq = "ns"
          end if
+!
+!        Gradient variables of the saved gradients: by default "energy" for iNS and
+!        multiphase (they store the velocity gradients), "state" otherwise
+         if (controlVariables % containsKey("gradient variables")) then
+            call SetGradientVariablesOfSolution(controlVariables % stringValueForKey("gradient variables", LINE_LENGTH))
+         else
+            select case (trim(flowEq))
+            case ("ins", "mu")
+               call SetGradientVariablesOfSolution("energy")
+            case default
+               call SetGradientVariablesOfSolution("state")
+            end select
+         end if
 
          if (controlVariables % containsKey("additional variables")) then
              additionalVariablesStr = controlVariables % stringValueForKey("additional variables", LINE_LENGTH)
@@ -345,16 +368,32 @@ module getTask
                 select case (trim(addVar))
                     case ("u_tau")
                         hasUt_NS = .true.
+                    case ("u_tau_vector")
+                        hasUTauVec_NS = .true.
                     case ("turb")
                         hasMu_NS = .true.
+                        turbFlagGiven = .true.
                         hasWallY     = .true.
                     case ("les")
                         hasMu_NS = .true.
                         hasMu_sgs     = .true.
+                        lesFlagGiven  = .true.
                     case default
                         write(STD_OUT,'(A,A,A)') "The variable asked, ", trim(addVar), " is not implemented"
                 end select
              end do
+         end if
+!
+!        LES model, to compute ksgs from solution files without L_s
+!        ----------------------------------------------------------
+         if ( controlVariables % containsKey("les model") .neqv. controlVariables % containsKey("les constant") ) then
+            write(STD_OUT,'(A)') "'les model' and 'les constant' must be given together."
+            errorMessage(STD_OUT)
+            error stop
+         end if
+         if ( controlVariables % containsKey("les model") ) then
+            call SetLESModelForSolution(controlVariables % stringValueForKey("les model", LINE_LENGTH), &
+                                        controlVariables % doublePrecisionValueForKey("les constant"))
          end if
 !
 !        Write Mesh File first (for foam output)
@@ -368,7 +407,8 @@ module getTask
 
       subroutine getTaskTypeCommand(taskType, meshName, no_of_solutions, solutionNames, solutionTypes, fixedOrder, Nout, basis,mode, oldStats, writeMesh)
          use SolutionFile
-         use Storage               , only: hasMPIranks, hasBoundaries, partitionFileName, boundaryFileName, flowEq
+         use Storage               , only: hasMPIranks, hasBoundaries, partitionFileName, boundaryFileName, flowEq, &
+                                           SetGradientVariablesOfSolution, SetLESModelForSolution
          use OutputVariables       , only: outScale, hasVariablesFlag, askedVariables, Lreference
          implicit none
          integer,                                 intent(out) :: taskType
@@ -391,6 +431,10 @@ module getTask
          integer                                              :: i, sol, pos, pos2
          integer                                              :: io, fid
          logical                                              :: meshFilePresent
+         logical                                              :: hasGradVarsFlag
+         character(len=LINE_LENGTH)                           :: lesModelArg, lesConstantArg
+         real(kind=RP)                                        :: lesConstantValue
+         integer                                              :: ioLES
          logical                                              :: basisPresent
          character(len=LINE_LENGTH)                           :: auxiliarName, basisName, modeName
          character(len=LINE_LENGTH)                           :: fileTypeName
@@ -528,6 +572,9 @@ module getTask
 !        -----------------------------------
          fixedOrder = .false.
          Nout = 0
+         hasGradVarsFlag = .false.
+         lesModelArg     = ""
+         lesConstantArg  = ""
          do i = 1, no_of_arguments
             call get_command_argument(i, auxiliarName)
             pos = index(trim(auxiliarName), OUTPUT_ORDER_FLAG)
@@ -632,7 +679,48 @@ module getTask
                writeMesh = .false.
                cycle
             end if
+            pos = index(trim(auxiliarName),GRADIENT_VARIABLES_FLAG)
+            if ( pos .ne. 0 ) then
+               call SetGradientVariablesOfSolution(auxiliarName(pos+len_trim(GRADIENT_VARIABLES_FLAG):len_trim(auxiliarName)))
+               hasGradVarsFlag = .true.
+               cycle
+            end if
+            pos = index(trim(auxiliarName),LES_MODEL_FLAG)
+            if ( pos .ne. 0 ) then
+               lesModelArg = auxiliarName(pos+len_trim(LES_MODEL_FLAG):len_trim(auxiliarName))
+               cycle
+            end if
+            pos = index(trim(auxiliarName),LES_CONSTANT_FLAG)
+            if ( pos .ne. 0 ) then
+               lesConstantArg = auxiliarName(pos+len_trim(LES_CONSTANT_FLAG):len_trim(auxiliarName))
+               cycle
+            end if
          end do
+!
+!        LES model, to compute ksgs from solution files without L_s
+         if ( (len_trim(lesModelArg) .gt. 0) .neqv. (len_trim(lesConstantArg) .gt. 0) ) then
+            write(STD_OUT,'(A)') "--les-model and --les-constant must be given together."
+            errorMessage(STD_OUT)
+            error stop
+         end if
+         if ( len_trim(lesModelArg) .gt. 0 ) then
+            read(lesConstantArg,*,iostat=ioLES) lesConstantValue
+            if ( ioLES .ne. 0 ) then
+               write(STD_OUT,'(A,A)') "Could not read --les-constant=", trim(lesConstantArg)
+               errorMessage(STD_OUT)
+               error stop
+            end if
+            call SetLESModelForSolution(lesModelArg, lesConstantValue)
+         end if
+!
+!        Without --gradient-variables the solver is unknown (no flag for "flow
+!        equations"): assume the NS default, state, and say so
+         if (.not. hasGradVarsFlag) then
+            call SetGradientVariablesOfSolution("state")
+            write(STD_OUT,'(A)') "Gradient variables of the saved gradients: state (default). If the solution has " // &
+                                 "gradients, pass --gradient-variables= with the solver's gradient variables " // &
+                                 "(energy for iNS and multiphase solutions)."
+         end if
 		 if ((fileType == OUTPUT_IS_FOAM).and. .not.(hasBoundaries)) then
 			write(STD_OUT,'(A)') "foam Output files need boundary file"
                 errorMessage(STD_OUT)

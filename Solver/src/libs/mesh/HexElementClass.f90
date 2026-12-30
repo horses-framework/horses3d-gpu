@@ -37,7 +37,7 @@
       public   Element
       public   HexElement_ComputeLocalGradient, HexElement_ProlongSolToFaces, &
                HexElement_ProlongGradientsToFaces, HexElement_ProlongGradientsToFaces_GL, &
-               HexElement_ProlongSolToFaces_GL
+               HexElement_ProlongSolToFaces_GL, HexElement_ProlongAviscToFaces
 
       public   PrintElement, SetElementBoundaryNames, SurfInfo_t
 
@@ -90,6 +90,7 @@
             procedure   :: FindPointWithCoords     => HexElement_FindPointWithCoords
             procedure   :: EvaluateSolutionAtPoint => HexElement_EvaluateSolutionAtPoint
             procedure   :: ProlongSolutionToFaces  => HexElement_ProlongSolutionToFaces
+            procedure   :: ProlongQdotToFaces      => HexElement_ProlongQdotToFaces
             !procedure   :: ProlongGradientsToFaces => HexElement_ProlongGradientsToFaces
             procedure   :: ProlongAviscFluxToFaces => HexElement_ProlongAviscFluxToFaces
             !procedure   :: ComputeLocalGradient    => HexElement_ComputeLocalGradient
@@ -228,97 +229,131 @@
 !
 !////////////////////////////////////////////////////////////////////////
 !
-      subroutine HexElement_ProlongSolutionToFaces(self, nEqn, fFR, fBK, fBOT, fR, fT, fL, computeQdot)
+      subroutine HexElement_ProlongSolutionToFaces(self, nEqn, fFR, fBK, fBOT, fR, fT, fL)
          !$acc routine vector
          use FaceClass
          implicit none
          class(Element),   intent(in)  :: self
          integer,          intent(in)  :: nEqn
          class(Face),      intent(inout) :: fFR, fBK, fBOT, fR, fT, fL
-         logical,optional, intent(in)  :: computeQdot
 !
 !        ---------------
 !        Local variables
 !        ---------------
 !
-         integer  :: i, j, k, l, N(3)
-         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(3)) :: QFR, QBK, QdotFR, QdotBK
-         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(2)) :: QBOT, QT, QdotBOT, QdotT
-         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(2), 0:self % Nxyz(3)) :: QL, QR, QdotL, QdotR
-         logical :: prolongQdot
-
-
-         !if (present(computeQdot)) then
-         !    prolongQdot = computeQdot
-         !else
-         !    prolongQdot = .FALSE.
-         !end if
+         integer  :: i, j, k
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(3)) :: QFR, QBK
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(2)) :: QBOT, QT
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(2), 0:self % Nxyz(3)) :: QL, QR
 !
 !        *************************
 !        Prolong solution to faces
 !        *************************
 !
-!         QL   = 0.0_RP     ; QR   = 0.0_RP
-!         QFR  = 0.0_RP     ; QBK  = 0.0_RP
-!         QBOT = 0.0_RP     ; QT   = 0.0_RP
-         ! if (prolongQdot) then
-         !    QdotL   = 0.0_RP     ; QdotR   = 0.0_RP
-         !    QdotFR  = 0.0_RP     ; QdotBK  = 0.0_RP
-         !    QdotBOT = 0.0_RP     ; QdotT   = 0.0_RP
-         ! end if
-
          !$acc loop vector collapse(2)
-         do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2) 
+         do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
             QL  (:,j,k)= self % storage % Q(:,0,j,k)* NodalStorage(self % Nxyz(1)) % v(0,LEFT  )
             QR  (:,j,k)= self % storage % Q(:,0,j,k)* NodalStorage(self % Nxyz(1)) % v(0,RIGHT )
             !$acc loop seq
             do i = 1, self % Nxyz(1)
                QL  (:,j,k)= QL  (:,j,k)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,LEFT  )
                QR  (:,j,k)= QR  (:,j,k)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,RIGHT )
-            end do 
+            end do
          end do ; end do
 
          !$acc loop vector collapse(2)
-         do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1) 
+         do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
             QFR (:,i,k)= self % storage % Q(:,i,0,k)* NodalStorage(self % Nxyz(2)) % v(0,FRONT )
             QBK (:,i,k)= self % storage % Q(:,i,0,k)* NodalStorage(self % Nxyz(2)) % v(0,BACK  )
             !$acc loop seq
             do j = 1, self % Nxyz(2)
                QFR (:,i,k)= QFR (:,i,k)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,FRONT )
                QBK (:,i,k)= QBK (:,i,k)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,BACK  )
-            end do                   
+            end do
          end do                   ; end do
 
          !$acc loop vector collapse(2)
-         do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1) 
+         do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
             QBOT(:,i,j)= self % storage % Q(:,i,j,0)* NodalStorage(self % Nxyz(3)) % v(0,BOTTOM)
             QT  (:,i,j)= self % storage % Q(:,i,j,0)* NodalStorage(self % Nxyz(3)) % v(0,TOP   )
             !$acc loop seq
             do k = 1, self % Nxyz(3)
                QBOT(:,i,j)= QBOT(:,i,j)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,BOTTOM)
                QT  (:,i,j)= QT  (:,i,j)+ self % storage % Q(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,TOP   )
-            end do                   
+            end do
          end do                   ; end do
 
-         !   if (prolongQdot) then
-         !      do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
-         !       QdotL  (:,j,k)= QdotL  (:,j,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,LEFT  )
-         !       QdotR  (:,j,k)= QdotR  (:,j,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,RIGHT )
-         !       QdotFR (:,i,k)= QdotFR (:,i,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,FRONT )
-         !       QdotBK (:,i,k)= QdotBK (:,i,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,BACK  )
-         !       QdotBOT(:,i,j)= QdotBOT(:,i,j)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,BOTTOM)
-         !       QdotT  (:,i,j)= QdotT  (:,i,j)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,TOP   )
-         !      end do                   ; end do                   ; end do
-         !   end if
-
-         !call Face_AdaptSolutionToFace(fL,  nEqn, self % Nxyz(2), self % Nxyz(3), QL   , self % faceSide(ELEFT  ), QdotL, computeQdot)
-         !call Face_AdaptSolutionToFace(fR,  nEqn, self % Nxyz(2), self % Nxyz(3), QR   , self % faceSide(ERIGHT ), QdotR, computeQdot)
-         !call Face_AdaptSolutionToFace(fFR, nEqn, self % Nxyz(1), self % Nxyz(3), QFR  , self % faceSide(EFRONT ), QdotFR, computeQdot)
-         !call Face_AdaptSolutionToFace(fBK, nEqn, self % Nxyz(1), self % Nxyz(3), QBK  , self % faceSide(EBACK  ), QdotBK, computeQdot)
-         !call Face_AdaptSolutionToFace(fBOT,nEqn, self % Nxyz(1), self % Nxyz(2), QBOT , self % faceSide(EBOTTOM), QdotBOT, computeQdot)
-         !call Face_AdaptSolutionToFace(fT,  nEqn, self % Nxyz(1), self % Nxyz(2), QT   , self % faceSide(ETOP   ), QdotT, computeQdot)
+         call fL  % AdaptSolutionToFace(nEqn, self % Nxyz(2), self % Nxyz(3), QL  , self % faceSide(ELEFT  ))
+         call fR  % AdaptSolutionToFace(nEqn, self % Nxyz(2), self % Nxyz(3), QR  , self % faceSide(ERIGHT ))
+         call fFR % AdaptSolutionToFace(nEqn, self % Nxyz(1), self % Nxyz(3), QFR , self % faceSide(EFRONT ))
+         call fBK % AdaptSolutionToFace(nEqn, self % Nxyz(1), self % Nxyz(3), QBK , self % faceSide(EBACK  ))
+         call fBOT% AdaptSolutionToFace(nEqn, self % Nxyz(1), self % Nxyz(2), QBOT, self % faceSide(EBOTTOM))
+         call fT  % AdaptSolutionToFace(nEqn, self % Nxyz(1), self % Nxyz(2), QT  , self % faceSide(ETOP   ))
 
       end subroutine HexElement_ProlongSolutionToFaces
+
+      subroutine HexElement_ProlongQdotToFaces(self, nEqn, fFR, fBK, fBOT, fR, fT, fL)
+         !$acc routine vector
+         use FaceClass
+         implicit none
+         class(Element),   intent(in)  :: self
+         integer,          intent(in)  :: nEqn
+         class(Face),      intent(inout) :: fFR, fBK, fBOT, fR, fT, fL
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer  :: i, j, k
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(3)) :: QdotFR, QdotBK
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(2)) :: QdotBOT, QdotT
+         real(kind=RP), dimension(1:nEqn, 0:self % Nxyz(2), 0:self % Nxyz(3)) :: QdotL, QdotR
+!
+!        *************************
+!        Prolong Qdot to faces
+!        *************************
+!
+         !$acc loop vector collapse(2)
+         do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
+            QdotL  (:,j,k)= self % storage % Qdot(:,0,j,k)* NodalStorage(self % Nxyz(1)) % v(0,LEFT  )
+            QdotR  (:,j,k)= self % storage % Qdot(:,0,j,k)* NodalStorage(self % Nxyz(1)) % v(0,RIGHT )
+            !$acc loop seq
+            do i = 1, self % Nxyz(1)
+               QdotL  (:,j,k)= QdotL  (:,j,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,LEFT  )
+               QdotR  (:,j,k)= QdotR  (:,j,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(1)) % v(i,RIGHT )
+            end do
+         end do ; end do
+
+         !$acc loop vector collapse(2)
+         do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
+            QdotFR (:,i,k)= self % storage % Qdot(:,i,0,k)* NodalStorage(self % Nxyz(2)) % v(0,FRONT )
+            QdotBK (:,i,k)= self % storage % Qdot(:,i,0,k)* NodalStorage(self % Nxyz(2)) % v(0,BACK  )
+            !$acc loop seq
+            do j = 1, self % Nxyz(2)
+               QdotFR (:,i,k)= QdotFR (:,i,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,FRONT )
+               QdotBK (:,i,k)= QdotBK (:,i,k)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(2)) % v(j,BACK  )
+            end do
+         end do                   ; end do
+
+         !$acc loop vector collapse(2)
+         do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
+            QdotBOT(:,i,j)= self % storage % Qdot(:,i,j,0)* NodalStorage(self % Nxyz(3)) % v(0,BOTTOM)
+            QdotT  (:,i,j)= self % storage % Qdot(:,i,j,0)* NodalStorage(self % Nxyz(3)) % v(0,TOP   )
+            !$acc loop seq
+            do k = 1, self % Nxyz(3)
+               QdotBOT(:,i,j)= QdotBOT(:,i,j)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,BOTTOM)
+               QdotT  (:,i,j)= QdotT  (:,i,j)+ self % storage % Qdot(:,i,j,k)* NodalStorage(self % Nxyz(3)) % v(k,TOP   )
+            end do
+         end do                   ; end do
+
+         call fL  % AdaptQdotToFace(nEqn, self % Nxyz(2), self % Nxyz(3), QdotL  , self % faceSide(ELEFT  ))
+         call fR  % AdaptQdotToFace(nEqn, self % Nxyz(2), self % Nxyz(3), QdotR  , self % faceSide(ERIGHT ))
+         call fFR % AdaptQdotToFace(nEqn, self % Nxyz(1), self % Nxyz(3), QdotFR , self % faceSide(EFRONT ))
+         call fBK % AdaptQdotToFace(nEqn, self % Nxyz(1), self % Nxyz(3), QdotBK , self % faceSide(EBACK  ))
+         call fBOT% AdaptQdotToFace(nEqn, self % Nxyz(1), self % Nxyz(2), QdotBOT, self % faceSide(EBOTTOM))
+         call fT  % AdaptQdotToFace(nEqn, self % Nxyz(1), self % Nxyz(2), QdotT  , self % faceSide(ETOP   ))
+
+      end subroutine HexElement_ProlongQdotToFaces
 
       subroutine HexElement_ProlongSolToFaces(self, nEqn, f_side, side)
          !$acc routine vector
@@ -772,6 +807,135 @@
          call fT   % AdaptAviscFluxToFace(nEqn, N(1), N(2), VT   , self % faceSide(ETOP   ))
 
       end subroutine HexElement_ProlongAviscFluxToFaces
+!
+!     Device version of HexElement_ProlongAviscFluxToFaces for one face (side = 1..6), with
+!     the same sums in the same order; one face per call, since SC_ProlongAviscFluxToFaces
+!     runs one gang per (element, face). Q_aux is scratch, as for the solution.
+!     The contravariant flux normal to the face (F^xi, F^eta or F^zeta) is interpolated with
+!     NodalStorage's v(:,side); the sign gives the flux along the element's outward normal:
+!     minus on FRONT, BOTTOM, LEFT (xi_i = -1), plus on BACK, TOP, RIGHT.
+!
+      subroutine HexElement_ProlongAviscToFaces(self, nEqn, f_side, AVflux, side)
+         !$acc routine vector
+         use FaceClass
+         implicit none
+         type(Element),    intent(in)     :: self
+         integer,          intent(in)     :: nEqn
+         type(Face),       intent(inout)  :: f_side
+         real(kind=RP),    intent(in)     :: AVflux(1:NCONS, 0:self % Nxyz(1), 0:self % Nxyz(2), 0:self % Nxyz(3), 1:NDIM)
+         integer,          intent(in)     :: side
+!
+!        ---------------
+!        Local variables
+!        ---------------
+!
+         integer  :: i, j, k, eq
+         real(kind=RP), dimension(1:NCONS) :: AVlocal
+!
+!        *****************************************
+!        Prolong artificial viscous flux to faces
+!        *****************************************
+!
+         select case(side)
+         case(1)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do j = 0, self % Nxyz(2)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IY) * NodalStorage(self % Nxyz(2)) % v(j,FRONT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EFRONT)) % Q_aux(1:nEqn,i,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(3), f_side % storage(self % faceSide(EFRONT)) % Q_aux, self % faceSide(EFRONT))
+
+         case(2)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do j = 0, self % Nxyz(2)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IY) * NodalStorage(self % Nxyz(2)) % v(j,BACK)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EBACK)) % Q_aux(1:nEqn,i,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(3), f_side % storage(self % faceSide(EBACK)) % Q_aux, self % faceSide(EBACK))
+
+         case(3)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do k = 0, self % Nxyz(3)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IZ) * NodalStorage(self % Nxyz(3)) % v(k,BOTTOM)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(EBOTTOM)) % Q_aux(1:nEqn,i,j) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(2), f_side % storage(self % faceSide(EBOTTOM)) % Q_aux, self % faceSide(EBOTTOM))
+
+         case(4)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do i = 0, self % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IX) * NodalStorage(self % Nxyz(1)) % v(i,RIGHT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ERIGHT)) % Q_aux(1:nEqn,j,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(2), self % Nxyz(3), f_side % storage(self % faceSide(ERIGHT)) % Q_aux, self % faceSide(ERIGHT))
+
+         case(5)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do k = 0, self % Nxyz(3)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) + AVflux(eq,i,j,k,IZ) * NodalStorage(self % Nxyz(3)) % v(k,TOP)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ETOP)) % Q_aux(1:nEqn,i,j) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(1), self % Nxyz(2), f_side % storage(self % faceSide(ETOP)) % Q_aux, self % faceSide(ETOP))
+
+         case(6)
+
+            !$acc loop vector collapse(2) private(AVlocal)
+            do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2)
+               AVlocal(1:nEqn) = 0.0_RP
+               !$acc loop seq
+               do i = 0, self % Nxyz(1)
+                  !$acc loop seq
+                  do eq = 1, nEqn
+                     AVlocal(eq) = AVlocal(eq) - AVflux(eq,i,j,k,IX) * NodalStorage(self % Nxyz(1)) % v(i,LEFT)
+                  enddo
+               end do
+               f_side % storage(self % faceSide(ELEFT)) % Q_aux(1:nEqn,j,k) = AVlocal(1:nEqn)
+            end do ; end do
+            call Face_AdaptAviscToFace(f_side, nEqn, self % Nxyz(2), self % Nxyz(3), f_side % storage(self % faceSide(ELEFT)) % Q_aux, self % faceSide(ELEFT))
+
+         end select
+
+      end subroutine HexElement_ProlongAviscToFaces
 
 !
 !////////////////////////////////////////////////////////////////////////
@@ -784,54 +948,60 @@
 !
 !              nabla U = (1/J) \sum_i Ja^i \cdot \partial(u)/ \partial \xi^i
 !
+!           U_gradsol stores nEqn variables per node (its leading
+!           dimension), and the gradients of the first nGradEqn of them
+!           are computed. This allows to differentiate the state directly
+!           (e.g. the concentration stored in the first position of the
+!           multiphase state) without copying it to an auxiliary array.
 !        ****************************************************************
 !
          implicit none
          type(Element),   intent(inout)     :: self
          integer,         intent(in)        :: nEqn
          integer,         intent(in)        :: nGradEqn
-         real(kind=RP),   intent(in)        :: U_gradsol(1:nGradEqn, 0:self % Nxyz(1), 0:self % Nxyz(2), 0:self % Nxyz(3))
+         real(kind=RP),   intent(in)        :: U_gradsol(1:nEqn, 0:self % Nxyz(1), 0:self % Nxyz(2), 0:self % Nxyz(3))
 !
 !        ---------------
 !        Local variables
 !        ---------------
 !
          integer  :: i, j, k, l, eq
-         real(kind=RP)  :: U_xi(NCONS)
-         real(kind=RP)  :: U_eta(NCONS)
-         real(kind=RP)  :: U_zeta(NCONS)
+         real(kind=RP)  :: U_xi(NGRAD)
+         real(kind=RP)  :: U_eta(NGRAD)
+         real(kind=RP)  :: U_zeta(NGRAD)
          real(kind=RP)  :: inv_jac
 
          !$acc loop vector collapse(3) private(U_xi, U_eta, U_zeta, inv_jac)
          do k = 0, self % Nxyz(3) ; do j = 0, self % Nxyz(2) ; do i = 0, self % Nxyz(1)
-            
-            !***
-            !Every self % storage % Q is changed to U_gradsol for multiphase compatibility
-            !***
+            if ( self % Nxyz(1) > 0 ) then
+               U_xi(1:nGradEqn) =  U_gradsol(1:nGradEqn,0,j,k) * NodalStorage(self % Nxyz(1)) % D(i,0)
+               !$acc loop seq
+               do l = 1, self % Nxyz(1)
+                  U_xi(1:nGradEqn) = U_xi(1:nGradEqn) + U_gradsol(1:nGradEqn,l,j,k) * NodalStorage(self % Nxyz(1)) % D(i,l)
+               enddo
+            else
+               U_xi(1:nGradEqn) = 0.0_RP
+            end if
 
-            ! U_xi =  self % storage % Q(:,0,j,k) * NodalStorage(self % Nxyz(1)) % D(i,0)
-            U_xi(1:nGradEqn) =  U_gradsol(:,0,j,k) * NodalStorage(self % Nxyz(1)) % D(i,0)
-            !$acc loop seq
-            do l = 1, self % Nxyz(1)
-               ! U_xi = U_xi + self % storage % Q(:,l,j,k) * NodalStorage(self % Nxyz(1)) % D(i,l)
-               U_xi(1:nGradEqn) = U_xi(1:nGradEqn) + U_gradsol(:,l,j,k) * NodalStorage(self % Nxyz(1)) % D(i,l)
-            enddo
-            
-            ! U_eta = self % storage % Q(:,i,0,k) * NodalStorage(self % Nxyz(2)) % D(j,0)
-            U_eta(1:nGradEqn) = U_gradsol(:,i,0,k) * NodalStorage(self % Nxyz(2)) % D(j,0)
-            !$acc loop seq
-            do l = 1, self % Nxyz(2)
-               ! U_eta = U_eta + self % storage % Q(:,i,l,k) * NodalStorage(self % Nxyz(2)) % D(j,l)
-               U_eta(1:nGradEqn) = U_eta(1:nGradEqn) + U_gradsol(:,i,l,k) * NodalStorage(self % Nxyz(2)) % D(j,l)
-            end do  
+            if ( self % Nxyz(2) > 0 ) then
+               U_eta(1:nGradEqn) = U_gradsol(1:nGradEqn,i,0,k) * NodalStorage(self % Nxyz(2)) % D(j,0)
+               !$acc loop seq
+               do l = 1, self % Nxyz(2)
+                  U_eta(1:nGradEqn) = U_eta(1:nGradEqn) + U_gradsol(1:nGradEqn,i,l,k) * NodalStorage(self % Nxyz(2)) % D(j,l)
+               end do
+            else
+               U_eta(1:nGradEqn) = 0.0_RP
+            end if
 
-            ! U_zeta = self % storage % Q(:,i,j,0) * NodalStorage(self % Nxyz(3)) % D(k,0)
-            U_zeta(1:nGradEqn) = U_gradsol(:,i,j,0) * NodalStorage(self % Nxyz(3)) % D(k,0)
-            !$acc loop seq
-            do l = 1, self % Nxyz(3)
-               ! U_zeta = U_zeta + self % storage % Q(:,i,j,l) * NodalStorage(self % Nxyz(3)) % D(k,l)
-               U_zeta(1:nGradEqn) = U_zeta(1:nGradEqn) + U_gradsol(:,i,j,l) * NodalStorage(self % Nxyz(3)) % D(k,l)
-            end do
+            if ( self % Nxyz(3) > 0 ) then
+               U_zeta(1:nGradEqn) = U_gradsol(1:nGradEqn,i,j,0) * NodalStorage(self % Nxyz(3)) % D(k,0)
+               !$acc loop seq
+               do l = 1, self % Nxyz(3)
+                  U_zeta(1:nGradEqn) = U_zeta(1:nGradEqn) + U_gradsol(1:nGradEqn,i,j,l) * NodalStorage(self % Nxyz(3)) % D(k,l)
+               end do
+            else
+               U_zeta(1:nGradEqn) = 0.0_RP
+            end if
 
             inv_jac = self % geom % InvJacobian(i,j,k)
 
@@ -1195,6 +1365,23 @@
 
          call self % storage % destruct()
          call self % storage % construct ( NNew(1), NNew(2), NNew(3), computeGradients, anJacobian, prevSol_num,0)
+!
+!        Shock-capturing sensor: construct resets it to 1 (a shock), the element keeps its value
+!        ---------------------------------------------------------------------------------------
+!        (otherwise every adapted element gets the highest AV until the next sensor
+!        update, and the sensor inertia restarts)
+         self % storage % sensor       = tempStorage % sensor
+         self % storage % prev_sensor  = tempStorage % prev_sensor
+         self % storage % first_sensed = tempStorage % first_sensed
+#ifdef NAVIERSTOKES
+!
+!        Shock capturing: reallocate the AV flux (freed by destruct) at the new order. No
+!        interpolation: every time derivative recomputes it before reading it.
+         if ( allocated(tempStorage % AviscContravariantFlux) ) then
+            allocate( self % storage % AviscContravariantFlux(1:NCONS, 0:NNew(1), 0:NNew(2), 0:NNew(3), 1:NDIM) )
+            self % storage % AviscContravariantFlux = 0.0_RP
+         end if
+#endif
 
          call tempStorage % InterpolateSolution (self % storage, nodes, saveGradients)
 

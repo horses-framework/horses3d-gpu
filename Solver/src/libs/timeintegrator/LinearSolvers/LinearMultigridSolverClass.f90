@@ -578,6 +578,8 @@ contains
       deallocate ( Me % r ) 
       deallocate ( Me % Ur ) 
       deallocate ( Me % F_Ur )
+
+      call Me % DestroyJacobian
       
       ! Jacobian
       select case (S_MATCOMP)

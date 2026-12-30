@@ -21,6 +21,7 @@ module ShockCapturingKeywords
    character(len=*), parameter :: SC_TE_DELTA_KEY       = "sensor te delta n"
    character(len=*), parameter :: SC_TE_DTYPE_KEY       = "sensor te derivative"
    character(len=*), parameter :: SC_NUM_CLUSTERS_KEY   = "sensor number of clusters"
+   character(len=*), parameter :: SC_GMM_SEED_KEY       = "sensor gmm seed"
    character(len=*), parameter :: SC_SENSOR_INERTIA_KEY = "sensor min. timesteps"
 !
 !  Sensor types

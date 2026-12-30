@@ -1,0 +1,48 @@
+!
+!  Restart of the LES cylinder from RESULTS/CylinderLESRestartFrom.hsol, a solution file with
+!  the LES data (current format with L_s, or the older one without it): the LES block is not
+!  recorded in the file type, and the restart must find it to read the elements.
+!
+Flow equations        = "NS"
+mesh file name        = "../../TestMeshes/CylinderNSpol3.mesh"
+Polynomial order      = 3
+Number of time steps  = 2
+Output Interval       = 10
+Convergence tolerance = 1.d-10
+cfl                   = 0.3
+dcfl                  = 0.3
+mach number           = 0.3
+Reynolds number       = 200.0
+AOA theta             = 0.0
+AOA phi               = 90.0
+solution file name    = "RESULTS/CylinderLESRestart.hsol"
+save gradients with solution = .true.
+autosave mode         = "iteration"
+autosave interval     = 10
+riemann solver        = roe
+
+! -------------------------
+! LES: Vreman (L_s = sqrt(C) Delta), saved in the solution files
+! -------------------------
+LES model             = Vreman
+LES model intensity   = 0.07
+save les with solution = .true.
+restart               = .true.
+restart file name     = "RESULTS/CylinderLESRestartFrom.hsol"
+
+#define boundary InnerCylinder
+  type = NoSlipWall
+#end
+
+#define boundary bottom__top
+  type = FreeSlipWall
+#end
+
+#define boundary back__left__front
+  type = Inflow
+#end
+
+#define boundary right
+  type = Outflow
+#end
+

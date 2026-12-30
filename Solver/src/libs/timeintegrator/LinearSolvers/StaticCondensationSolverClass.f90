@@ -269,6 +269,8 @@ contains
             call this % gmresSolver % destroy
             call this % Mii_LU   % destruct
       end select
+
+      call this % DestroyJacobian
    end subroutine SCS_destruct
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

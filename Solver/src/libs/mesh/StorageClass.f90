@@ -68,9 +68,6 @@ module StorageClass
       type(ElementPrevSol_t),  allocatable :: PrevQ(:)           ! Previous solution
       type(RKStep_t),          allocatable :: RKSteps(:)         ! Runge-Kutta stages
 #ifdef FLOW
-      real(kind=RP),           allocatable :: FluxF(:,:,:,:,:)       ! NSE State vector
-      real(kind=RP),           allocatable :: FluxG(:,:,:,:,:)       ! NSE State vector
-      real(kind=RP),           allocatable :: FluxH(:,:,:,:,:)       ! NSE State vector
       real(kind=RP),           allocatable :: contravariantFlux(:,:,:,:,:)       ! NSE State vector
       real(kind=RP),           allocatable :: QNS(:,:,:,:)         ! NSE State vector
       real(kind=RP),           allocatable :: rho(:,:,:)           ! Temporal storage for the density
@@ -81,12 +78,16 @@ module StorageClass
       real(kind=RP),           allocatable :: G_NS(:,:,:,:)        ! NSE auxiliary storage
       real(kind=RP),           allocatable :: S_NS(:,:,:,:)        ! NSE source term
       real(kind=RP),           allocatable :: S_NSP(:,:,:,:)       ! NSE Particles source term
-#ifdef INCNS
-      real(kind=RP), dimension(:,:,:,:),   allocatable :: Q_grad_iNS  ! iNS State vector to calculate the gradient
+      real(kind=RP),           allocatable :: Q_grad(:,:,:,:)      ! Gradient variables U(Q) to calculate the gradient (not used for GRADVARS_STATE)
+#ifdef NAVIERSTOKES
+!     (NCONS, 0:Nx, 0:Ny, 0:Nz, NDIM), contravariant. Allocated by HexMesh_AllocateStorage
+!     in shock-capturing runs only, not by Construct.
+      real(kind=RP), dimension(:,:,:,:,:), allocatable :: AviscContravariantFlux ! Shock-capturing artificial viscous flux
 #endif
 #ifndef ACOUSTIC
       real(kind=RP),           allocatable :: mu_NS(:,:,:,:)       ! (mu, beta, kappa) artificial
       real(kind=RP),           allocatable :: mu_turb_NS(:,:,:)    ! mu of LES
+      real(kind=RP),           allocatable :: LS_NS(:,:,:)         ! LES SGS length scale L_s (see LESModel_Selector)
 #endif
       real(kind=RP),           allocatable :: dF_dgradQ(:,:,:,:,:,:,:) ! NSE Jacobian with respect to gradQ
       type(Statistics_t)                   :: stats                ! NSE statistics
@@ -111,10 +112,8 @@ module StorageClass
       real(kind=RP), dimension(:,:,:,:),   allocatable :: mu_z  ! CHE chemical potential z-gradient
       real(kind=RP), dimension(:,:,:,:),   allocatable :: v     ! CHE flow field velocity
       real(kind=RP), dimension(:,:,:,:),   allocatable :: G_CH  ! CHE auxiliary storage
-      real(kind=RP), dimension(:,:,:,:),   allocatable :: Q_grad_CH  ! CH state vector to calculate the gradient
 #endif
 #ifdef MULTIPHASE
-      real(kind=RP), dimension(:,:,:,:),   allocatable :: Q_grad_mu  ! Multiphase State vector to calculate the gradient
       real(kind=RP), dimension(:,:,:),     allocatable :: invMa2     ! Storage for the density*artificial compressibility factor
 #endif
       contains
@@ -200,6 +199,7 @@ module StorageClass
       real(kind=RP), dimension(:,:),       allocatable :: rho
       real(kind=RP), dimension(:,:,:),     allocatable :: mu_NS
       real(kind=RP), dimension(:,:),       allocatable :: u_tau_NS
+      real(kind=RP), dimension(:,:,:),     allocatable :: u_tau_vec_NS ! friction velocity vector, velocity units (1:NDIM,:,:)
       real(kind=RP), dimension(:,:),       allocatable :: wallNodeDistance ! for BC walls, distance to the first fluid node
 #ifdef ACOUSTIC
       real(kind=RP), dimension(:,:,:),     allocatable :: Qbase ! Base flow State vector
@@ -803,9 +803,6 @@ module StorageClass
          allocate ( self % QNS   (1:NCONS,0:Nx,0:Ny,0:Nz) )
          allocate ( self % QdotNS(1:NCONS,0:Nx,0:Ny,0:Nz) )
          allocate ( self % rho   (0:Nx,0:Ny,0:Nz) )
-         allocate ( self % FluxF (1:NCONS,0:Nx,0:Nx,0:Ny,0:Nz) )
-         allocate ( self % FluxG (1:NCONS,0:Nx,0:Ny,0:Ny,0:Nz) )
-         allocate ( self % FluxH (1:NCONS,0:Nx,0:Ny,0:Nz,0:Nz) )
          allocate ( self % contravariantFlux (1:NCONS,0:Nx,0:Ny,0:Nz,1:NDIM) ) 
 
          ! Previous solution
@@ -819,9 +816,6 @@ module StorageClass
          ALLOCATE( self % G_NS   (NCONS,0:Nx,0:Ny,0:Nz) )
          ALLOCATE( self % S_NS   (NCONS,0:Nx,0:Ny,0:Nz) )
          ALLOCATE( self % S_NSP  (NCONS,0:Nx,0:Ny,0:Nz) )
-#ifdef INCNS
-         allocate(self % Q_grad_iNS(1:NCONS, 0:Nx, 0:Ny, 0:Nz))
-#endif
 #if defined (SPALARTALMARAS)
          ALLOCATE( self % S_SA  (NCONS,0:Nx,0:Ny,0:Nz) )
 #endif
@@ -832,11 +826,13 @@ module StorageClass
             ALLOCATE( self % U_xNS (NGRAD,0:Nx,0:Ny,0:Nz) )
             ALLOCATE( self % U_yNS (NGRAD,0:Nx,0:Ny,0:Nz) )
             ALLOCATE( self % U_zNS (NGRAD,0:Nx,0:Ny,0:Nz) )
+            ALLOCATE( self % Q_grad(NGRAD,0:Nx,0:Ny,0:Nz) )
          end if
 
 #ifndef ACOUSTIC
          allocate( self % mu_NS(1:3,0:Nx,0:Ny,0:Nz) )
          allocate( self % mu_turb_NS(0:Nx,0:Ny,0:Nz) )
+         allocate( self % LS_NS(0:Nx,0:Ny,0:Nz) )
 #endif
 
          if (analyticalJac) call self % constructAnJac      ! TODO: This is actually not specific for NS
@@ -869,11 +865,9 @@ module StorageClass
          allocate(self % mu_z(NCOMP, 0:Nx, 0:Ny, 0:Nz))
          allocate(self % G_CH(NCOMP,0:Nx,0:Ny,0:Nz) )
          allocate(self % v   (1:NDIM, 0:Nx, 0:Ny, 0:Nz))
-         allocate(self % Q_grad_CH(NCOMP, 0:Nx, 0:Ny, 0:Nz))
 #endif
 
 #ifdef MULTIPHASE
-         allocate(self % Q_grad_mu(1:NCONS, 0:Nx, 0:Ny, 0:Nz))
          if ( RKSteps_num .gt. 0 ) then
             allocate(self % RKSteps(RKSteps_num))
 
@@ -896,17 +890,15 @@ module StorageClass
          self % S_NSP  = 0.0_RP
          self % QNS    = 0.0_RP
          self % QDotNS = 0.0_RP
-         self % FluxF    = 0.0_RP
-         self % FluxG    = 0.0_RP
-         self % FluxH    = 0.0_RP
          self % contravariantFlux    = 0.0_RP
          self % rho    = 0.0_RP
-#ifdef INCNS
-         self % Q_grad_iNS = 0.0_RP
+#ifdef NAVIERSTOKES
+         if (allocated(self % AviscContravariantFlux)) self % AviscContravariantFlux = 0.0_RP
 #endif
 #ifndef ACOUSTIC
          self % mu_NS  = 0.0_RP
          self % mu_turb_NS  = 0.0_RP
+         self % LS_NS       = 0.0_RP
 #endif
 #if defined (SPALARTALMARAS)
          self % S_SA   = 0.0_RP
@@ -918,6 +910,7 @@ module StorageClass
             self % U_xNS = 0.0_RP
             self % U_yNS = 0.0_RP
             self % U_zNS = 0.0_RP
+            self % Q_grad = 0.0_RP
          end if
 
          self % artificialDiss = 0.0_RP
@@ -934,10 +927,8 @@ module StorageClass
          self % mu_z  = 0.0_RP
          self % G_CH  = 0.0_RP
          self % v     = 0.0_RP
-         self % Q_grad_CH   = 0.0_RP
 #endif
 #ifdef MULTIPHASE
-         self % Q_grad_mu   = 0.0_RP
          self % invMa2     = 0.0_RP
 #endif
 
@@ -1007,22 +998,20 @@ module StorageClass
 #ifdef FLOW
          to % QNS    = from % QNS
          
-         to % FluxF    = from % FluxF
-         to % FluxG    = from % FluxG
-         to % FluxH    = from % FluxH
          to % contravariantFlux = from % contravariantFlux
 
          if (to % computeGradients) then
             to % U_xNS  = from % U_xNS
             to % U_yNS  = from % U_yNS
             to % U_zNS  = from % U_zNS
+            to % Q_grad = from % Q_grad
          end if
          to % QDotNS = from % QDotNS
          to % G_NS   = from % G_NS
          to % S_NS   = from % S_NS
          to % S_NSP  = from % S_NSP
-#ifdef INCNS
-         to % Q_grad_iNS = from % Q_grad_iNS
+#ifdef NAVIERSTOKES
+         if (allocated(from % AviscContravariantFlux)) to % AviscContravariantFlux = from % AviscContravariantFlux
 #endif
 #if defined (SPALARTALMARAS)
          to % S_SA   = from % S_SA
@@ -1034,6 +1023,7 @@ module StorageClass
 #ifndef ACOUSTIC
          to % mu_NS     = from % mu_NS
          to % mu_turb_NS     = from % mu_turb_NS
+         to % LS_NS          = from % LS_NS
 #endif
          to % stats     = from % stats
 
@@ -1053,11 +1043,9 @@ module StorageClass
          to % v    = from % v
          to % cDot = from % cDot
          to % G_CH = from % G_CH
-         to % Q_grad_CH = from % Q_grad_CH
 #endif
 
 #ifdef MULTIPHASE
-         to % Q_grad_mu = from % Q_grad_mu
          to % invMa2    = from % invMa2
 #endif
 
@@ -1112,9 +1100,6 @@ module StorageClass
          safedeallocate(self % QNS)
          safedeallocate(self % QDotNS)
 
-         safedeallocate(self % FluxF)
-         safedeallocate(self % FluxG)
-         safedeallocate(self % FluxH)
          safedeallocate(self % contravariantFlux)
 
          if ( allocated(self % PrevQ) ) then
@@ -1128,8 +1113,8 @@ module StorageClass
          safedeallocate(self % S_NS)
          safedeallocate(self % S_NSP)
 
-#ifdef INCNS
-         safedeallocate(self % Q_grad_iNS)
+#ifdef NAVIERSTOKES
+         safedeallocate(self % AviscContravariantFlux)
 #endif
 #if defined (SPALARTALMARAS)
          safedeallocate(self % S_SA)
@@ -1142,10 +1127,12 @@ module StorageClass
             safedeallocate(self % U_xNS)
             safedeallocate(self % U_yNS)
             safedeallocate(self % U_zNS)
+            safedeallocate(self % Q_grad)
          end if
 #ifndef ACOUSTIC
          safedeallocate(self % mu_NS)
          safedeallocate(self % mu_turb_NS)
+         safedeallocate(self % LS_NS)
 #endif
          safedeallocate(self % rho)
 
@@ -1174,11 +1161,9 @@ module StorageClass
          safedeallocate(self % mu_z)
          safedeallocate(self % G_CH)
          safedeallocate(self % v)
-         safedeallocate(self % Q_grad_CH)
 #endif
 
 #ifdef MULTIPHASE
-         safedeallocate(self % Q_grad_mu)
          safedeallocate(self % invMa2)
 #endif
          safedeallocate(self % PrevQ)
@@ -1417,6 +1402,7 @@ module StorageClass
 #ifndef ACOUSTIC
          allocate( self % mu_NS     (1:3,0:Nf(1),0:Nf(2)) )
          allocate( self % u_tau_NS  (0:Nf(1),0:Nf(2)) )
+         allocate( self % u_tau_vec_NS  (1:NDIM,0:Nf(1),0:Nf(2)) )
          allocate( self % wallNodeDistance  (0:Nf(1),0:Nf(2)) )
 #endif
          
@@ -1478,6 +1464,7 @@ module StorageClass
 #ifndef ACOUSTIC
          self % mu_NS  = 0.0_RP
          self % u_tau_NS = 1.0_RP
+         self % u_tau_vec_NS = 0.0_RP
          self % wallNodeDistance = 0.0_RP
 #endif
 
@@ -1573,6 +1560,7 @@ module StorageClass
          end if
          safedeallocate(self % mu_NS)
          safedeallocate(self % u_tau_NS)
+         safedeallocate(self % u_tau_vec_NS)
          safedeallocate(self % wallNodeDistance)
          safedeallocate(self % rho )
 #if defined (ACOUSTIC)
@@ -1745,6 +1733,7 @@ module StorageClass
 #ifndef ACOUSTIC
          to % mu_NS  = from % mu_NS
          to % u_tau_NS  = from % u_tau_NS
+         to % u_tau_vec_NS  = from % u_tau_vec_NS
          to % wallNodeDistance  = from % wallNodeDistance
 #endif
 
