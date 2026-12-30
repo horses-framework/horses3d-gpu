@@ -1451,6 +1451,7 @@ Module SurfaceMesh
     Subroutine getU_tauInSurfaces(surfaces, mesh, saveUTauWithSign) 
 !        use BoundaryConditions
         use Physics
+        use PhysicsStorage, only: computeGradients
         use fluiddata
         implicit none
         type(SurfaceMesh_t)                                     :: surfaces
@@ -1482,6 +1483,12 @@ Module SurfaceMesh
 !!!$omp parallel do default(shared) private(faceID,meshFaceID,i,j)
              do faceID = 1, surfaces % zones(surfID) % no_of_faces
                 meshFaceID = surfaces % zones(surfID) % faces(faceID)
+                if (.not. computeGradients) then
+                    ! Euler flows without gradients: no viscous stress, so there is no friction
+                    mesh % faces(meshFaceID) % storage(1) % u_tau_NS     = 0.0_RP
+                    mesh % faces(meshFaceID) % storage(1) % u_tau_vec_NS = 0.0_RP
+                    cycle
+                end if
                 associate( Q => mesh % faces(meshFaceID) % storage(1) % Q, &
                            U_x => mesh % faces(meshFaceID) % storage(1) % U_x, &
                            U_y => mesh % faces(meshFaceID) % storage(1) % U_y, &

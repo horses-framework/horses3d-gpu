@@ -3,7 +3,7 @@ module SCsensorClass
 
    use SMConstants,       only: RP, PI, STD_OUT, NDIM, IX, IY, IZ, LINE_LENGTH
    use DGSEMClass,        only: ComputeTimeDerivative_f, DGSem
-   use PhysicsStorage,    only: grad_vars, GRADVARS_STATE, GRADVARS_ENERGY, GRADVARS_ENTROPY, NCONS
+   use PhysicsStorage,    only: grad_vars, GRADVARS_STATE, GRADVARS_ENERGY, GRADVARS_ENTROPY, NCONS, computeGradients
    use NodalStorageClass, only: NodalStorage, NodalStorage_t
    use ElementClass,      only: Element
    use Utilities,         only: toLower
@@ -257,6 +257,21 @@ module SCsensorClass
       else
          sensor % sVar = SC_RHOP_ID
 
+      end if
+!
+!     Gradients (Euler flows only have them if they are requested)
+!     ------------------------------------------------------------
+      if (.not. computeGradients) then
+         select case (sensor % sens_type)
+         case (SC_INTEGRAL_ID, SC_INTEGRAL_SQRT_ID, SC_MODAL_ID, SC_GMM_ID)
+            select case (sensor % sVar)
+            case (SC_RHO_GRAD_ID, SC_DIVV_ID, SC_DIVV_P_GRAD_ID)
+               write(STD_OUT,*) 'ERROR. This shock-capturing sensor needs gradients.'
+               write(STD_OUT,*) 'Euler flows only compute them with "compute gradients = .true.".'
+               error stop "Shock-capturing sensor needs gradients."
+
+            end select
+         end select
       end if
 
    end subroutine Set_SCsensor
@@ -594,13 +609,7 @@ module SCsensorClass
          e => sem % mesh % elements(eID)
          val = 0.0_RP
          do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
-            contribution = GetSensedVariable( &
-               sensor % sVar,                 &
-               e % storage % Q(:,i,j,k),      &
-               e % storage % U_x(:,i,j,k),    &
-               e % storage % U_y(:,i,j,k),    &
-               e % storage % U_z(:,i,j,k)     &
-            )
+            contribution = GetSensedVariable(sensor % sVar, e, i, j, k)
             val = val + NodalStorage(e % Nxyz(1)) % w(i) &
                       * NodalStorage(e % Nxyz(2)) % w(j) &
                       * NodalStorage(e % Nxyz(3)) % w(k) &
@@ -645,13 +654,7 @@ module SCsensorClass
          e => sem % mesh % elements(eID)
          val = 0.0_RP
          do k = 0, e % Nxyz(3) ; do j = 0, e % Nxyz(2) ; do i = 0, e % Nxyz(1)
-            contribution = GetSensedVariable( &
-               sensor % sVar,                 &
-               e % storage % Q(:,i,j,k),      &
-               e % storage % U_x(:,i,j,k),    &
-               e % storage % U_y(:,i,j,k),    &
-               e % storage % U_z(:,i,j,k)     &
-            )
+            contribution = GetSensedVariable(sensor % sVar, e, i, j, k)
             val = val + NodalStorage(e % Nxyz(1)) % w(i) &
                       * NodalStorage(e % Nxyz(2)) % w(j) &
                       * NodalStorage(e % Nxyz(3)) % w(k) &
@@ -714,13 +717,7 @@ module SCsensorClass
 !        Compute the sensed variable
 !        ---------------------------
          do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
-            sVar(i,j,k) = GetSensedVariable( &
-               sensor % sVar,                &
-               e % storage % Q(:,i,j,k),     &
-               e % storage % U_x(:,i,j,k),   &
-               e % storage % U_y(:,i,j,k),   &
-               e % storage % U_z(:,i,j,k)    &
-            )
+            sVar(i,j,k) = GetSensedVariable(sensor % sVar, e, i, j, k)
          end do       ; end do       ; end do
 !
 !        Switch to modal space
@@ -1224,7 +1221,12 @@ module SCsensorClass
 !
 !///////////////////////////////////////////////////////////////////////////////
 !
-   function GetSensedVariable(varType, Q, U_x, U_y, U_z) result(s)
+   function GetSensedVariable(varType, e, i, j, k) result(s)
+!
+!     -----------------------------------------------------------------
+!     Value at one node of the element. The gradients are read here and
+!     not passed in, because Euler flows may not have them.
+!     -----------------------------------------------------------------
 !
 !     -------
 !     Modules
@@ -1236,18 +1238,19 @@ module SCsensorClass
 !     ---------
 !     Interface
 !     ---------
-      integer,  intent(in) :: varType
-      real(RP), intent(in) :: Q(:)
-      real(RP), intent(in) :: U_x(:)
-      real(RP), intent(in) :: U_y(:)
-      real(RP), intent(in) :: U_z(:)
-      real(RP)             :: s
+      integer,       intent(in) :: varType
+      type(Element), intent(in) :: e
+      integer,       intent(in) :: i, j, k
+      real(RP)                  :: s
 !
 !     ---------------
 !     Local variables
 !     ---------------
+      real(RP) :: Q(NCONS)
       real(RP) :: ux(3), uy(3), uz(3)
 
+
+      Q = e % storage % Q(:,i,j,k)
 
       select case (varType)
       case (SC_RHO_ID)
@@ -1288,13 +1291,19 @@ module SCsensorClass
             ! of rho_x, m_x, E_x gives exactly [1, 0, 0]. The leading-order approximation
             ! -p*dW5/dx (W5 = -rho/p) drops a (rho/p)*dp/dx term that is not negligible,
             ! especially across a shock where p is not smooth relative to rho.
-            s = POW2(dot_product(Q, U_x)) + POW2(dot_product(Q, U_y)) + POW2(dot_product(Q, U_z))
+            s = POW2(dot_product(Q, e % storage % U_x(:,i,j,k))) + &
+                POW2(dot_product(Q, e % storage % U_y(:,i,j,k))) + &
+                POW2(dot_product(Q, e % storage % U_z(:,i,j,k)))
          else ! STATE or ENERGY: d(rho)/dx stored directly in U_x(IRHO)
-            s = POW2(U_x(IRHO)) + POW2(U_y(IRHO)) + POW2(U_z(IRHO))
+            s = POW2(e % storage % U_x(IRHO,i,j,k)) + &
+                POW2(e % storage % U_y(IRHO,i,j,k)) + &
+                POW2(e % storage % U_z(IRHO,i,j,k))
          end if
 
       case (SC_DIVV_ID)
-         call getVelocityGradients(Q, U_x, U_y, U_z, ux, uy, uz)
+         call getVelocityGradients(Q, e % storage % U_x(:,i,j,k), &
+                                      e % storage % U_y(:,i,j,k), &
+                                      e % storage % U_z(:,i,j,k), ux, uy, uz)
          s = (ux(1) + uy(2) + uz(3))**2
 
       end select

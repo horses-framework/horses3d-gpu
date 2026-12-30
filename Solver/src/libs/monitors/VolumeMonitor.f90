@@ -153,6 +153,23 @@ module VolumeMonitorClass
 
             end if
          end select
+!
+!        Two variables need gradients, which Euler flows only have if they are requested
+!        -------------------------------------------------------------------------------
+         if (.not. computeGradients) then
+            select case ( trim ( self % variable ) )
+            case ("enstrophy")
+               print*, 'Volume monitor ', self % ID, ': "enstrophy" needs gradients.'
+               print*, 'Euler flows only compute them with "compute gradients = .true.".'
+               error stop "Volume monitor needs gradients."
+
+            case ("kinetic energy balance")
+               print*, 'Volume monitor ', self % ID, ': "kinetic energy balance" is not available in Euler flows.'
+               print*, 'Use "Flow equations = NS" with "gradient variables = energy" (inviscid: "Reynolds number = 0.0").'
+               error stop "Volume monitor needs gradients."
+
+            end select
+         end if
 #elif defined(INCNS)
          select case ( trim ( self % variable ) )
          case ("mass")
