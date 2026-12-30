@@ -343,6 +343,9 @@ end module ProblemFileFunctions
                   q(3) = q(1)*v
                   q(4) = q(1)*w
                   q(5) = p/(gamma - 1._RP) + 0.5_RP*q(1)*(u**2 + v**2 + w**2)
+#if defined(SPALARTALMARAS)
+                  q(6) = q(1)*3.0_RP      ! same free-stream value as the inflow boundary condition
+#endif
 
                   mesh % elements(eID) % storage % q(:,i,j,k) = q 
                end do;        end do;        end do
