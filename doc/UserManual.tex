@@ -451,13 +451,14 @@ Pirozzoli harmonic [3] & $\rho^{H}$ & $f_{\rho E}=f_{\rho}\,\{E+p/\rho\}$ instea
 \end{tabular}
 \end{table}
 
-In the Riemann solvers Standard Roe, Roe-Pike, Low dissipation Roe, Matrix dissipation and Viscous NS, the eigenvalues of the dissipation are corrected for these averagings as for Pirozzoli and Kennedy-Gruber, except for Ranocha.
+With these averagings, except Ranocha, the Riemann solvers Standard Roe, Roe-Pike, Low dissipation Roe and Matrix dissipation use the same eigenvalue for the dissipation of both acoustic waves, $|v_n|+c$, where $c$ is the speed of sound [4].
 
 References:
 \begin{enumerate}
 \item[{[1]}] H. Ranocha and G.J. Gassner, \textit{Preventing pressure oscillations does not fix local linear stability issues of entropy-based split-form high-order schemes}, Communications on Applied Mathematics and Computation, 2021. \href{https://arxiv.org/abs/2009.13139}{arXiv:2009.13139}
 \item[{[2]}] C. De Michele and G. Coppola, \textit{Asymptotically entropy-conservative and kinetic-energy preserving numerical fluxes for compressible Euler equations}, Journal of Computational Physics, 2023. \href{https://arxiv.org/abs/2307.10918}{arXiv:2307.10918}
 \item[{[3]}] C. De Michele and G. Coppola, \textit{Novel pressure-equilibrium and kinetic-energy preserving fluxes for compressible flows based on the harmonic mean}, Journal of Computational Physics, 2024. \href{https://arxiv.org/abs/2407.03299}{arXiv:2407.03299}
+\item[{[4]}] P. Chandrashekar, \textit{Kinetic energy preserving and entropy stable finite volume schemes for compressible Euler and Navier-Stokes equations}, Communications in Computational Physics, 2013. \href{https://arxiv.org/abs/1209.4994}{arXiv:1209.4994}
 \end{enumerate}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

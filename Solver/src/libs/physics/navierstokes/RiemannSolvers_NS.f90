@@ -930,12 +930,19 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
-              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+         case(SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+!
+!           Same correction as for PI and KG, but with the largest acoustic eigenvalue, |u|+a
+!           (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6). With u+a, the flux would depend on
+!           which side of the face is the left one
+!           ----------------------------------------------------------------------------------
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
+
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
-!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
+!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1083,12 +1090,19 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
-              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+         case(SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+!
+!           Same correction as for PI and KG, but with the largest acoustic eigenvalue, |u|+a
+!           (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6). With u+a, the flux would depend on
+!           which side of the face is the left one
+!           ----------------------------------------------------------------------------------
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
+
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
-!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
+!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1248,12 +1262,19 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
-              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+         case(SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+!
+!           Same correction as for PI and KG, but with the largest acoustic eigenvalue, |u|+a
+!           (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6). With u+a, the flux would depend on
+!           which side of the face is the left one
+!           ----------------------------------------------------------------------------------
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
+
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
-!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
+!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1456,12 +1477,19 @@ module RiemannSolvers_NS
 !        Compute the Roe stabilization
 !        -----------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
-              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+         case(SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+!
+!           Same correction as for PI and KG, but with the largest acoustic eigenvalue, |u|+a
+!           (Chandrashekar 2013, arXiv 1209.4994, Eq. 6.6). With u+a, the flux would depend on
+!           which side of the face is the left one
+!           ----------------------------------------------------------------------------------
+            lambda(1) = max(lambda(1), lambda(5))
+            lambda(5) = lambda(1)
+
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
-!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
+!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -1630,12 +1658,10 @@ module RiemannSolvers_NS
 !        Compute the stabilization
 !        -------------------------
          select case (whichAverage)
-         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG, SHIMA_AVG, DMC_AVG, DMC_HARMONIC_AVG, &
-              DMC_GEOMETRIC_AVG, PIROZZOLI_HARMONIC_AVG)
+         case(PIROZZOLI_AVG, KENNEDYGRUBER_AVG)
 !
 !           ***************************************************************************
-!           Eigenvalue matrix is corrected for the kinetic energy preserving averages
-!           that do not conserve entropy (PI, KG and the like), see Winters et. al.
+!           Eigenvalue matrix is corrected for PI and KG variants, see Winters et. al.
 !           "A comparative study on polynomial dealiasing and split form discontinuous
 !           Galerkin schemes for under-resolved turbulence computations"
 !           ***************************************************************************
@@ -2257,6 +2283,7 @@ module RiemannSolvers_NS
 !     -> Pirozzoli
 !     -> Entropy conserving
 !     -> Chandrasekar
+!     -> Ranocha, Shima, De Michele-Coppola and Pirozzoli harmonic, see KEPEP_NormalFlux
 !
 !////////////////////////////////////////////////////////////////////////////////////////////
 !

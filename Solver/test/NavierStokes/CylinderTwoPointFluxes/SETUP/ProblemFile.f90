@@ -214,11 +214,11 @@
             storedCl        = -2.7238387681460807E-04_RP
             storedWakeU     = 2.7988391375878200E-14_RP
          case ("DeMicheleCoppola_LowDissipationRoe.control")
-            storedResiduals = [1.3842486642330634E+01_RP, 2.7099978790139264E+01_RP, 4.5138236979192115E-01_RP, &
-                               3.2461977757096200E+01_RP, 4.1346163895373434E+02_RP]
-            storedCd        = 3.1876166461130602E+01_RP
-            storedCl        = -6.7162778179863381E-04_RP
-            storedWakeU     = -7.0096342752471069E-14_RP
+            storedResiduals = [1.3859546663564993E+01_RP, 2.7076168129084468E+01_RP, 4.5217915609631731E-01_RP, &
+                               3.2445113017831368E+01_RP, 4.1397134296187596E+02_RP]
+            storedCd        = 3.1903414172768905E+01_RP
+            storedCl        = 3.5992130495277053E-04_RP
+            storedWakeU     = -6.5216724059516723E-14_RP
          case default
             storedResiduals = 0.0_RP ; storedCd = 0.0_RP ; storedCl = 0.0_RP ; storedWakeU = 0.0_RP
          end select

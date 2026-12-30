@@ -39,13 +39,14 @@ where \(v_n=\boldsymbol{v}\cdot\boldsymbol{n}\), and the means of the density, \
 
 Here, \(a^{log}=(a_R-a_L)/(\ln a_R-\ln a_L)\) is the logarithmic mean, \(a^{H}=2a_La_R/(a_L+a_R)\) the harmonic mean, \(\hat{a}=(a_R-a_L)/(a_R+a_L)\), \(S_N(x)=\sum_{n=0}^{N}x^{2n}/(2n+1)\) and \(G_N(x)=\sum_{n=0}^{N}x^{2n}\). The order \(N\) is set with `averaging series order`.
 
-In the Riemann solvers Standard Roe, Roe-Pike, Low dissipation Roe, Matrix dissipation and Viscous NS, the eigenvalues of the dissipation are corrected for these averagings as for Pirozzoli and Kennedy-Gruber, except for Ranocha.
+With these averagings, except Ranocha, the Riemann solvers Standard Roe, Roe-Pike, Low dissipation Roe and Matrix dissipation use the same eigenvalue for the dissipation of both acoustic waves, \(|v_n|+c\), where \(c\) is the speed of sound [4].
 
 References:
 
 1. H. Ranocha and G.J. Gassner, *Preventing pressure oscillations does not fix local linear stability issues of entropy-based split-form high-order schemes*, Communications on Applied Mathematics and Computation, 2021. [arXiv:2009.13139](https://arxiv.org/abs/2009.13139)
 2. C. De Michele and G. Coppola, *Asymptotically entropy-conservative and kinetic-energy preserving numerical fluxes for compressible Euler equations*, Journal of Computational Physics, 2023. [arXiv:2307.10918](https://arxiv.org/abs/2307.10918)
 3. C. De Michele and G. Coppola, *Novel pressure-equilibrium and kinetic-energy preserving fluxes for compressible flows based on the harmonic mean*, Journal of Computational Physics, 2024. [arXiv:2407.03299](https://arxiv.org/abs/2407.03299)
+4. P. Chandrashekar, *Kinetic energy preserving and entropy stable finite volume schemes for compressible Euler and Navier-Stokes equations*, Communications in Computational Physics, 2013. [arXiv:1209.4994](https://arxiv.org/abs/1209.4994)
 
 
 

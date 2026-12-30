@@ -17,8 +17,10 @@
 !               f_E = (gamma/(gamma-1) p) v.n + v^2/2 f_rho
 !        EC   ) entropy conserving: [[w]].f = [[rho v.n]]
 !        FACE ) the flux of the central Riemann solver in the direction n is the volume flux
-!        DISS ) the dissipation of the Roe-type solvers is the one of the group of the flux:
-!               same as chandrasekar if it is entropy conserving, same as pirozzoli otherwise
+!        DISS ) the dissipation of the Roe-type solvers is the one of the group of the flux: same as
+!               chandrasekar if it is entropy conserving. Otherwise, the largest one that pirozzoli
+!               gives for the two sides of the face (its acoustic eigenvalue is |vn+a|)
+!        SIDE ) the flux is the same from both sides of the face: F(QL,QR,n) = -F(QR,QL,-n)
 !        DEV  ) the fluxes computed on the GPU are equal to those computed on the CPU
 !               (only in OpenACC builds; otherwise the loops run on the CPU)
 !
@@ -31,7 +33,7 @@
 !
 program TestTwoPointFluxes
    use SMConstants
-   use FTValueDictionaryClass
+   use FTValueDictionaryClass, only: FTValueDictionary
    use PhysicsStorage_NS
    use FluidData_NS
    use RiemannSolvers_NS, only: SetRiemannSolver, TwoPointFlux_Selector, RiemannSolver_Selector
@@ -48,9 +50,9 @@ program TestTwoPointFluxes
    integer,       parameter :: N_NEW        = 12           ! New fluxes, in the order of ExactFluxes.inc
    integer,       parameter :: N_FLUXES     = N_NEW + 5
    integer,       parameter :: N_DISS       = 5
-   integer,       parameter :: N_CHECKS     = 9
-   integer,       parameter :: EXACT = 1, CONS = 2, SYMM = 3, KEP = 4, PEP = 5, EC = 6, FACE = 7, DISS = 8, DEV = 9
-   character(len=5),  parameter :: checkNames(N_CHECKS) = [character(len=5) :: "EXACT", "CONS", "SYMM", "KEP", "PEP", "EC", "FACE", "DISS", "DEV"]
+   integer,       parameter :: N_CHECKS     = 10
+   integer,       parameter :: EXACT = 1, CONS = 2, SYMM = 3, KEP = 4, PEP = 5, EC = 6, FACE = 7, DISS = 8, SIDE = 9, DEV = 10
+   character(len=5),  parameter :: checkNames(N_CHECKS) = [character(len=5) :: "EXACT", "CONS", "SYMM", "KEP", "PEP", "EC", "FACE", "DISS", "SIDE", "DEV"]
    character(len=32), parameter :: dissSolvers(N_DISS)  = [character(len=32) :: "standard roe", "roe-pike", &
                                                            "low dissipation roe", "matrix dissipation", "viscous ns"]
    character(len=32), parameter :: names(N_FLUXES) = [character(len=32) :: "ranocha", "shima", &
@@ -68,12 +70,14 @@ program TestTwoPointFluxes
    type(FTValueDictionary)  :: physicsVariables
    real(kind=RP)            :: timeRef
    logical                  :: success
-   integer                  :: iFlux, i, iDiss, nFail
+   integer                  :: iFlux, i, iDiss, iRef, iSide, nFail
    real(kind=RP)            :: err(N_CHECKS, N_FLUXES)
    real(kind=RP)            :: WL(5,N_PAIRS), WR(5,N_PAIRS), JaL(3,N_PAIRS), JaR(3,N_PAIRS), n(3,N_PAIRS), nUnit(3,N_PAIRS)
    real(kind=RP)            :: WP(5,N_PAIRS), scal(5,N_PAIRS)
-   real(kind=RP)            :: f(5,N_PAIRS), g(5,N_PAIRS), fCentral(5,N_PAIRS), expected(5)
-   real(kind=RP)            :: dissipation(5,N_PAIRS,N_DISS,N_FLUXES)
+   real(kind=RP)            :: f(5,N_PAIRS), g(5,N_PAIRS), fCentral(5,N_PAIRS), gCentral(5,N_PAIRS), expected(5)
+   real(kind=RP)            :: dissipation(5,N_PAIRS,2,N_DISS,N_FLUXES)     ! From the left and from the right side
+   integer                  :: largest(N_PAIRS)
+   real(kind=RP)            :: errSide(2)
 !
 !  Set up the Navier-Stokes physics
 !  --------------------------------
@@ -94,6 +98,7 @@ program TestTwoPointFluxes
       scal(:,i)  = FluxScale(WL(:,i), WR(:,i)) * norm2(n(:,i))
 !     Right state of the pressure equilibrium check: density of WR, p and v of WL
       WP(:,i)    = [WR(1,i), WL(2:5,i)]
+      largest(i) = LargestEigenvalueSide(WL(:,i), WR(:,i), nUnit(:,i))
    end do
 
    err = 0.0_RP
@@ -136,33 +141,47 @@ program TestTwoPointFluxes
       do i = 1, N_PAIRS
          err(FACE,iFlux) = max(err(FACE,iFlux), MaxAbs((g(:,i) - fCentral(:,i)) * norm2(n(:,i)) / scal(:,i)))
       end do
+      call FaceFluxes(WR, WL, -nUnit, gCentral, err(DEV,iFlux))
 !
-!     Dissipation of the Roe-type solvers, for all the solvers that use the averaging to correct the eigenvalues
-!     ----------------------------------------------------------------------------------------------------------
+!     Roe-type solvers: all the ones that use the averaging to correct the eigenvalues of the dissipation
+!     ---------------------------------------------------------------------------------------------------
       do iDiss = 1, N_DISS
          call SelectFlux(names(iFlux), orders(iFlux), dissSolvers(iDiss))
-         call FaceFluxes(WL, WR, nUnit, g, err(DEV,iFlux))
-         dissipation(:,:,iDiss,iFlux) = fCentral - g
+         call FaceFluxes(WL, WR,  nUnit, f, err(DEV,iFlux))
+         call FaceFluxes(WR, WL, -nUnit, g, err(DEV,iFlux))
+         dissipation(:,:,1,iDiss,iFlux) = fCentral - f
+         dissipation(:,:,2,iDiss,iFlux) = g - gCentral
+         do i = 1, N_PAIRS
+            err(SIDE,iFlux) = max(err(SIDE,iFlux), MaxAbs((f(:,i) + g(:,i)) * norm2(n(:,i)) / scal(:,i)))
+         end do
       end do
    end do
 
    do iFlux = 1, N_FLUXES ; do iDiss = 1, N_DISS ; do i = 1, N_PAIRS
-      err(DISS,iFlux) = max(err(DISS,iFlux), MaxAbs((dissipation(:,i,iDiss,iFlux) - &
-                            dissipation(:,i,iDiss,merge(CHANDRASEKAR_ID, PIROZZOLI_ID, isEC(iFlux)))) * norm2(n(:,i)) / scal(:,i)))
+      iRef = merge(CHANDRASEKAR_ID, PIROZZOLI_ID, isEC(iFlux))
+      do iSide = 1, 2
+         errSide(iSide) = MaxAbs((dissipation(:,i,1,iDiss,iFlux) - dissipation(:,i,iSide,iDiss,iRef)) * norm2(n(:,i)) / scal(:,i))
+      end do
+      if ( largest(i) .eq. 0 ) then
+         err(DISS,iFlux) = max(err(DISS,iFlux), minval(errSide))
+      else
+         err(DISS,iFlux) = max(err(DISS,iFlux), errSide(largest(i)))
+      end if
    end do                ; end do               ; end do
 !
 !  Results
 !  -------
    print '(/,A)', "TestTwoPointFluxes: maximum normalized errors"
-   print '(A32,A3,9A10)', "flux", "N", checkNames
+   print '(A32,A3,10A10)', "flux", "N", checkNames
    do iFlux = 1, N_FLUXES
-      print '(A32,I3,9ES10.2)', names(iFlux), orders(iFlux), err(:,iFlux)
+      print '(A32,I3,10ES10.2)', names(iFlux), orders(iFlux), err(:,iFlux)
    end do
    print '(A)', "N = -1: averaging series order not given"
 
    nFail = 0
    do iFlux = 1, N_NEW
-      call Check([err([EXACT, CONS, SYMM, KEP, PEP, FACE, DISS],iFlux)] .le. TOL, checkNames([EXACT, CONS, SYMM, KEP, PEP, FACE, DISS]), iFlux)
+      call Check([err([EXACT, CONS, SYMM, KEP, PEP, FACE, DISS, SIDE],iFlux)] .le. TOL, &
+                 checkNames([EXACT, CONS, SYMM, KEP, PEP, FACE, DISS, SIDE]), iFlux)
       if ( isEC(iFlux) ) call Check([err(EC,iFlux)] .le. TOL, checkNames([EC]), iFlux)
    end do
    do iFlux = 1, N_FLUXES
@@ -180,10 +199,12 @@ program TestTwoPointFluxes
    call Check([err(PEP,PIROZZOLI_ID)]     .ge. MIN_CONTROL, ["control PEP"], PIROZZOLI_ID)
    call Check([err(PEP,KENNEDYGRUBER_ID)] .ge. MIN_CONTROL, ["control PEP"], KENNEDYGRUBER_ID)
    call Check([err(KEP,DUCROS_ID)]        .ge. MIN_CONTROL, ["control KEP"], DUCROS_ID)
-   do iDiss = 1, N_DISS
-      call Check([maxval(abs(dissipation(:,:,iDiss,CHANDRASEKAR_ID) - dissipation(:,:,iDiss,PIROZZOLI_ID)))] .ge. MIN_CONTROL, &
+   do iDiss = 1, N_DISS - 1      ! viscous ns uses the largest eigenvalue for all the averages
+      call Check([maxval(abs(dissipation(:,:,:,iDiss,CHANDRASEKAR_ID) - dissipation(:,:,:,iDiss,PIROZZOLI_ID)))] .ge. MIN_CONTROL, &
                  ["control DISS "//dissSolvers(iDiss)], CHANDRASEKAR_ID)
    end do
+   call Check([count(largest .eq. 1), count(largest .eq. 2)] .ge. N_PAIRS / 10, &
+              ["control DISS, pairs with vn > 0", "control DISS, pairs with vn < 0"], PIROZZOLI_ID)
 
    if ( nFail .gt. 0 ) then
       print '(A,I0,A)', "TestTwoPointFluxes: ", nFail, " check(s) FAILED"
@@ -340,6 +361,26 @@ contains
       s   = rho * a * [1.0_RP, a, a, a, a**2]
 
    end function FluxScale
+
+!
+!  Side of the face from which |vn+a| is the largest acoustic eigenvalue: the one where the flow comes from.
+!  0 if it is not known: vn changes its sign, or the jump is so large that the entropy fix, which increases
+!  the eigenvalues up to twice their jump, could change the order
+!  ---------------------------------------------------------------------------------------------------------
+   pure integer function LargestEigenvalueSide(WL, WR, n) result(iSide)
+      implicit none
+      real(kind=RP), intent(in) :: WL(5), WR(5), n(3)
+      real(kind=RP)             :: vnL, vnR, aL, aR
+
+      vnL = dot_product(WL(2:4), n)                       ; vnR = dot_product(WR(2:4), n)
+      aL  = sqrt(thermodynamics % gamma * WL(5) / WL(1))  ; aR  = sqrt(thermodynamics % gamma * WR(5) / WR(1))
+      iSide = 0
+      if ( 2.0_RP * (abs(vnR - vnL) + abs(aR - aL)) .lt. min(aL, aR) ) then
+         if ( min(vnL, vnR) .gt. 0.0_RP ) iSide = 1
+         if ( max(vnL, vnR) .lt. 0.0_RP ) iSide = 2
+      end if
+
+   end function LargestEigenvalueSide
 
    pure function EntropyVariables(W) result(v)
       implicit none

@@ -348,7 +348,7 @@ module Utilities
 !
 !     ****************************************************************************
 !        Ratio between the arithmetic and the logarithmic mean, {{a}}/a^log, exact
-!        to round-off (the series of logarithmicMean is shorter: error < 1.1e-9).
+!        to round-off (the series of logarithmicMean is shorter: error < 1.2e-9).
 !
 !        It gives the logarithmic mean of a, and also that of its inverse:
 !           a^log = {{a}}/ratio   ,   (1/a)^log = {{1/a}}/ratio
