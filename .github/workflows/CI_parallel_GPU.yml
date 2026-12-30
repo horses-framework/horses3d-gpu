@@ -1200,6 +1200,22 @@ jobs:
         if: '!cancelled()'
 
 #
+# 57b) Euler flow around a circle, without gradients (the only such case here)
+# ----------------------------------------------------------------------------
+      - name: Build BoxAroundCircle
+        working-directory: ./Solver/test/Euler/BoxAroundCircle/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=PARALLEL ENABLE_THREADS=NO WITH_METIS=YES
+        if: '!cancelled()'
+
+      - name: Run BoxAroundCircle
+        working-directory: ./Solver/test/Euler/BoxAroundCircle
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh BoxAroundCircle mpirun -np 2 --bind-to none ./horses3d.ns BoxAroundCircle.control
+        if: '!cancelled()'
+
+#
 # 58) Isentropic vortex in a single rotating reference frame
 # ----------------------------------------------------------
       - name: Generate IsentropicVortexSRF mesh
