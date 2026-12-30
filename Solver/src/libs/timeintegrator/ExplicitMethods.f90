@@ -283,6 +283,18 @@ MODULE ExplicitMethods
                if (dts) call ComputePseudoTimeDerivative(mesh, tk, global_dt)
             end if
 
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+            if (allocated(mesh % volumeG)) then
+               !$acc parallel loop gang vector collapse(2) present(mesh,a,b,c,deltaT)
+               do i = 0, mesh % NDOF - 1
+                  do m = 1, NCONS
+                     mesh % volumeG(m,i) = a(stage) * mesh % volumeG(m,i) + mesh % volumeQDot(m,i)
+                     mesh % volumeQ(m,i) = mesh % volumeQ(m,i) + c(stage)*deltaT * mesh % volumeG(m,i)
+                  end do
+               end do
+               !$acc end parallel loop
+            else
+#endif
             !$acc parallel loop gang present(mesh,a,b,c,deltaT)
             do id = 1, SIZE( mesh % elements )
                !$acc loop vector collapse(3)
@@ -308,6 +320,9 @@ MODULE ExplicitMethods
                end do
             end do ! id
             !$acc end parallel loop
+#if defined(NAVIERSTOKES) && defined(_OPENACC) && !defined(SPALARTALMARAS)
+            end if
+#endif
 
          end do ! stage
 

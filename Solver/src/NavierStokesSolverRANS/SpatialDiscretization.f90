@@ -1096,7 +1096,7 @@ module SpatialDiscretization
          type(Element)           :: e
          real(kind=RP)           :: t
          type(HexMesh)           :: mesh
-         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &

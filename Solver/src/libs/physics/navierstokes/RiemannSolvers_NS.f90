@@ -69,6 +69,9 @@ module RiemannSolvers_NS
    public RiemannSolver_Selector
    public RiemannSolverRotref_Selector, TwoPointFluxRotref_Selector
    public CheckRotrefSupport
+   public StandardDG_TwoPointFlux, Morinishi_TwoPointFlux, Ducros_TwoPointFlux
+   public KennedyGruber_TwoPointFlux, Pirozzoli_TwoPointFlux
+   public EntropyConserving_TwoPointFlux, Chandrasekar_TwoPointFlux
 
    abstract interface
       !subroutine RiemannSolverFCN(Nx, Ny, QLeft, QRight, nHat, t1, t2, flux)

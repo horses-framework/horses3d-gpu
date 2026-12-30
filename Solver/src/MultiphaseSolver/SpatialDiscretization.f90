@@ -1068,7 +1068,7 @@ endif
 
          integer                 :: i,j,k,eID,eq
 
-         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &
@@ -1622,7 +1622,7 @@ endif
 
          integer                 :: i,j,k
 
-         call ScalarWeakIntegrals_StdFace( NCOMP, mesh % elements(eID) % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCOMP, mesh % elements(eID), &
                       mesh % faces(mesh % elements(eID) % faceIDs(EFRONT))  % storage(mesh % elements(eID) % faceSide(EFRONT))  % fStar, &
                       mesh % faces(mesh % elements(eID) % faceIDs(EBACK))   % storage(mesh % elements(eID) % faceSide(EBACK))   % fStar, &
                       mesh % faces(mesh % elements(eID) % faceIDs(EBOTTOM)) % storage(mesh % elements(eID) % faceSide(EBOTTOM)) % fStar, &
