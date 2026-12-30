@@ -297,7 +297,8 @@ Module SurfaceMesh
                 if (j .gt. size(mesh % zones)) cycle bcs_loop
                 ! if ( BCs(j) % bc % BCType .eq. "noslipwall" ) isNoSlip = .true.
                 !isNoSlip = ( BCs(j) % bc % BCType .eq. "noslipwall" ) 
-                isNoSlip = ( mesh % zones(j) % zoneBCName .eq. "noslipwall" ) 
+                isNoSlip = ( mesh % zones(j) % zoneBCName .eq. "noslipwall" .or. &
+                             mesh % zones(j) % zoneBCName .eq. "wallmodel" ) 
                 numberOfFaces = mesh % zones(j) % no_of_faces
                 allocate( facesIDs(numberOfFaces) )
                 facesIDs = mesh % zones(j) % faces
@@ -642,7 +643,8 @@ Module SurfaceMesh
             isNoSlip = any(zonesIDs /= -1)
             do i = 1, no_of_zones
                 if (zonesIDs(i) .eq. -1) cycle
-                if (mesh % zones(zonesIDs(i)) % zoneBCName .ne. "noslipwall") isNoSlip = .false.
+                if (mesh % zones(zonesIDs(i)) % zoneBCName .ne. "noslipwall" .and. &
+                    mesh % zones(zonesIDs(i)) % zoneBCName .ne. "wallmodel") isNoSlip = .false.
             end do
 
             deallocate(zonesIDs, zones_names) 

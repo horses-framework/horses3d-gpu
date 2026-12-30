@@ -66,11 +66,11 @@ use channel           = .true.
 #end
 
 #define boundary left
-  type = NoSlipWall
+  type = WallModel
 #end
 
 #define boundary right
-  type = NoSlipWall
+  type = WallModel
 #end
 
 #define boundary top

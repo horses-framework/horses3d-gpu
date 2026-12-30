@@ -84,16 +84,6 @@ module SpatialDiscretization
          if (.not. sem % mesh % child) then ! If this is a child mesh, all these constructs were already initialized for the parent mesh
 
             call hnRange(sem % mesh, hnmin, hnmax)
-!
-!           Wall functions are not supported in the Spalart-Allmaras solver yet. The keyword
-!           is checked here (once, before the time loop) and not with the zones' useWallFunction
-!           flags, which Initialize_WallConnection sets later.
-!           -------------------------------------------------------------------------------
-            if ( controlVariables % containsKey("wall function") ) then
-               write(STD_OUT,'(A)') "Wall functions are not supported in the Spalart-Allmaras solver"
-               errorMessage(STD_OUT)
-               error stop
-            end if
 
             if ( MPI_Process % isRoot ) then
                write(STD_OUT,'(/)')
@@ -1321,6 +1311,9 @@ module SpatialDiscretization
 !          FlowState in ComputeTimeDerivative.
 !        * The viscous normal flux (plus the artificial viscosity one) is stored in
 !          faces(:) % storage(2) % FStar, where FlowNeumann modifies it.
+!        * On zones with a wall model ("wall function boundaries"; WallModel boundary
+!          condition), the momentum components of that flux are replaced by the
+!          modelled wall shear stress. The surface monitors use it (SurfaceIntegrals).
 !        * The numerical flux, (inviscid - viscous) * jacobian, is stored in
 !          faces(:) % storage(1) % FStar and projected to the element.
 !     The fluxes themselves are computed point by point on the host, with the
@@ -1331,6 +1324,9 @@ module SpatialDiscretization
       USE ElementClass
       use FaceClass
       use RiemannSolvers_NSSA
+      use WallFunctionBC,           only: WallViscousFlux
+      use WallFunctionConnectivity, only: WallGetFaceConnectedQ, meanVelocity
+      use WallFunctionDefinitions,  only: useAverageV
       IMPLICIT NONE
 !
 !     ---------
@@ -1348,6 +1344,14 @@ module SpatialDiscretization
       REAL(KIND=RP)                   :: inv_flux(NCONS)
       real(kind=RP)                   :: mu, kappa, beta
       real(kind=RP)                   :: fv_3d(NCONS,NDIM)
+      integer                         :: fID_zoneStart, faceID_wm
+      real(kind=RP)                   :: Qwm(NCONS), xwm(NDIM), V(NDIM), Vavg(NDIM)
+      real(kind=RP)                   :: rho, muLam, kappaLam, dWall, utau
+!
+!     Index of the first face of each wall-model zone in the wall-model arrays
+!     (same ordering as in the NS solver)
+!     ------------------------------------------------------------------------
+      fID_zoneStart = 0
 
       do zoneID = 1, size(mesh % zones)
 !
@@ -1388,6 +1392,51 @@ module SpatialDiscretization
             end associate
          end do
 !$omp end do
+!
+!        Wall model
+!        ----------
+!        Replace the momentum components of the viscous flux with the wall shear
+!        stress of the wall model (WallViscousFlux only sets IRHOU:IRHOW). The state
+!        is taken at the opposite face of the wall element (WallGetFaceConnectedQ), at
+!        a distance dWall from the wall. The rest of the flux is kept: in particular
+!        the diffusion of the SA variable, which is zero at the wall (Dirichlet, as in
+!        the wall-resolved case) and grows linearly in the log layer, nu_t = kappa*u_tau*y.
+!        The wall should be a WallModel boundary (WallModelBC): slip for the inviscid
+!        flux and the gradients, so that no-slip is not imposed on the unresolved near-wall
+!        layer. With a NoSlipWall boundary (as in horses3d), the no-slip ghost state and
+!        gradients add an unmodelled friction and the wall shear stress is underpredicted.
+!        ------------------------------------------------------------------------------
+         if ( mesh % zones(zoneID) % useWallFunction .and. flowIsNavierStokes ) then
+!$omp do schedule(runtime) private(fID, i, j, faceID_wm, Qwm, xwm, V, Vavg, rho, muLam, kappaLam, dWall, utau)
+            do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+               fID = mesh % zones(zoneID) % faces(zonefID)
+               faceID_wm = fID_zoneStart + zonefID
+               associate( f => mesh % faces(fID) )
+
+               do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
+                  call WallGetFaceConnectedQ(mesh, f, Qwm, xwm, faceID_wm, i, j)
+                  rho = Qwm(IRHO)
+                  V   = Qwm(IRHOU:IRHOW) / rho
+                  call get_laminar_mu_kappa(Qwm, muLam, kappaLam)
+                  dWall = norm2(xwm - f % geom % x(:,i,j))
+
+                  if ( useAverageV ) then
+                     Vavg = meanVelocity(:,faceID_wm,i,j)
+                  else
+                     Vavg = 0.0_RP
+                  end if
+
+                  utau = f % storage(1) % u_tau_NS(i,j)
+                  call WallViscousFlux(V, dWall, f % geom % normal(:,i,j), rho, muLam, Vavg, &
+                                       f % storage(2) % FStar(:,i,j), utau)
+                  f % storage(1) % u_tau_NS(i,j) = utau
+               end do ; end do
+
+               end associate
+            end do
+!$omp end do
+            fID_zoneStart = fID_zoneStart + mesh % zones(zoneID) % no_of_faces
+         end if
 !
 !        Neumann part of the boundary condition (loops over the whole zone)
 !        ------------------------------------------------------------------
