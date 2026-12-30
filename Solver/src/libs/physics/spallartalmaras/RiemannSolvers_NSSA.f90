@@ -500,6 +500,7 @@ module RiemannSolvers_NSSA
          QRRot(4) = QRight(2) * t2(1) + QRight(3) * t2(2) + QRight(4) * t2(3)
 
          QLRot(5) = QLeft(5) ; QRRot(5) = QRight(5)
+         QLRot(6) = QLeft(6) ; QRRot(6) = QRight(6)
 
          thetaL = QLeft(IRHOTHETA)/QLeft(1)  ;  thetaR = QRight(IRHOTHETA)/QRight(1)
 !
@@ -802,6 +803,7 @@ module RiemannSolvers_NSSA
          QRRot(4) = QRight(2) * t2(1) + QRight(3) * t2(2) + QRight(4) * t2(3)
 
          QLRot(5) = QLeft(5) ; QRRot(5) = QRight(5)
+         QLRot(6) = QLeft(6) ; QRRot(6) = QRight(6)
 
          thetaL = QLeft(IRHOTHETA)/QLeft(1)  ;  thetaR = QRight(IRHOTHETA)/QRight(1)
 !
@@ -1686,7 +1688,7 @@ module RiemannSolvers_NSSA
          zL(3) = zL(1) * vL         ; zR(3) = zR(1) * vR
          zL(4) = zL(1) * wL         ; zR(4) = zR(1) * wR
 
-         zSum = zL + zR
+         zSum(1:5) = zL(1:5) + zR(1:5)
          invZ1Sum = 1.0_RP / zSum(1)
 
          call logarithmicMean(zL(1),zR(1), z1Log)
@@ -2239,7 +2241,7 @@ module RiemannSolvers_NSSA
          zL(3) = zL(1) * vL         ; zR(3) = zR(1) * vR
          zL(4) = zL(1) * wL         ; zR(4) = zR(1) * wR
 
-         zAv = 0.5_RP * (zL + zR)
+         zAv(1:5) = 0.5_RP * (zL(1:5) + zR(1:5))
          invZ1Av = 1.0_RP / zAv(1)
 
          call logarithmicMean(zL(1),zR(1), z1Log)
