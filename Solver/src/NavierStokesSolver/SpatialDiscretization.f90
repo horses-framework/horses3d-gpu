@@ -1719,7 +1719,14 @@ module SpatialDiscretization
 !        ------------------------
 !        Multiply by the Jacobian
 !        ------------------------
-         if (SCdev_isActive) then
+         if (.not. flowIsNavierStokes) then
+!
+!           Euler flows: there is no viscous flux in FStar(2)
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
+            end do ; end do ;  end do
+         elseif (SCdev_isActive) then
 !
 !           Artificial viscosity: average of both sides
 !           -------------------------------------------
@@ -1733,15 +1740,10 @@ module SpatialDiscretization
                   fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
                                                   - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
             end do ; end do ;  end do
-         elseif (flowIsNavierStokes) then
-            !$acc loop vector collapse(3)
-            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
-            end do ; end do ;  end do
          else
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
+                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
             end do ; end do ;  end do
          end if
 !
@@ -1817,19 +1819,20 @@ module SpatialDiscretization
 !        ------------------------
 !        Multiply by the Jacobian
 !        ------------------------
+         if (.not. flowIsNavierStokes) then
+!
+!           Euler flows: there is no viscous flux in FStar(2)
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
+            end do ; end do ;  end do
+         else
          !$acc loop vector collapse(2)
          do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1)
-            if (flowIsNavierStokes) then
-               !$acc loop seq
-               do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
-               enddo
-            else
-               !$acc loop seq
-               do eq = 1, NCONS
-                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
-               enddo
-            end if
+            !$acc loop seq
+            do eq = 1, NCONS
+               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+            enddo
 !
 !           Artificial viscosity (see computeElementInterfaceFlux)
 !           ------------------------------------------------------
@@ -1842,6 +1845,7 @@ module SpatialDiscretization
                enddo
             end if
          end do ;  end do
+         end if
 !
 !        ---------------------------
 !        Return the flux to elements: The sign in eR % storage % FstarB has already been accouted.
