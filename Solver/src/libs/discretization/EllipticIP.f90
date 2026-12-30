@@ -273,7 +273,9 @@ module EllipticIP
          else
 
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_sequential), mesh % elements_sequential, nGradEqn)
+#ifdef _HAS_MPI_
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_mpi), mesh % elements_mpi, nGradEqn)
+#endif
          end if
 !
 !        Rotary periodic faces: rotate the gradients prolonged to side 2 (see RotaryFaceRotations)

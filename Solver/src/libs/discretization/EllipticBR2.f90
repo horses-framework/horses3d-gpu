@@ -202,7 +202,9 @@ module EllipticBR2
 !$omp end do    
          else
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_sequential), mesh % elements_sequential, nGradEqn)
+#ifdef _HAS_MPI_
             call HexMesh_ProlongGradientsToFaces(mesh, size(mesh % elements_mpi), mesh % elements_mpi, nGradEqn)
+#endif
          end if
 !
 !        **********************************************
