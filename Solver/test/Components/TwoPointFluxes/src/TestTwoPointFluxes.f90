@@ -199,7 +199,7 @@ program TestTwoPointFluxes
    call Check([err(PEP,PIROZZOLI_ID)]     .ge. MIN_CONTROL, ["control PEP"], PIROZZOLI_ID)
    call Check([err(PEP,KENNEDYGRUBER_ID)] .ge. MIN_CONTROL, ["control PEP"], KENNEDYGRUBER_ID)
    call Check([err(KEP,DUCROS_ID)]        .ge. MIN_CONTROL, ["control KEP"], DUCROS_ID)
-   do iDiss = 1, N_DISS - 1      ! viscous ns uses the largest eigenvalue for all the averages
+   do iDiss = 1, N_DISS - 1      ! Without viscous ns: maxval(abs(lambda)) can be the same for both averages
       call Check([maxval(abs(dissipation(:,:,:,iDiss,CHANDRASEKAR_ID) - dissipation(:,:,:,iDiss,PIROZZOLI_ID)))] .ge. MIN_CONTROL, &
                  ["control DISS "//dissSolvers(iDiss)], CHANDRASEKAR_ID)
    end do
