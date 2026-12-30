@@ -383,6 +383,9 @@
 
          end if
       end if
+!
+!     The device copies hold the default values until here
+      !$acc update device(flowIsNavierStokes, computeGradients)
 
       ! If Lamb vector is requested, computeGradient should be enabled
       if (controlVariables % logicalValueForKey(saveLambVectorKey) .or. &

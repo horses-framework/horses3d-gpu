@@ -60,8 +60,13 @@ module SpatialDiscretizationSRF
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
-                                       mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+!              Euler flows have no viscous flux, and their gradients may not be allocated
+               if (flowIsNavierStokes) then
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , &
+                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+               else
+                  viscousFlux = 0.0_RP
+               end if
             
                do eq =1, NCONS
 
@@ -143,10 +148,15 @@ module SpatialDiscretizationSRF
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
-                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                          mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
-                                          mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+!                 Euler flows have no viscous flux, and their gradients may not be allocated
+                  if (flowIsNavierStokes) then
+                     call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), &
+                                             mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
+                                             mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
+                                             mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+                  else
+                     Flux = 0.0_RP
+                  end if
                   !$acc loop seq
                   do eq = 1, NCONS
            

@@ -526,14 +526,17 @@ module SpatialDiscretization
 !        Compute Riemann solver of non-shared faces
 !        ******************************************
 !
+!        Not for Euler flows: no viscous flux, and the gradients may not be allocated
+         if (flowIsNavierStokes) then
 !$omp do schedule(runtime) private(fID)
 !$acc parallel loop gang collapse(2) present(mesh) async(1)
-      do iFace = 1, size(mesh % faces_interior) ; do side = 1,2
-         fID = mesh % faces_interior(iFace)
-         call computeElementInterfaceFlux_viscous(mesh % faces(fID), side)
-      end do ; end do 
+            do iFace = 1, size(mesh % faces_interior) ; do side = 1,2
+               fID = mesh % faces_interior(iFace)
+               call computeElementInterfaceFlux_viscous(mesh % faces(fID), side)
+            end do ; end do
 !$acc end parallel loop
 !$omp end do
+         end if
       
 !$omp do schedule(runtime) private(fID)
 !$acc parallel loop gang present(mesh) async(1)
@@ -1463,8 +1466,13 @@ module SpatialDiscretization
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
-                                       mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+!              Euler flows have no viscous flux, and their gradients may not be allocated
+               if (flowIsNavierStokes) then
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , &
+                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
+               else
+                  viscousFlux = 0.0_RP
+               end if
                
                do eq =1, NCONS
 
@@ -1549,10 +1557,15 @@ module SpatialDiscretization
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
-                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                          mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
-                                          mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+!                 Euler flows have no viscous flux, and their gradients may not be allocated
+                  if (flowIsNavierStokes) then
+                     call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), &
+                                             mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
+                                             mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
+                                             mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
+                  else
+                     Flux = 0.0_RP
+                  end if
                   !$acc loop seq
                   do eq = 1, NCONS
               
@@ -1674,8 +1687,11 @@ module SpatialDiscretization
          
          integer       :: i, j, eq
 
-         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
-                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
+!        Euler flows have no viscous flux, and unStar may not be allocated
+         if (flowIsNavierStokes) then
+            call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                            ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         end if
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
@@ -1717,10 +1733,15 @@ module SpatialDiscretization
                   fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j) &
                                                   - 0.5_RP * (fc % storage(1) % AviscFlux(eq,i,j) + fc % storage(2) % AviscFlux(eq,i,j))
             end do ; end do ;  end do
-         else
+         elseif (flowIsNavierStokes) then
             !$acc loop vector collapse(3)
             do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
                   fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+            end do ; end do ;  end do
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
             end do ; end do ;  end do
          end if
 !
@@ -1746,26 +1767,29 @@ module SpatialDiscretization
 !        Viscous fluxes
 !        --------------
 !
-         call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
-                                   fc % Nf(2), 0, &
-                                   fc % storage(1) % Q , &
-                                   fc % storage(1) % U_x, &
-                                   fc % storage(1) % U_y, &
-                                   fc % storage(1) % U_z, &
-                                   fc % storage(1) % mu_NS, &
-                                   fc % storage(1) % unStar)
+!        Euler flows have no viscous flux, and their gradients may not be allocated
+         if (flowIsNavierStokes) then
+            call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
+                                      fc % Nf(2), 0, &
+                                      fc % storage(1) % Q , &
+                                      fc % storage(1) % U_x, &
+                                      fc % storage(1) % U_y, &
+                                      fc % storage(1) % U_z, &
+                                      fc % storage(1) % mu_NS, &
+                                      fc % storage(1) % unStar)
            
-         call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), & 
-                                   fc % Nf(2), 0, &
-                                   fc % storage(2) % Q , &
-                                   fc % storage(2) % U_x, &
-                                   fc % storage(2) % U_y, &
-                                   fc % storage(2) % U_z, &
-                                   fc % storage(2) % mu_NS, &
-                                   fc % storage(2) % unStar)
+            call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
+                                      fc % Nf(2), 0, &
+                                      fc % storage(2) % Q , &
+                                      fc % storage(2) % U_x, &
+                                      fc % storage(2) % U_y, &
+                                      fc % storage(2) % U_z, &
+                                      fc % storage(2) % mu_NS, &
+                                      fc % storage(2) % unStar)
 
-         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
-                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
+            call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                            ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         end if
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
@@ -1795,10 +1819,17 @@ module SpatialDiscretization
 !        ------------------------
          !$acc loop vector collapse(2)
          do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1)
-            !$acc loop seq
-            do eq = 1, NCONS
-               fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
-            enddo
+            if (flowIsNavierStokes) then
+               !$acc loop seq
+               do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = (fc % storage(1) % FStar(eq,i,j) - fc % storage(2) % FStar(eq,i,j)) * fc % geom % jacobian(i,j)
+               enddo
+            else
+               !$acc loop seq
+               do eq = 1, NCONS
+                  fc % storage(1) % FStar(eq,i,j) = fc % storage(1) % FStar(eq,i,j) * fc % geom % jacobian(i,j)
+               enddo
+            end if
 !
 !           Artificial viscosity (see computeElementInterfaceFlux)
 !           ------------------------------------------------------
@@ -1864,7 +1895,24 @@ module SpatialDiscretization
       nZones = size(mesh % zones)
       do zoneID=1, nZones
          
-         if (mesh %zones(zoneID) % useWallFunction) then
+         if (.not. flowIsNavierStokes) then
+!
+!           Euler: no viscous flux nor wall function, and the gradients may not be allocated
+!           --------------------------------------------------------------------------------
+!$omp do schedule(runtime)
+            !$acc parallel loop gang present(mesh) async(1)
+            do zonefID = 1, mesh % zones(zoneID) % no_of_faces
+               fID =  mesh % zones(zoneID) % faces(zonefID)
+
+               !$acc loop vector collapse(3)
+               do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1) ; do eq = 1, NCONS
+                  mesh % faces(fID) % storage(2) % FStar(eq,i,j) = 0.0_RP
+               end do ; end do ; end do
+            end do
+            !$acc end parallel loop
+!$omp end do
+
+         elseif (mesh %zones(zoneID) % useWallFunction) then
             
 !$omp do schedule(runtime)
             !$acc parallel loop gang present(mesh) async(1)
@@ -1968,10 +2016,12 @@ module SpatialDiscretization
 !$omp end do
          end if
 
-!        FlowNeumann loops over the whole zone itself: run it on one thread
+!        FlowNeumann (boundary conditions on the viscous flux) loops over the whole zone itself: run it on one thread
+         if (flowIsNavierStokes) then
 !$omp single
-         CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))                             
+            CALL BCs(zoneID) % bc % FlowNeumann(mesh, mesh % zones(zoneID))
 !$omp end single
+         end if
          
          if (rotationParams % srfEnabled) then
             call computeBoundaryFlux_SRF(mesh, zoneID)

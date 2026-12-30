@@ -5182,9 +5182,12 @@ slavecoord:             DO l = 1, 4
 
          !$acc enter data copyin(self % elements(eID) % storage % Q)
          !$acc enter data copyin(self % elements(eID) % storage % QDot)
-         !$acc enter data copyin(self % elements(eID) % storage % U_x)
-         !$acc enter data copyin(self % elements(eID) % storage % U_y)
-         !$acc enter data copyin(self % elements(eID) % storage % U_z)
+!        The gradient pointers (here and in the faces) are only set if there are gradients (not in Euler flows by default)
+         if (self % elements(eID) % storage % computeGradients) then
+            !$acc enter data copyin(self % elements(eID) % storage % U_x)
+            !$acc enter data copyin(self % elements(eID) % storage % U_y)
+            !$acc enter data copyin(self % elements(eID) % storage % U_z)
+         end if
 
          !$acc enter data copyin(self % elements(eID) % storage % rho)
          !$acc enter data copyin(self % elements(eID) % storage % G_NS)
@@ -5256,12 +5259,16 @@ slavecoord:             DO l = 1, 4
 
          !$acc enter data copyin(self % faces(iFace) % storage(1) % Q)
          !$acc enter data copyin(self % faces(iFace) % storage(2) % Q)
-         !$acc enter data copyin(self % faces(iFace) % storage(1) % U_x)
-         !$acc enter data copyin(self % faces(iFace) % storage(2) % U_x)
-         !$acc enter data copyin(self % faces(iFace) % storage(1) % U_y)
-         !$acc enter data copyin(self % faces(iFace) % storage(2) % U_y)
-         !$acc enter data copyin(self % faces(iFace) % storage(1) % U_z)
-         !$acc enter data copyin(self % faces(iFace) % storage(2) % U_z)
+         if (self % faces(iFace) % storage(1) % computeGradients) then
+            !$acc enter data copyin(self % faces(iFace) % storage(1) % U_x)
+            !$acc enter data copyin(self % faces(iFace) % storage(2) % U_x)
+            !$acc enter data copyin(self % faces(iFace) % storage(1) % U_y)
+            !$acc enter data copyin(self % faces(iFace) % storage(2) % U_y)
+            !$acc enter data copyin(self % faces(iFace) % storage(1) % U_z)
+            !$acc enter data copyin(self % faces(iFace) % storage(2) % U_z)
+            !$acc enter data copyin(self % faces(iFace) % storage(1) % unStar)
+            !$acc enter data copyin(self % faces(iFace) % storage(2) % unStar)
+         end if
 
          !$acc enter data copyin(self % faces(iFace) % storage(1) % Q_aux)
          !$acc enter data copyin(self % faces(iFace) % storage(2) % Q_aux)
@@ -5271,9 +5278,7 @@ slavecoord:             DO l = 1, 4
          !$acc enter data copyin(self % faces(iFace) % storage(1) % u_tau_NS)
          !$acc enter data copyin(self % faces(iFace) % storage(2) % u_tau_NS)
          !$acc enter data copyin(self % faces(iFace) % storage(1) % fStar)
-         !$acc enter data copyin(self % faces(iFace) % storage(1) % unStar)
          !$acc enter data copyin(self % faces(iFace) % storage(2) % fStar)
-         !$acc enter data copyin(self % faces(iFace) % storage(2) % unStar)
          !$acc enter data copyin(self % faces(iFace) % storage(1) % rho)
          !$acc enter data copyin(self % faces(iFace) % storage(2) % rho)
 #ifdef NAVIERSTOKES
@@ -5387,9 +5392,11 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % elements(eID) % storage % QDot)
          !$acc exit data delete(self % elements(eID) % storage % G_NS)
          !$acc exit data delete(self % elements(eID) % storage % contravariantFlux)
-         !$acc exit data delete(self % elements(eID) % storage % U_x)
-         !$acc exit data delete(self % elements(eID) % storage % U_y)
-         !$acc exit data delete(self % elements(eID) % storage % U_z)
+         if (self % elements(eID) % storage % computeGradients) then
+            !$acc exit data delete(self % elements(eID) % storage % U_x)
+            !$acc exit data delete(self % elements(eID) % storage % U_y)
+            !$acc exit data delete(self % elements(eID) % storage % U_z)
+         end if
          !$acc exit data delete(self % elements(eID) % storage % mu_ns)
          !$acc exit data delete(self % elements(eID) % storage % mu_turb_NS)
          !$acc exit data delete(self % elements(eID) % storage % LS_NS)
@@ -5454,20 +5461,22 @@ slavecoord:             DO l = 1, 4
          !$acc exit data delete(self % faces(iFace) % storage(2) % Q)
          !$acc exit data delete(self % faces(iFace) % storage(1) % Q_aux)
          !$acc exit data delete(self % faces(iFace) % storage(2) % Q_aux)
-         !$acc exit data delete(self % faces(iFace) % storage(1) % U_x)
-         !$acc exit data delete(self % faces(iFace) % storage(1) % U_y)
-         !$acc exit data delete(self % faces(iFace) % storage(1) % U_z)
-         !$acc exit data delete(self % faces(iFace) % storage(2) % U_x)
-         !$acc exit data delete(self % faces(iFace) % storage(2) % U_y)
-         !$acc exit data delete(self % faces(iFace) % storage(2) % U_z)
+         if (self % faces(iFace) % storage(1) % computeGradients) then
+            !$acc exit data delete(self % faces(iFace) % storage(1) % U_x)
+            !$acc exit data delete(self % faces(iFace) % storage(1) % U_y)
+            !$acc exit data delete(self % faces(iFace) % storage(1) % U_z)
+            !$acc exit data delete(self % faces(iFace) % storage(2) % U_x)
+            !$acc exit data delete(self % faces(iFace) % storage(2) % U_y)
+            !$acc exit data delete(self % faces(iFace) % storage(2) % U_z)
+            !$acc exit data delete(self % faces(iFace) % storage(1) % unStar)
+            !$acc exit data delete(self % faces(iFace) % storage(2) % unStar)
+         end if
          !$acc exit data delete(self % faces(iFace) % storage(1) % mu_NS)
          !$acc exit data delete(self % faces(iFace) % storage(2) % mu_NS)
          !$acc exit data delete(self % faces(iFace) % storage(1) % u_tau_NS)
          !$acc exit data delete(self % faces(iFace) % storage(2) % u_tau_NS)
          !$acc exit data delete(self % faces(iFace) % storage(1) % fStar)
-         !$acc exit data delete(self % faces(iFace) % storage(1) % unStar)
          !$acc exit data delete(self % faces(iFace) % storage(2) % fStar)
-         !$acc exit data delete(self % faces(iFace) % storage(2) % unStar)
          !$acc exit data delete(self % faces(iFace) % storage(1) % rho)
          !$acc exit data delete(self % faces(iFace) % storage(2) % rho)
 #ifdef NAVIERSTOKES
@@ -5573,9 +5582,11 @@ slavecoord:             DO l = 1, 4
 
       do eID = 1, SIZE(self % elements)
          !$acc update self(self % elements(eID) % storage % Q)
-         !$acc update self(self % elements(eID) % storage % U_x)
-         !$acc update self(self % elements(eID) % storage % U_y)
-         !$acc update self(self % elements(eID) % storage % U_z)
+         if (self % elements(eID) % storage % computeGradients) then
+            !$acc update self(self % elements(eID) % storage % U_x)
+            !$acc update self(self % elements(eID) % storage % U_y)
+            !$acc update self(self % elements(eID) % storage % U_z)
+         end if
          !$acc update self(self % elements(eID) % storage % mu_ns)
          !$acc update self(self % elements(eID) % storage % mu_turb_NS)
          !$acc update self(self % elements(eID) % storage % LS_NS)
@@ -5630,12 +5641,14 @@ slavecoord:             DO l = 1, 4
          !$acc update self(self % faces(fID) % storage(2) % Q)
          !$acc update self(self % faces(fID) % storage(2) % Qdot)
 #ifdef FLOW
-         !$acc update self(self % faces(fID) % storage(1) % U_x)
-         !$acc update self(self % faces(fID) % storage(1) % U_y)
-         !$acc update self(self % faces(fID) % storage(1) % U_z)
-         !$acc update self(self % faces(fID) % storage(2) % U_x)
-         !$acc update self(self % faces(fID) % storage(2) % U_y)
-         !$acc update self(self % faces(fID) % storage(2) % U_z)
+         if (self % faces(fID) % storage(1) % computeGradients) then
+            !$acc update self(self % faces(fID) % storage(1) % U_x)
+            !$acc update self(self % faces(fID) % storage(1) % U_y)
+            !$acc update self(self % faces(fID) % storage(1) % U_z)
+            !$acc update self(self % faces(fID) % storage(2) % U_x)
+            !$acc update self(self % faces(fID) % storage(2) % U_y)
+            !$acc update self(self % faces(fID) % storage(2) % U_z)
+         end if
 #endif
 #if defined(NAVIERSTOKES)
          !$acc update self(self % faces(fID) % storage(1) % u_tau_NS)
