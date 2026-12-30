@@ -452,7 +452,7 @@ module RiemannSolvers_NSSA
 
          call AveragedStates(QLRot, QRRot, pL, pR, invRhoL, invRhoR, flux)
 
-         flux(6) = (thetaR + thetaL)*0.5_RP
+         flux(6) = flux(1)*(thetaR + thetaL)*0.5_RP
 !
 !        ************************************************
 !        Return momentum equations to the cartesian frame
