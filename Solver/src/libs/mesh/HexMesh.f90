@@ -3314,7 +3314,7 @@ slavecoord:             DO l = 1, 4
          real(kind=RP)                    :: refs(NO_OF_SAVED_REFS)
          real(kind=RP), allocatable       :: Q(:,:,:,:)
          logical                          :: saveSensor, saveLES
-#if (!defined(NAVIERSTOKES) || !defined(INCNS))
+#if (!defined(NAVIERSTOKES) && !defined(INCNS))
          logical                          :: computeGradients = .true.
 #endif
 !
@@ -4360,11 +4360,13 @@ slavecoord:             DO l = 1, 4
 
             deallocate(Q)
 
+!
+!           Always read the gradients (the sensor comes after them), but keep them only if this run stores gradients
             if (gradients) then
                allocate(Q(NGRAD, 0:e % Nxyz(1), 0:e % Nxyz(2), 0:e % Nxyz(3)))
                read(fID) Q
 #ifdef FLOW
-               e % storage % U_x = Q(1:NCONS,:,:,:)
+               if (e % storage % computeGradients) e % storage % U_x = Q(1:NCONS,:,:,:)
 #endif
 #if (defined(CAHNHILLIARD) && (!defined(FLOW)))
                e % storage % c_x(1,:,:,:) = Q(NGRAD,:,:,:)
@@ -4372,14 +4374,14 @@ slavecoord:             DO l = 1, 4
 
                read(fID) Q
 #ifdef FLOW
-               e % storage % U_y = Q(1:NCONS,:,:,:)
+               if (e % storage % computeGradients) e % storage % U_y = Q(1:NCONS,:,:,:)
 #endif
 #if (defined(CAHNHILLIARD) && (!defined(FLOW)))
                e % storage % c_y(1,:,:,:) = Q(NGRAD,:,:,:)
 #endif
                read(fID) Q
 #ifdef FLOW
-               e % storage % U_z = Q(1:NCONS,:,:,:)
+               if (e % storage % computeGradients) e % storage % U_z = Q(1:NCONS,:,:,:)
 #endif
 #if (defined(CAHNHILLIARD) && (!defined(FLOW)))
                e % storage % c_z(1,:,:,:) = Q(NGRAD,:,:,:)

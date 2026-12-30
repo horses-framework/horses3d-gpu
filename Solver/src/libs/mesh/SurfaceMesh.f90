@@ -79,6 +79,9 @@ Module SurfaceMesh
         use Headers
 !        use BoundaryConditions
         use MPI_Process_Info
+#if defined(NAVIERSTOKES)
+        use PhysicsStorage, only: computeGradients
+#endif
 #ifdef _HAS_MPI_
         use mpi
 #endif
@@ -130,6 +133,10 @@ Module SurfaceMesh
 !
         sliceTolerance = controlVariables % getValueOrDefault("slice tolerance", 1.0e-4_RP)
         self % saveGradients = controlVariables % logicalValueForKey("surface save gradients") .or. controlVariables % logicalValueForKey("save gradients")
+#if defined(NAVIERSTOKES)
+        ! Euler flows only have gradients if they are requested
+        self % saveGradients = self % saveGradients .and. computeGradients
+#endif
         self % saveUt = controlVariables % logicalValueForKey("surface save utau")
         self % saveUtauVector = controlVariables % logicalValueForKey("surface save utau vector")
         self % saveTurb = controlVariables % logicalValueForKey("surface save turbulent")

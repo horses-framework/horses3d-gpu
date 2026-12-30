@@ -342,8 +342,13 @@ module SurfaceIntegrals
             !              Compute the integral
             !              --------------------
                            p = Pressure(mesh % faces(fid) % storage(1) % Q(:,i,j)) - pGauge
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+            !              Euler flows without gradients: there is no viscous stress
+                           if (computeGradients) then
+                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           else
+                              tau = 0.0_RP
+                           end if
             
                            localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) ) &
                                      * mesh % faces(fid) % geom % jacobian(i,j) &
@@ -429,8 +434,13 @@ module SurfaceIntegrals
             !
             !              Compute the integral
             !              --------------------
-                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+            !              Euler flows without gradients: there is no viscous stress
+                           if (computeGradients) then
+                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
+                           else
+                              tau = 0.0_RP
+                           end if
                            
                            val = - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) * mesh % faces(fid) % geom % jacobian(i,j) &
                                        * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) &

@@ -337,6 +337,16 @@ module VolumeIntegrals
 !              Computes the specific entropy integral time derivative minus viscous work
 !           ****************************************************************************
 !
+            if (.not. computeGradients) then
+!
+!              Euler flows without gradients: there is no viscous work
+!              -------------------------------------------------------
+               do k = 0, Nel(3)  ; do j = 0, Nel(2) ; do i = 0, Nel(1)
+                  call NSGradientVariables_ENTROPY(NCONS, NGRAD, e % storage % Q(:,i,j,k), EntropyVars)
+                  val = val + wx(i) * wy(j) * wz(k) * e % geom % jacobian(i,j,k) * dot_product(e % storage % QDot(:,i,j,k),EntropyVars)
+               end do            ; end do           ; end do
+
+            else
             select case(grad_vars)
             case(GRADVARS_STATE)
                do k = 0, Nel(3)  ; do j = 0, Nel(2) ; do i = 0, Nel(1)
@@ -368,6 +378,7 @@ module VolumeIntegrals
                end do            ; end do           ; end do
 
             end select
+            end if
 
          case (ARTIFICIAL_DISSIPATION)
             val = val + e % storage % artificialDiss

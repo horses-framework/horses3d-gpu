@@ -369,7 +369,8 @@ module MonitorsClass
 #endif
 
 #if defined(NAVIERSTOKES) || defined(INCNS)
-         saveGradients    = controlVariables % logicalValueForKey(saveGradientsToSolutionKey)
+!        Euler flows only have gradients if they are requested
+         saveGradients    = controlVariables % logicalValueForKey(saveGradientsToSolutionKey) .and. computeGradients
          call Monitors % stats     % Construct(mesh, saveGradients)
 
 
