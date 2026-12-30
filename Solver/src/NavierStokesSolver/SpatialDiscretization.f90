@@ -1905,7 +1905,12 @@ module SpatialDiscretization
                   call WallGetFaceConnectedQ(mesh, mesh % faces(fID), Q, x, faceID_wm, i, j)
                   V = Q(IRHOU:IRHOW) / Q(IRHO)
                   call get_laminar_mu_kappa(Q,mu,kappa)
-                  dWall = norm2(x - mesh % faces(fID) % geom % x(:,i,j))
+!                 Reuse x to avoid a device allocation for the array expression in norm2.
+                  !$acc loop seq
+                  do eq = 1, NDIM
+                     x(eq) = x(eq) - mesh % faces(fID) % geom % x(eq,i,j)
+                  end do
+                  dWall = norm2(x)
 
                   if (useAverageV) then
                      Vavg = meanVelocity(:,faceID_wm,i,j)
