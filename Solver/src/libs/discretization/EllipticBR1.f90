@@ -301,6 +301,26 @@ module EllipticBR1
          real(kind=RP) :: uStar, jacobian
 
          integer       :: i,j,eq
+#if defined(_OPENACC) && defined(NAVIERSTOKES) && !defined(SPALARTALMARAS)
+         integer :: d
+         real(kind=RP) :: jump
+
+!        Matching, aligned state traces need neither conversion nor projection.
+         if (gradVars == GRADVARS_STATE .and. f % rotation == 0 .and. &
+             f % projectionType(1) == 0 .and. f % projectionType(2) == 0) then
+            !$acc loop vector collapse(3) private(uStar, jump)
+            do j = 0, f % Nf(2) ; do i = 0, f % Nf(1) ; do eq = 1, nGradEqn
+               uStar = 0.5_RP * (f % storage(2) % Q(eq,i,j) - f % storage(1) % Q(eq,i,j)) * f % geom % jacobian(i,j)
+               !$acc loop seq
+               do d = 1, NDIM
+                  jump = uStar * f % geom % normal(d,i,j)
+                  f % storage(1) % unStar(eq,d,i,j) = jump
+                  f % storage(2) % unStar(eq,d,i,j) = jump
+               end do
+            end do ; end do ; end do
+            return
+         end if
+#endif
 
          !$acc loop vector collapse(2) private(UL, UR, ustar, jacobian)
          do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
@@ -522,6 +542,21 @@ flux )
 
       end subroutine BR1_RiemannSolver
 
+!     Read both viscous fluxes in face order, even when the right element is rotated.
+      pure function BR1_NormalFlux(f, fluxRight, eq, i, j) result(flux)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in) :: f
+         real(kind=RP), intent(in) :: fluxRight(1:NGRAD,1:NDIM,0:f % Nf(1),0:*)
+         integer,       intent(in) :: eq, i, j
+         real(kind=RP)             :: flux
+
+         flux = 0.5_RP * (f % storage(1) % unStar(eq,IX,i,j) + fluxRight(eq,IX,i,j)) * f % geom % normal(IX,i,j) + &
+                0.5_RP * (f % storage(1) % unStar(eq,IY,i,j) + fluxRight(eq,IY,i,j)) * f % geom % normal(IY,i,j) + &
+                0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + fluxRight(eq,IZ,i,j)) * f % geom % normal(IZ,i,j)
+      end function BR1_NormalFlux
+
       subroutine BR1_RiemannSolver_acc ( f, nEqn, nGradEqn,&
 #ifdef MULTIPHASE
    sigma, BR1_sigma, & 
@@ -555,9 +590,7 @@ flux )
           
          !$acc loop vector collapse(3)
          do j = 0, f % Nf(2) ;  do i = 0, f % Nf(1) ; do eq = 1, nEqn
-               flux (eq,i,j) = 0.5_RP * (f % storage(1) % unStar(eq,IX,i,j) + f % storage(2) % unStar(eq,IX,i,j)) * f % geom % normal(IX,i,j) + &
-                               0.5_RP * (f % storage(1) % unStar(eq,IY,i,j) + f % storage(2) % unStar(eq,IY,i,j)) * f % geom % normal(IY,i,j) + &
-                               0.5_RP * (f % storage(1) % unStar(eq,IZ,i,j) + f % storage(2) % unStar(eq,IZ,i,j)) * f % geom % normal(IZ,i,j) 
+               flux(eq,i,j) = BR1_NormalFlux(f, f % storage(2) % unStar, eq, i, j)
 #ifdef MULTIPHASE
                flux (eq,i,j) = flux (eq,i,j) - sigma0 * sigma(eq) * (f % storage(1) % Q(eq,i,j) - f % storage(2) % Q(eq,i,j))
 #endif
