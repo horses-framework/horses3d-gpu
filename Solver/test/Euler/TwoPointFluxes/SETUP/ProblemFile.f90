@@ -139,14 +139,15 @@ module TwoPointFluxesTest
 
       end function GetMeanEntropy
 !
-!     Largest differences with the constant pressure (1) and with the constant velocity (2)
+!     Largest differences with the constant pressure (1), the constant velocity (2) and the
+!     initial density (3)
 !     -------------------------------------------------------------------------------------
       function GetDeviation(mesh, gamma) result(deviation)
          class(HexMesh)            :: mesh
          real(kind=RP), intent(in) :: gamma
-         real(kind=RP)             :: deviation(2)
+         real(kind=RP)             :: deviation(3)
          integer                   :: eID, i, j, k, ierr
-         real(kind=RP)             :: p, v(NDIM), localMax(2)
+         real(kind=RP)             :: p, v(NDIM), rho0, localMax(3)
 
          localMax = 0.0_RP
          do eID = 1, mesh % no_of_elements
@@ -155,7 +156,8 @@ module TwoPointFluxesTest
                associate(Q => e % storage % Q(:,i,j,k))
                v = Q(IRHOU:IRHOW) / Q(IRHO)
                p = (gamma - 1.0_RP) * (Q(IRHOE) - 0.5_RP * Q(IRHO) * sum(v**2))
-               localMax = max(localMax, [abs(p - P0), maxval(abs(v - V0))])
+               rho0 = exp(AMPLITUDE * RandomNumber(1, i, j, k, e % globID))
+               localMax = max(localMax, [abs(p - P0), maxval(abs(v - V0)), abs(Q(IRHO) - rho0)])
                end associate
             end do      ; end do      ; end do
             end associate
@@ -163,7 +165,7 @@ module TwoPointFluxesTest
 
          deviation = localMax
 #ifdef _HAS_MPI_
-         call MPI_Allreduce(localMax, deviation, 2, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
+         call MPI_Allreduce(localMax, deviation, 3, MPI_DOUBLE_PRECISION, MPI_MAX, MPI_COMM_WORLD, ierr)
 #endif
 
       end function GetDeviation
@@ -399,7 +401,7 @@ end module TwoPointFluxesTest
          character(len=LINE_LENGTH)         :: testName, initialCondition, averaging
          character(len=*), parameter        :: EQUATIONS(5) = ["continuity", "x-momentum", "y-momentum", "z-momentum", "energy    "]
          real(kind=RP)                      :: residuals(NCONS), storedResiduals(NCONS)
-         real(kind=RP)                      :: entropyChange, storedEntropyChange, deviation(2)
+         real(kind=RP)                      :: entropyChange, storedEntropyChange, deviation(3)
          logical                            :: isControl
          integer                            :: n
          type(FTAssertionsManager), pointer :: sharedManager
@@ -408,8 +410,6 @@ end module TwoPointFluxesTest
          call GetStoredValues(initialCondition, averaging, storedResiduals, storedEntropyChange)
          testName  = "Two-point fluxes: " // trim(initialCondition) // ", " // trim(averaging)
          isControl = (averaging .eq. "Pirozzoli") .or. (averaging .eq. "Chandrasekar")
-
-         call mesh % UpdateHostData()     ! In GPU builds Q is only up to date on the device
 
          residuals     = monitors % residuals % values(1:NCONS,1)
          entropyChange = GetMeanEntropy(mesh, thermodynamics_ % gamma) - initialEntropy
@@ -422,10 +422,16 @@ end module TwoPointFluxesTest
          call initializeSharedAssertionsManager
          sharedManager => sharedAssertionsManager()
 !
+!        On the GPU, Q comes from the autosave after the last time step. The problem file cannot copy
+!        it from the device: calling procedures of the mesh from here is a segmentation fault with
+!        nvfortran. The checks below would accept the initial condition, so make sure that it is not
+!        --------------------------------------------------------------------------------------------
+         call FTAssert(deviation(3) .gt. 1.0e-3_RP, msg = "Q must be the final solution, not the initial condition")
+!
 !        Pressure equilibrium
 !        --------------------
          if ( initialCondition .eq. "PEP" ) then
-            write(6,'(3X,A,2ES10.2)') "Largest change of pressure and velocity:", deviation
+            write(6,'(3X,A,2ES10.2)') "Largest change of pressure and velocity:", deviation(1:2)
 
             if ( isControl ) then
                call FTAssert(deviation(1) .gt. 1.0e-3_RP, msg = "Pirozzoli must change the constant pressure")
@@ -435,9 +441,9 @@ end module TwoPointFluxesTest
             end if
          end if
 !
-!        Kinetic energy. Not on the GPU: the monitor integrates QDot on the host, which is never
-!        copied back, so it reads 0. This file is compiled without -acc, hence the compiler macros
-!        -----------------------------------------------------------------------------------------
+!        Kinetic energy. Not on the GPU: the monitor is computed on the host, but QDot and the gradients
+!        are only on the device. This file is compiled without -acc, hence the compiler macros
+!        -----------------------------------------------------------------------------------------------
 #if !defined(__NVCOMPILER) && !defined(__PGI)
          if ( initialCondition .eq. "KEP" ) then
             associate(balance => monitors % volumeMonitors(1) % values(1,1))
@@ -479,6 +485,7 @@ end module TwoPointFluxesTest
             error stop 99
          end if
          write(6,*)
+         flush(6)
 
          call finalizeSharedAssertionsManager
          call detachSharedAssertionsManager
