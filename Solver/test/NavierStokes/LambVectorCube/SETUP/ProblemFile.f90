@@ -67,6 +67,10 @@ module MMS
 !     Reads a Lamb vector (nVars = NDIM) or divergence (nVars = 1) file record by record.
 !     Its records must be the elements ids(:), in order, with the analytical values at time t.
 !
+!     The solution hardly changes until t: the tolerance also accepts a Lamb vector computed with the initial
+!     velocity, i.e. with the old data of the host in the GPU builds. The Lamb vector is orthogonal to the
+!     velocity it was computed with, so it must not be orthogonal to the initial one.
+!
       subroutine compareLambFile(fileName, nVars, elements, ids, t, tol, success)
          use ElementClass
          character(len=*), intent(in)    :: fileName
@@ -77,7 +81,7 @@ module MMS
          logical,          intent(inout) :: success
 
          integer               :: fid, n, i, j, k, rank, dims(4)
-         real(rp)              :: x(NDIM), expected(NDIM), maxError
+         real(rp)              :: x(NDIM), expected(NDIM), Q0(5), maxError, maxLambDotU0
          real(rp), allocatable :: u_h(:,:,:,:)
 
          if ( getSolutionFileNoOfElements(fileName) /= size(ids) ) then
@@ -87,7 +91,8 @@ module MMS
             return
          end if
 
-         maxError = 0.0_rp
+         maxError     = 0.0_rp
+         maxLambDotU0 = 0.0_rp
          open(newunit=fid, file=fileName, status="old", action="read", form="unformatted", access="stream")
          read(fid, pos=POS_INIT_DATA)
          do n = 1, size(ids)
@@ -105,6 +110,8 @@ module MMS
                x = e % geom % x(:,i,j,k)
                if ( nVars == NDIM ) then
                   call evalLambVector(x(1), x(2), x(3), t, expected)
+                  call evalManufacturedSolution(x(1), x(2), x(3), 0.0_rp, Q0)
+                  maxLambDotU0 = max(maxLambDotU0, abs(dot_product(u_h(:,i,j,k), Q0(2:4) / Q0(1))))
                else
                   expected(1) = evalLambVectorDivergence(x(1), x(2), x(3), t)
                end if
@@ -117,6 +124,14 @@ module MMS
 
          print *, trim(fileName), ": max. pointwise error ", maxError
          if ( maxError > tol ) success = .false.
+
+         if ( nVars == NDIM ) then
+            print *, trim(fileName), ": max. product with the initial velocity ", maxLambDotU0
+            if ( maxLambDotU0 < 1.0e-8_rp ) then ! 9.5e-6 with the current solution, 3e-16 with the initial velocity
+               print *, trim(fileName), ": written from old data, not from the current solution"
+               success = .false.
+            end if
+         end if
 
       end subroutine compareLambFile
 end module MMS
@@ -691,13 +706,26 @@ end module ProblemFileFunctions
             ! Same cube as "lamb vector cube" in LambVectorCube.control
             real(kind=RP), parameter           :: cube(6) = [0.0_RP, 2.0_RP, -1.0_RP, 1.5_RP, 0.5_RP, 3.0_RP]
             integer, allocatable               :: ids(:)
+            logical, allocatable               :: isInside(:)
             integer                            :: eID
             logical                            :: success
 
             CALL initializeSharedAssertionsManager
             sharedManager => sharedAssertionsManager()
 
-            call mesh % findElementsInsideCube(cube, ids)
+            ! Elements inside the cube, same criterion as HexMesh % findElementsInsideCube. The problem file cannot
+            ! call it: in the GPU builds it is compiled without OpenACC, and with nvfortran calling a type-bound
+            ! procedure of the mesh from here is a segmentation fault.
+            allocate(isInside(mesh % no_of_elements))
+            do eID = 1, mesh % no_of_elements
+               associate( corners => mesh % elements(eID) % surfInfo % corners )
+               isInside(eID) = any( cube(1) <= corners(1,:) .and. corners(1,:) <= cube(2) ) .and. &
+                               any( cube(3) <= corners(2,:) .and. corners(2,:) <= cube(4) ) .and. &
+                               any( cube(5) <= corners(3,:) .and. corners(3,:) <= cube(6) )
+               end associate
+            end do
+            allocate(ids(count(isInside)))
+            ids = pack([(eID, eID = 1, mesh % no_of_elements)], isInside)
             CALL FTAssertEqual(expectedValue = .true., &
                                actualValue   = size(ids) > 0 .and. size(ids) < size(mesh % elements), &
                                msg           = "The cube should contain some, but not all, elements.")
