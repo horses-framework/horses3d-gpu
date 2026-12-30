@@ -95,7 +95,7 @@ module VolumeIntegrals
          integer       :: eID, ierr
 #if defined(_OPENACC) && defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
          integer       :: i, j, k, Nx, Ny, Nz
-         real(kind=RP) :: weight, kinetic
+         real(kind=RP) :: weight, integrand, velocity(NDIM), U_x(NDIM), U_y(NDIM), U_z(NDIM)
 #endif
 
 !
@@ -105,7 +105,7 @@ module VolumeIntegrals
 !
          select case ( integralType )
 #if defined(_OPENACC) && defined(NAVIERSTOKES) && (!(SPALARTALMARAS))
-         case ( KINETIC_ENERGY )
+         case ( KINETIC_ENERGY, KINETIC_ENERGY_RATE, ENSTROPHY )
 !
 !           Integrate the current device solution.
 !           --------------------------------------
@@ -116,14 +116,25 @@ module VolumeIntegrals
                   Ny = e % Nxyz(2)
                   Nz = e % Nxyz(3)
 
-                  !$acc loop vector collapse(3) private(weight,kinetic) reduction(+:val)
+                  !$acc loop vector collapse(3) private(weight,integrand,velocity,U_x,U_y,U_z) reduction(+:val)
                   do k = 0, Nz ; do j = 0, Ny ; do i = 0, Nx
                      weight = NodalStorage(Nx) % w(i) * NodalStorage(Ny) % w(j) * &
                               NodalStorage(Nz) % w(k) * e % geom % jacobian(i,j,k)
-                     kinetic = 0.5_RP * ( POW2(e % storage % Q(IRHOU,i,j,k)) + &
-                                          POW2(e % storage % Q(IRHOV,i,j,k)) + &
-                                          POW2(e % storage % Q(IRHOW,i,j,k)) ) / e % storage % Q(IRHO,i,j,k)
-                     val = val + weight * kinetic
+                     select case ( integralType )
+                     case ( KINETIC_ENERGY )
+                        integrand = 0.5_RP * ( POW2(e % storage % Q(IRHOU,i,j,k)) + &
+                                               POW2(e % storage % Q(IRHOV,i,j,k)) + &
+                                               POW2(e % storage % Q(IRHOW,i,j,k)) ) / e % storage % Q(IRHO,i,j,k)
+                     case ( KINETIC_ENERGY_RATE )
+                        velocity = e % storage % Q(IRHOU:IRHOW,i,j,k) / e % storage % Q(IRHO,i,j,k)
+                        integrand = dot_product(velocity, e % storage % QDot(IRHOU:IRHOW,i,j,k)) - &
+                                    0.5_RP * dot_product(velocity, velocity) * e % storage % QDot(IRHO,i,j,k)
+                     case ( ENSTROPHY )
+                        call getVelocityGradients_selector(e % storage % Q(:,i,j,k), e % storage % U_x(:,i,j,k), &
+                                                           e % storage % U_y(:,i,j,k), e % storage % U_z(:,i,j,k), U_x, U_y, U_z)
+                        integrand = POW2(U_y(IZ) - U_z(IY)) + POW2(U_z(IX) - U_x(IZ)) + POW2(U_x(IY) - U_y(IX))
+                     end select
+                     val = val + weight * integrand
                   end do       ; end do       ; end do
                end associate
             end do

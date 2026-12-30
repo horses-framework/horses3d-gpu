@@ -411,7 +411,7 @@ module MonitorsClass
 !
          do i = 1, self % no_of_volumeMonitors
             select case ( self % volumeMonitors(i) % variable )
-            case ("kinetic energy", "momentum", "source")
+            case ("kinetic energy", "kinetic energy rate", "enstrophy", "momentum", "source")
                self % volumeMonitors % normalizationVolume = ScalarVolumeIntegral(mesh, VOLUME)
                return
             end select
