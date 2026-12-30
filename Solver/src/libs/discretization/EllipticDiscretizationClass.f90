@@ -24,6 +24,7 @@ module EllipticDiscretizationClass
       integer                                        :: eqName
       integer                                        :: scheme = ELLIPTIC_BR1   ! read in device code (see Elliptic_RiemannSolver_acc)
       real(kind=RP)                                  :: sigma = 1.0_RP
+      real(kind=RP)                                  :: eta = 1.0_RP   ! BR2 lifting coefficient, needed in the device allocation
       contains
          procedure      :: Construct                 => BaseClass_Construct
          procedure      :: ComputeGradient           => BaseClass_ComputeGradient
@@ -133,7 +134,7 @@ module EllipticDiscretizationClass
          implicit none
          class(EllipticDiscretization_t), intent(in)  :: self
 
-         !$acc enter data copyin(self)
+         !$acc update device(self % eqName, self % scheme, self % sigma)
 
       end subroutine BaseClass_CreateDeviceData
       

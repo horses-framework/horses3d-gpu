@@ -5250,15 +5250,6 @@ slavecoord:             DO l = 1, 4
       !$acc enter data copyin(self % elements_sequential )
 
       do iFace = 1, size(self % faces)
-#if defined(_OPENACC) && defined(NAVIERSTOKES)
-!        The device routines rotate face data but do not project it onto a mortar.
-         if ( any(self % faces(iFace) % projectionType > 0) ) then
-            write(STD_OUT,*) "ERROR. OpenACC requires matching tangential orders on face", iFace, &
-                             self % faces(iFace) % NfLeft, self % faces(iFace) % NfRight
-            errorMessage(STD_OUT)
-            error stop
-         end if
-#endif
          !$acc enter data copyin(self % faces(iFace))
          !$acc enter data copyin(self % faces(iFace) % Nf)
          !$acc enter data copyin(self % faces(iFace) % NfRight)

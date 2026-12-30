@@ -1094,6 +1094,34 @@ endif
 ! 
 !///////////////////////////////////////////////////////////////////////////////////////////// 
 ! 
+!     The right element may have its tangential axes interchanged.
+!     Use face order for unStar, FStar and Q_aux until projection.
+      pure subroutine ViscousFaceFlux_MU(f, side, i, j, U_x, U_y, U_z, flux)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in)    :: f
+         integer,       intent(in)    :: side, i, j
+         real(kind=RP), intent(in)    :: U_x(NGRAD), U_y(NGRAD), U_z(NGRAD)
+         real(kind=RP), intent(inout) :: flux(1:NGRAD,1:NDIM,0:f % Nf(1),0:*)
+
+         call mViscousFlux(NCONS, NGRAD, f % storage(side) % Q(:,i,j), U_x, U_y, U_z, &
+                           1.0_RP, multiphase % M0_star, 0.0_RP, flux(:,:,i,j))
+      end subroutine ViscousFaceFlux_MU
+
+      subroutine NetFaceFlux_MU(f, viscousFlux, fluxRight, eq, i, j)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(inout) :: f
+         real(kind=RP), intent(in)    :: viscousFlux(1:NCONS,0:f % Nf(1),0:*)
+         real(kind=RP), intent(inout) :: fluxRight(1:NCONS,0:f % Nf(1),0:*)
+         integer,       intent(in)    :: eq, i, j
+
+         f % storage(1) % Q_aux(eq,i,j) = (f % storage(1) % Q_aux(eq,i,j) - viscousFlux(eq,i,j)) * f % geom % jacobian(i,j)
+         fluxRight(eq,i,j) = (fluxRight(eq,i,j) - viscousFlux(eq,i,j)) * f % geom % jacobian(i,j)
+      end subroutine NetFaceFlux_MU
+
       subroutine computeElementInterfaceFlux_MUviscous(fc, side)
          !$acc routine vector
          use FaceClass
@@ -1106,7 +1134,7 @@ endif
          real(kind=RP) :: mu
          real(kind=RP) :: U_xS(1:NCONS), U_yS(1:NCONS), U_zS(1:NCONS)
          
-         !$acc loop vector collapse(2) private(U_xS, U_yS, U_zS)
+         !$acc loop vector collapse(2) private(mu, U_xS, U_yS, U_zS)
          do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1)
 
             call GetmTwoFluidsViscosity(fc % storage(side) % Q(IMC,i,j), mu)
@@ -1115,9 +1143,7 @@ endif
             U_yS = fc % storage(side) % U_y(:,i,j)*[1.0_RP,mu,mu,mu,1.0_RP]
             U_zS = fc % storage(side) % U_z(:,i,j)*[1.0_RP,mu,mu,mu,1.0_RP] 
 
-            call mViscousFlux( NCONS, NGRAD, fc % storage(side) % Q(:,i,j) , &
-                              U_xS, U_yS, U_zS, 1.0_RP, multiphase % M0_star, &
-                              0.0_RP, fc % storage(side) % unStar(:,:,i,j))   
+            call ViscousFaceFlux_MU(fc, side, i, j, U_xS, U_yS, U_zS, fc % storage(side) % unStar)
                               
          end do ; end do
 
@@ -1162,14 +1188,14 @@ endif
 !           ------------------------
             !$acc loop vector collapse(3)
             do j = 0, mesh % faces(fID) % Nf(2) ; do i = 0, mesh % faces(fID) % Nf(1) ; do eq = 1, NCONS
-               mesh % faces(fID) % storage(1) % FStar(eq,i,j) = ( mesh % faces(fID) % storage(1) % Q_aux(eq,i,j) - mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * mesh % faces(fID) % geom % jacobian(i,j)
-               mesh % faces(fID) % storage(2) % Q_aux(eq,i,j) = ( mesh % faces(fID) % storage(2) % Q_aux(eq,i,j) - mesh % faces(fID) % storage(2) % FStar(eq,i,j)) * mesh % faces(fID) % geom % jacobian(i,j)
+               call NetFaceFlux_MU(mesh % faces(fID), mesh % faces(fID) % storage(2) % FStar, &
+                                   mesh % faces(fID) % storage(2) % Q_aux, eq, i, j)
             end do ; end do ;  end do
 !
 !           ---------------------------
 !           Return the flux to elements
 !           ---------------------------
-            call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % FStar, 1)
+            call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(1) % Q_aux, 1)
             call Face_ProjectFluxToElements(mesh % faces(fID), NCONS, mesh % faces(fID) % storage(2) % Q_aux, 2)
 
          end do
@@ -1185,14 +1211,14 @@ endif
          use EllipticBR1
          use FaceClass
          TYPE(Face)   , INTENT(inout) :: f   
-         integer       :: i, j, eq
+         integer       :: i, j, k, eq
          integer       :: thisSide, Sidearray, maxId
          real(kind=RP) :: muL, muR
          real(kind=RP) :: UxL(1:NGRAD), UyL(1:NGRAD), UzL(1:NGRAD)
          real(kind=RP) :: UxR(1:NGRAD), UyR(1:NGRAD), UzR(1:NGRAD)
          real(kind=RP) :: scaleMu(1:NGRAD)
          
-         !$acc loop vector collapse(2) private(UxL, UyL, UzL, UxR, UyR, UzR, Sidearray, maxId, scaleMu)
+         !$acc loop vector collapse(2) private(UxL, UyL, UzL, UxR, UyR, UzR, muL, muR, scaleMu)
          DO j = 0, f % Nf(2)
             DO i = 0, f % Nf(1)
 
@@ -1229,9 +1255,7 @@ endif
                                  UxL, UyL, UzL, 1.0_RP, multiphase % M0_star, &                      
                                  0.0_RP, f % storage(1) % unStar(:,:,i,j))
 
-              call mViscousFlux( NCONS, NGRAD, f % storage(2) %Q(:,i,j) , &
-                                 UxR, UyR, UzR, 1.0_RP, multiphase % M0_star, &
-                                 0.0_RP, f % storage(2) % unStar(:,:,i,j))
+              call ViscousFaceFlux_MU(f, 2, i, j, UxR, UyR, UzR, f % storage(2) % unStar)
             end do
          end do
          ! Riemann solver 
@@ -1257,8 +1281,7 @@ endif
          
          !$acc loop vector collapse(3)
          do j = 0, f % Nf(2) ; do i = 0, f % Nf(1) ; do eq = 1, NCONS
-            f % storage(1) % Q_aux(eq,i,j) = ( f % storage(1) % Q_aux(eq,i,j) - f % storage(2) % Fstar(eq,i,j)) * f % geom % jacobian(i,j)
-            f % storage(2) % Q_aux(eq,i,j) = ( f % storage(2) % Q_aux(eq,i,j) - f % storage(2) % Fstar(eq,i,j)) * f % geom % jacobian(i,j)
+            call NetFaceFlux_MU(f, f % storage(2) % FStar, f % storage(2) % Q_aux, eq, i, j)
          end do ; end do ; end do
 !
 !        ---------------------------
@@ -1646,6 +1669,19 @@ endif
 ! 
 !///////////////////////////////////////////////////////////////////////////////////////////// 
 ! 
+      pure subroutine Laplacian_RightViscousFlux(f, flux, i, j, mu)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in)    :: f
+         real(kind=RP), intent(inout) :: flux(1:NGRAD,1:NDIM,0:f % Nf(1),0:*)
+         integer,       intent(in)    :: i, j
+         real(kind=RP), intent(in)    :: mu
+
+         call CHDivergenceFlux(NCONS, NCONS, f % storage(2) % Q(1:IMC,i,j), f % storage(2) % U_x(1:IMC,i,j), &
+                               f % storage(2) % U_y(1:IMC,i,j), f % storage(2) % U_z(1:IMC,i,j), mu, 0.0_RP, 0.0_RP, flux(:,:,i,j))
+      end subroutine Laplacian_RightViscousFlux
+
       subroutine Laplacian_computeElementInterfaceFlux(mesh)
          use FaceClass
          use Physics
@@ -1660,7 +1696,7 @@ endif
 !
          integer        :: i, j, iFace, fID
          real(kind=RP)  :: mu
-         real(kind=RP)  :: sigma
+         real(kind=RP)  :: sigma(NCOMP)
          
          sigma = 1.0_RP
          
@@ -1677,12 +1713,11 @@ endif
                call CHDivergenceFlux( NCONS, NCONS, mesh % faces(fID) % storage(1) % Q(1:IMC,i,j) , mesh % faces(fID) % storage(1) % U_x(1:IMC,i,j) , & 
                                       mesh % faces(fID) % storage(1) % U_y(1:IMC,i,j) , mesh % faces(fID) % storage(1) % U_z(1:IMC,i,j), mu, 0.0_RP, 0.0_RP, mesh % faces(fID) % storage(1) % unStar(:,:,i,j))
 
-               call CHDivergenceFlux( NCONS, NCONS, mesh % faces(fID) % storage(2) % Q(1:IMC,i,j) , mesh % faces(fID) % storage(2) % U_x(1:IMC,i,j) , & 
-                                      mesh % faces(fID) % storage(2) % U_y(1:IMC,i,j) , mesh % faces(fID) % storage(2) % U_z(1:IMC,i,j), mu, 0.0_RP, 0.0_RP, mesh % faces(fID) % storage(2) % unStar(:,:,i,j))
+               call Laplacian_RightViscousFlux(mesh % faces(fID), mesh % faces(fID) % storage(2) % unStar, i, j, mu)
             
             end do   ;  end do 
 
-            call BR1_RiemannSolver_acc(mesh % faces(fID), NCOMP, NCOMP, [1.0_RP], CHDiscretization % sigma, mesh % faces(fID) % storage(1) % FStar)
+            call BR1_RiemannSolver_acc(mesh % faces(fID), NCOMP, NCOMP, sigma, CHDiscretization % sigma, mesh % faces(fID) % storage(1) % FStar)
 
 !           ------------------------
 !           Multiply by the Jacobian
@@ -1715,7 +1750,7 @@ endif
          TYPE(Face)   , INTENT(inout) :: f   
          integer       :: i, j
          integer       :: thisSide, maxId, Sidearray
-         real(kind=RP) :: mu
+         real(kind=RP) :: mu, sigma(NCOMP)
 
          !$acc loop vector collapse(2) private(mu)
          do j = 0, f % Nf(2)  ;  do i = 0, f % Nf(1)
@@ -1724,15 +1759,11 @@ endif
            call CHDivergenceFlux( NCONS, NCONS, f % storage(1) % Q(1:IMC,i,j) , f % storage(1) % U_x(1:IMC,i,j) , & 
                                   f % storage(1) % U_y(1:IMC,i,j) , f % storage(1) % U_z(1:IMC,i,j), mu, 0.0_RP, 0.0_RP, f % storage(1) % unStar(:,:,i,j))
 
-           call CHDivergenceFlux( NCONS, NCONS, f % storage(2) % Q(1:IMC,i,j) , f % storage(2) % U_x(1:IMC,i,j) , & 
-                                  f % storage(2) % U_y(1:IMC,i,j) , f % storage(2) % U_z(1:IMC,i,j), mu, 0.0_RP, 0.0_RP, f % storage(2) % unStar(:,:,i,j))
+           call Laplacian_RightViscousFlux(f, f % storage(2) % unStar, i, j, mu)
          end do   ;  end do 
 
-#ifdef _OPENACC
-         call BR1_RiemannSolver_acc(f, NCOMP, NCOMP, 1.0_RP, CHDiscretization % sigma, f % storage(1) % FStar)
-#else
-         call BR1_RiemannSolver_acc(f, NCOMP, NCOMP, [1.0_RP], CHDiscretization % sigma, f % storage(1) % FStar)
-#endif
+         sigma = 1.0_RP
+         call BR1_RiemannSolver_acc(f, NCOMP, NCOMP, sigma, CHDiscretization % sigma, f % storage(1) % FStar)
 !
 !        ------------------------
 !        Multiply by the Jacobian
