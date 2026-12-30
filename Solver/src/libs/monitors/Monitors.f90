@@ -132,10 +132,10 @@ module MonitorsClass
       real(kind=RP)                , allocatable :: SolverSimuTime(:)
       real(kind=RP)                , allocatable :: TotalSimuTime(:)
       type(Residuals_t)                          :: residuals
-      class(VolumeMonitor_t)       , allocatable :: volumeMonitors(:)
-      class(LoadBalancingMonitor_t), allocatable :: loadBalancingMonitors(:)
+      type(VolumeMonitor_t)        , allocatable :: volumeMonitors(:)
+      type(LoadBalancingMonitor_t) , allocatable :: loadBalancingMonitors(:)
 #ifdef FLOW
-      class(Probe_t)               , allocatable :: probes(:)
+      type(Probe_t)                , allocatable :: probes(:)
 #endif
 #ifdef _OPENACC
       integer                                    :: fp_Nmax = 0
@@ -148,7 +148,7 @@ module MonitorsClass
       real(kind=RP)       , allocatable          :: fp_values_gpu(:,:)
 #endif
 #if defined(NAVIERSTOKES) || defined(INCNS)
-      class(SurfaceMonitor_t)      , allocatable :: surfaceMonitors(:)
+      type(SurfaceMonitor_t)       , allocatable :: surfaceMonitors(:)
       type(StatisticsMonitor_t)                  :: stats
 #endif
       contains
