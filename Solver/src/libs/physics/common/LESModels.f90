@@ -325,6 +325,7 @@ module LESModels
          !-local-variables---------------------------------------
          real(kind=RP)  :: S(NDIM, NDIM)
          real(kind=RP)  :: normS, kappa
+         real(kind=RP)  :: LS_noWall   ! C * delta, before the wall correction
          real(kind=RP)  :: U_x(NDIM)
          real(kind=RP)  :: U_y(NDIM)
          real(kind=RP)  :: U_z(NDIM)
@@ -354,8 +355,11 @@ module LESModels
 !
 !        Compute viscosity and thermal conductivity
 !        ------------------------------------------
-         LS = C * delta
-         LS = LESModel_ComputeWallEffect(LS,dWall, WallModel)
+!        LS_noWall is needed: with "LS = C*delta ; LS = f(LS,...)" on the dummy argument LS,
+!        nvfortran 24.11 drops the first assignment in the GPU code, so f reads whatever the
+!        caller had in LS (usually 0, hence mu = 0).
+         LS_noWall = C * delta
+         LS = LESModel_ComputeWallEffect(LS_noWall, dWall, WallModel)
 #if !defined(INCNS)
          mu = Q(IRHO) * POW2(LS) * normS
 #else 
