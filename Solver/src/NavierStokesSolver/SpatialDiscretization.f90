@@ -101,7 +101,7 @@ module SpatialDiscretization
             end if
 
             call DescribeRotation(omega_magnitude, CountRotaryFaces(sem % mesh))
-   !
+!
    !        Initialize inviscid discretization
    !        ----------------------------------
             inviscidDiscretizationName = controlVariables % stringValueForKey(inviscidDiscretizationKey,requestedLength = LINE_LENGTH)
@@ -126,7 +126,7 @@ module SpatialDiscretization
             end select
 
             call HyperbolicDiscretization % Initialize(controlVariables)
-   !
+!
    !        Initialize viscous discretization
    !        ---------------------------------
             if ( flowIsNavierStokes ) then
@@ -526,14 +526,16 @@ module SpatialDiscretization
 !        Compute Riemann solver of non-shared faces
 !        ******************************************
 !
+      if (flowIsNavierStokes) then
 !$omp do schedule(runtime) private(fID)
 !$acc parallel loop gang collapse(2) present(mesh) async(1)
-      do iFace = 1, size(mesh % faces_interior) ; do side = 1,2
-         fID = mesh % faces_interior(iFace)
-         call computeElementInterfaceFlux_viscous(mesh % faces(fID), side)
-      end do ; end do 
+         do iFace = 1, size(mesh % faces_interior) ; do side = 1,2
+            fID = mesh % faces_interior(iFace)
+            call computeElementInterfaceFlux_viscous(mesh % faces(fID), side)
+         end do ; end do 
 !$acc end parallel loop
 !$omp end do
+      end if
       
 !$omp do schedule(runtime) private(fID)
 !$acc parallel loop gang present(mesh) async(1)
@@ -1454,6 +1456,8 @@ module SpatialDiscretization
          !$acc parallel loop gang vector_length(128) num_gangs(9700) present(mesh) async(1)
          do eID = 1 , size(mesh % elements)
 
+!           The flow type is tested once per element, outside the node loops
+            if (flowIsNavierStokes) then
             !$acc loop vector collapse(3) private(inviscidFlux, viscousFlux)
             do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
                   
@@ -1489,6 +1493,35 @@ module SpatialDiscretization
                mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                end do
             end do               ; end do                ; end do
+
+            else    ! Euler: no gradients, so no viscous flux
+            !$acc loop vector collapse(3) private(inviscidFlux)
+            do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+                  
+               call EulerFlux(mesh % elements(eID) % storage % Q(:,i,j,k), inviscidFlux, mesh % elements(eID) % storage % rho(i,j,k))
+
+               do eq =1, NCONS
+                  
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradXi(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradXi(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradXi(IZ,i,j,k)
+
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradEta(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradEta(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradEta(IZ,i,j,k)
+                  
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradZeta(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradZeta(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradZeta(IZ,i,j,k)
+
+               ! initialize to 0 to accumulate
+               mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
+               end do
+            end do               ; end do                ; end do
+            end if
 
 !
 !           Artificial viscosity, with the sign of the viscous flux
@@ -1544,6 +1577,8 @@ module SpatialDiscretization
          !$acc loop gang
          do eID = 1 , size(mesh % elements)
          
+!           The flow type is tested once per element, outside the node loops
+            if (flowIsNavierStokes) then
             !$acc loop vector collapse(3) private(Flux)
             do k = 0, mesh % elements(eID) % Nxyz(3)  
                do j = 0, mesh % elements(eID) % Nxyz(2)  
@@ -1571,6 +1606,20 @@ module SpatialDiscretization
                      mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                   end do
             end do               ; end do                ; end do
+
+            else    ! Euler: no viscous flux, only the two-point flux below
+            !$acc loop vector collapse(3)
+            do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+               !$acc loop seq
+               do eq = 1, NCONS
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = 0.0_RP
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = 0.0_RP
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = 0.0_RP
+                  ! initialize to 0 to accumulate
+                  mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
+               end do
+            end do               ; end do                ; end do
+            end if
 
 !
 !        Artificial viscosity, with the sign of the viscous flux
@@ -1674,8 +1723,15 @@ module SpatialDiscretization
          
          integer       :: i, j, eq
 
-         call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
-                                         ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         if (flowIsNavierStokes) then
+            call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
+                                            ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
@@ -1746,6 +1802,7 @@ module SpatialDiscretization
 !        Viscous fluxes
 !        --------------
 !
+         if (flowIsNavierStokes) then
          call ViscousFlux_selector(NCONS, NGRAD, fc % Nf(1), &
                                    fc % Nf(2), 0, &
                                    fc % storage(1) % Q , &
@@ -1766,6 +1823,12 @@ module SpatialDiscretization
 
          call Elliptic_RiemannSolver_acc(fc, NCONS, NGRAD, ViscousDiscretization % scheme, &
                                          ViscousDiscretization % sigma, fc % storage(2) % FStar)
+         else
+            !$acc loop vector collapse(3)
+            do j = 0, fc % Nf(2) ; do i = 0, fc % Nf(1) ; do eq = 1, NCONS
+               fc % storage(2) % FStar(eq,i,j) = 0.0_RP
+            end do ; end do ; end do
+         end if
 
          if (rotationParams % srfEnabled) then
             call RiemannSolverRotref_Selector(Nx = fc % Nf(1), &
@@ -1931,38 +1994,44 @@ module SpatialDiscretization
             do zonefID = 1, mesh % zones(zoneID) % no_of_faces
                fID =  mesh % zones(zoneID) % faces(zonefID)
 
-               call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
-                                         mesh % faces(fID) % Nf(2), 0, &
-                                         mesh % faces(fID) % storage(1) % Q , &
-                                         mesh % faces(fID) % storage(1) % U_x, &
-                                         mesh % faces(fID) % storage(1) % U_y, &
-                                         mesh % faces(fID) % storage(1) % U_z, &
-                                         mesh % faces(fID) % storage(1) % mu_NS, &
-                                         mesh % faces(fID) % storage(1) % unStar)
-            
+               if (flowIsNavierStokes) then
+                  call ViscousFlux_selector( NCONS, NGRAD, mesh % faces(fID) % Nf(1), &
+                                            mesh % faces(fID) % Nf(2), 0, &
+                                            mesh % faces(fID) % storage(1) % Q , &
+                                            mesh % faces(fID) % storage(1) % U_x, &
+                                            mesh % faces(fID) % storage(1) % U_y, &
+                                            mesh % faces(fID) % storage(1) % U_z, &
+                                            mesh % faces(fID) % storage(1) % mu_NS, &
+                                            mesh % faces(fID) % storage(1) % unStar)
 
-               !$acc loop vector collapse(2)
-               do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
-                  !$acc loop seq
-                  do eq = 1, NCONS
-                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
-                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
-                                                                    + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
-                  end do
+                  !$acc loop vector collapse(2)
+                  do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1)
+                     !$acc loop seq
+                     do eq = 1, NCONS
+                        mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(1) % unStar(eq,IX,i,j)* mesh % faces(fID) % geom % normal(IX,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % unStar(eq,IY,i,j)* mesh % faces(fID) % geom % normal(IY,i,j) &
+                                                                       + mesh % faces(fID) % storage(1) % unStar(eq,IZ,i,j)* mesh % faces(fID) % geom % normal(IZ,i,j)
+                     end do
 !
 !                 Artificial viscosity, before FlowNeumann so that the wall conditions act on it too
 !                 ----------------------------------------------------------------------------------
 !                 FStar(2) is per unit area here, so AviscFlux(1) (which includes the face Jacobian)
 !                 is divided by it; it then enters (FStar(1) - FStar(2)) * J with the viscous sign.
-                  if (SCdev_isActive) then
-                     !$acc loop seq
-                     do eq = 1, NCONS
-                        mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(2) % FStar(eq,i,j) &
-                                                                       + mesh % faces(fID) % storage(1) % AviscFlux(eq,i,j) &
-                                                                       / mesh % faces(fID) % geom % jacobian(i,j)
-                     end do
-                  end if
-               end do ; end do
+                     if (SCdev_isActive) then
+                        !$acc loop seq
+                        do eq = 1, NCONS
+                           mesh % faces(fID) % storage(2) % FStar(eq,i,j) = mesh % faces(fID) % storage(2) % FStar(eq,i,j) &
+                                                                          + mesh % faces(fID) % storage(1) % AviscFlux(eq,i,j) &
+                                                                          / mesh % faces(fID) % geom % jacobian(i,j)
+                        end do
+                     end if
+                  end do ; end do
+               else
+                  !$acc loop vector collapse(3)
+                  do j = 0, mesh % faces(fID) % Nf(2) ;  do i = 0, mesh % faces(fID) % Nf(1) ; do eq = 1, NCONS
+                     mesh % faces(fID) % storage(2) % FStar(eq,i,j) = 0.0_RP
+                  end do ; end do ; end do
+               end if
             end do
             !$acc end parallel loop 
 !$omp end do

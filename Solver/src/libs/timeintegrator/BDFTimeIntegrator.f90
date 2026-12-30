@@ -16,6 +16,7 @@ MODULE BDFTimeIntegrator
    use StopwatchClass            , only: Stopwatch
    use Utilities                 , only: AlmostEqual, toLower
    use MPI_Process_Info          , only: MPI_Process
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
    implicit none
    
    PRIVATE                          
@@ -79,6 +80,7 @@ MODULE BDFTimeIntegrator
    real(kind=RP), parameter   :: NEWTON_TOL_DEFAULT  = 1.e-6_RP   ! Default convergence tolerance
    integer      , parameter   :: MAX_NEWTON_ITER = 30          ! If newton iter reaches this limit, this iteration is marked as  not converged 
    integer      , parameter   :: LIM_NEWTON_ITER = 12          ! If Newton converges but this limit is reached, jacobian matrix will be recomputed
+   real(kind=RP), parameter   :: LINSOL_MAX_TOL  = 1.e-1_RP    ! Upper bound of the linear solver tolerance in the Newton loop
    logical                    :: PRINT_NEWTON_INFO
    
 contains
@@ -411,6 +413,7 @@ contains
       DO newtonit = 1, MaxNewtonIter
          
          linsolver_tol = norm * ( LinSolTolFactor**(newtonit) )   ! Use another expression? 0.25?                   ! Nastase approach ("High-order discontinuous Galerkin methods using an hp-multigrid approach")
+         linsolver_tol = min(linsolver_tol, LINSOL_MAX_TOL)       ! Iterative solvers use it as a relative tolerance: always reduce the residual
          ! linsolver_tol = 1e-12
          
          call ComputeRHS(sem, t, dt, linsolver, ComputeTimeDerivative )               ! Computes b (RHS) and stores it into linsolver
@@ -423,13 +426,27 @@ contains
          ! print *, " Solver time: ", Stopwatch % lastelapsedtime("BDF Newton-Solve")
          ! error stop "DONE"
          
-         if (.NOT. linsolver%converged .and. Adaptive_dt) then                           ! If linsolver did not converge, return converged=false
+         if (.NOT. linsolver%converged) then
+            if (Adaptive_dt) then                           ! If linsolver did not converge, return converged=false
+               converged = .FALSE.
+               return
+            else if (PRINT_NEWTON_INFO) then
+               write(STD_OUT,'(A)') ' WARNING: linear solver did not converge. Using the inexact Newton update.'
+            end if
+         end if
+         
+         norm = linsolver%Getxnorm('infinity')
+         
+!        Never apply a non-finite update
+!        -------------------------------
+         if ( ieee_is_nan(norm) .or. (.not. ieee_is_finite(norm)) ) then
+            if (PRINT_NEWTON_INFO) write(STD_OUT,'(A)') ' WARNING: non-finite Newton update. The update is not applied.'
+            niter = newtonit
             converged = .FALSE.
             return
          end if
-         call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
          
-         norm = linsolver%Getxnorm('infinity')
+         call UpdateNewtonSol(sem, linsolver)                    ! Q_r+1 = Q_r + x
          
 !        Sometimes, iterative methods take 0 iterations because of a high initial linsolver_tol
 !        -> In such cases, here norm = 0 even though that's not true. As a workaround we take the residual norm
