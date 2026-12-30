@@ -196,8 +196,11 @@ module EllipticIP
       subroutine IP_CreateDeviceData(self)
          implicit none
          class(InteriorPenalty_t), intent(in)  :: self
-
-         !$acc enter data copyin(self)
+!
+!        ViscousDiscretization is "declare create": its device copy is allocated with the size of the
+!        base type (EllipticDiscretization_t), so "enter data copyin(self)" of the extended type is
+!        "partially present". Only the base components are read in device code (Elliptic_RiemannSolver_acc).
+         !$acc update device(self % eqName, self % scheme, self % sigma)
 
       end subroutine IP_CreateDeviceData
 
@@ -288,7 +291,7 @@ module EllipticIP
 !$omp do schedule(runtime) private(fID)
             do iFace = 1, size(mesh % HO_FacesInterior)
                fID = mesh % HO_FacesInterior(iFace)
-               call IP_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
+               call IP_GradientInterfaceSolution(mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
             end do
 !$omp end do 
          else
@@ -296,7 +299,7 @@ module EllipticIP
 !$acc parallel loop gang present(mesh) async(1)
             do iFace = 1, size(mesh % faces_interior)
                fID = mesh % faces_interior(iFace)
-               call IP_GradientInterfaceSolution(self, mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
+               call IP_GradientInterfaceSolution(mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
             end do
 !$acc end parallel loop
 !$omp end do 
@@ -307,7 +310,7 @@ module EllipticIP
             do iFace = 1, size(mesh % HO_FacesBoundary)
                fID = mesh % HO_FacesBoundary(iFace)
                zoneBCName = mesh % zones (mesh % faces(fID) % zone) % zoneBCName
-               call IP_GradientInterfaceSolutionBoundary(self, mesh % faces(fID), zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
+               call IP_GradientInterfaceSolutionBoundary(mesh % faces(fID), zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
             end do
 !$omp end do 
          else
@@ -316,7 +319,7 @@ module EllipticIP
             do iFace = 1, size(mesh % faces_boundary)
                fID = mesh % faces_boundary(iFace)
                zoneBCName = mesh % zones (mesh % faces(fID) % zone) % zoneBCName
-               call IP_GradientInterfaceSolutionBoundary(self, mesh % faces(fID), zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
+               call IP_GradientInterfaceSolutionBoundary(mesh % faces(fID), zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
             end do
 !$acc end parallel loop
 !$omp end do 
@@ -338,15 +341,15 @@ module EllipticIP
 !$omp do schedule(runtime) private(eID) 
             do iEl = 1, size(mesh % HO_ElementsSequential)
                eID = mesh % HO_ElementsSequential(iEl)
-               call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
+               call IP_ComputeGradientFaceIntegrals(nGradEqn, mesh % elements(eID), mesh)
             end do
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID) 
-!$acc parallel loop gang present(mesh, self) copyin(self) async(1)
+!$acc parallel loop gang present(mesh) async(1)
             do iEl = 1, size(mesh % elements_sequential)
                eID = mesh % elements_sequential(iEl)
-               call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
+               call IP_ComputeGradientFaceIntegrals(nGradEqn, mesh % elements(eID), mesh)
             end do
 !$acc end parallel loop
 !$omp end do
@@ -372,7 +375,7 @@ module EllipticIP
 !$acc parallel loop gang present(mesh) async(1)
          do iFace = 1, size(mesh % faces_mpi)
             fID = mesh % faces_mpi(iFace)
-            call IP_GradientInterfaceSolutionMPI(self, mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
+            call IP_GradientInterfaceSolutionMPI(mesh % faces(fID), nEqn, nGradEqn, gradVars, IPfactor)
          end do
 !$acc end parallel loop
 !$omp end do 
@@ -385,15 +388,15 @@ module EllipticIP
 !$omp do schedule(runtime) private(eID)
             do iEl = 1, size(mesh % HO_ElementsMPI)
                eID = mesh % HO_ElementsMPI(iEl)
-               call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
+               call IP_ComputeGradientFaceIntegrals(nGradEqn, mesh % elements(eID), mesh)
             end do
 !$omp end do
          else
 !$omp do schedule(runtime) private(eID)
-!$acc parallel loop gang present(mesh, self) copyin(self) async(1)
+!$acc parallel loop gang present(mesh) async(1)
             do iEl = 1, size(mesh % elements_mpi)
                eID = mesh % elements_mpi(iEl)
-               call IP_ComputeGradientFaceIntegrals(self,nGradEqn, mesh % elements(eID), mesh)
+               call IP_ComputeGradientFaceIntegrals(nGradEqn, mesh % elements(eID), mesh)
             end do
 !$acc end parallel loop
 !$omp end do
@@ -404,7 +407,7 @@ module EllipticIP
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-      subroutine IP_ComputeGradientFaceIntegrals(self,nGradEqn, e, mesh)
+      subroutine IP_ComputeGradientFaceIntegrals(nGradEqn, e, mesh)
          !$acc routine vector
          use ElementClass
          use HexMeshClass
@@ -412,7 +415,6 @@ module EllipticIP
          use Physics
          use DGIntegrals
          implicit none
-         type(InteriorPenalty_t),    intent(in) :: self
          integer,                    intent(in) :: nGradEqn
          class(Element)                         :: e
          class(HexMesh)                         :: mesh
@@ -449,7 +451,7 @@ module EllipticIP
 !
 !///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 !
-      subroutine IP_GradientInterfaceSolution(self, f, nEqn, nGradEqn, gradVars, IPfactor)
+      subroutine IP_GradientInterfaceSolution(f, nEqn, nGradEqn, gradVars, IPfactor)
          !$acc routine vector
          use Physics  
          use ElementClass
@@ -460,7 +462,6 @@ module EllipticIP
 !        Arguments
 !        ---------
 !
-         type(InteriorPenalty_t),   intent(in)  :: self
          type(Face)                       :: f
          integer, intent(in)              :: nEqn, nGradEqn
          integer, intent(in)              :: gradVars
@@ -497,7 +498,7 @@ module EllipticIP
 
       end subroutine IP_GradientInterfaceSolution   
 
-      subroutine IP_GradientInterfaceSolutionMPI(self, f, nEqn, nGradEqn, gradVars, IPfactor)
+      subroutine IP_GradientInterfaceSolutionMPI(f, nEqn, nGradEqn, gradVars, IPfactor)
          !$acc routine vector
          use Physics  
          use ElementClass
@@ -508,7 +509,6 @@ module EllipticIP
 !        Arguments
 !        ---------
 !
-         type(InteriorPenalty_t),   intent(in)  :: self
          type(Face)                       :: f
          integer,    intent(in)           :: nEqn, nGradEqn
          integer,    intent(in)           :: gradVars
@@ -552,13 +552,12 @@ module EllipticIP
          
       end subroutine IP_GradientInterfaceSolutionMPI   
 
-      subroutine IP_GradientInterfaceSolutionBoundary(self, f,zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
+      subroutine IP_GradientInterfaceSolutionBoundary(f,zoneBCName, nEqn, nGradEqn, gradVars, time, IPfactor)
          !$acc routine vector
          use Physics
          use FaceClass
          implicit none
 
-         type(InteriorPenalty_t),   intent(in)  :: self
          type(Face)                       :: f
          character(len=LINE_LENGTH), intent(in) ::  zoneBCName
          integer,    intent(in)           :: nEqn
