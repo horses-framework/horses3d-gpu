@@ -969,6 +969,40 @@ jobs:
         working-directory: ./Solver/test/NavierStokes/CylinderDucrosMatrixDissipation
         run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderDucrosMatrixDissipation ./horses3d.ns CylinderDucrosMatrixDissipation.control
         if: '!cancelled()'
+
+#
+# 44b) TWO-POINT FLUXES: kinetic energy and pressure equilibrium preserving, entropy conserving (14 control files)
+# ----------------------------------------------------------------------------------------------------------------
+
+      - name: Build TwoPointFluxes
+        working-directory: ./Solver/test/Euler/TwoPointFluxes/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run TwoPointFluxes
+        working-directory: ./Solver/test/Euler/TwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh TwoPointFluxes ../../run_all_controls.sh ./horses3d.ns
+        if: '!cancelled()'
+
+#
+# 44c) CYLINDER TwoPointFluxes: Ranocha + matrix dissipation, De Michele-Coppola + low dissipation Roe
+# ----------------------------------------------------------------------------------------------------
+
+      - name: Build NSCylinderTwoPointFluxes
+        working-directory: ./Solver/test/NavierStokes/CylinderTwoPointFluxes/SETUP
+        run: |
+          source "$GITHUB_WORKSPACE/ci_env.sh"
+          make clean || true
+          make ns COMPILER=nvfortran COMM=SERIAL ENABLE_THREADS=NO
+        if: '!cancelled()'
+
+      - name: Run NSCylinderTwoPointFluxes
+        working-directory: ./Solver/test/NavierStokes/CylinderTwoPointFluxes
+        run: $GITHUB_WORKSPACE/ci_run_slurm_test.sh NSCylinderTwoPointFluxes ../../run_all_controls.sh ./horses3d.ns
+        if: '!cancelled()'
 #
 # 45) CYLINDER ViscousStandard
 # -------------------------

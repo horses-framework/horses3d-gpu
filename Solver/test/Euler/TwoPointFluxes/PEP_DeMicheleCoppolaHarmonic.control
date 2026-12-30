@@ -1,0 +1,54 @@
+! See SETUP/ProblemFile.f90
+Flow equations          = "NS"
+mesh file name          = "../../TestMeshes/UnitCube4x4_distorted.mesh"
+Polynomial order        = 4
+Discretization nodes    = Gauss-Lobatto
+inviscid discretization = split-form
+averaging               = de michele-coppola harmonic
+riemann solver          = central
+Viscous discretization  = BR1
+Gradient variables      = state
+compute gradients       = .true.
+mach number             = 0.08
+Reynolds number         = 1.0e15
+AOA theta               = 0.0
+AOA phi                 = 0.0
+dt                      = 1.0e-4
+Number of time steps    = 10
+Output Interval         = 100
+Number of plot points   = 2
+Convergence tolerance   = 1.d-10
+compute time derivative after timestep = .true.
+solution file name      = "RESULTS/PEP_DeMicheleCoppolaHarmonic.hsol"
+restart                 = .false.
+restart file name       = "RESULTS/PEP_DeMicheleCoppolaHarmonic.hsol"
+
+#define boundary front
+   type = periodic
+   coupled boundary = back
+#end
+
+#define boundary back
+   type = periodic
+   coupled boundary = front
+#end
+
+#define boundary bottom
+   type = periodic
+   coupled boundary = top
+#end
+
+#define boundary top
+   type = periodic
+   coupled boundary = bottom
+#end
+
+#define boundary left
+   type = periodic
+   coupled boundary = right
+#end
+
+#define boundary right
+   type = periodic
+   coupled boundary = left
+#end

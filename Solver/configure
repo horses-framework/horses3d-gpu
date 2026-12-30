@@ -42,6 +42,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./Euler/IsentropicVortex \
             ./Euler/Cylinder_ErrorEstimation_pAdaptationRL \
             ./Euler/IsentropicVortexSRF \
+            ./Euler/TwoPointFluxes \
             ./NavierStokes/UniformFlow \
             ./NavierStokes/Convergence \
             ./NavierStokes/Convergence_energy \
@@ -73,6 +74,7 @@ TEST_CASES="./Euler/BoxAroundCircle \
             ./NavierStokes/CylinderUdissStandard \
             ./NavierStokes/CylinderRusanovStandard \
             ./NavierStokes/CylinderDucrosMatrixDissipation \
+            ./NavierStokes/CylinderTwoPointFluxes \
             ./NavierStokes/Cylinderssprk33 \
             ./NavierStokes/Cylinderssprk43 \
             ./NavierStokes/IBM_Cylinder \
