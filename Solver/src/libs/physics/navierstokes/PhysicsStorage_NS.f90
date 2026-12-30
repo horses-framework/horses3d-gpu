@@ -383,9 +383,6 @@
 
          end if
       end if
-!
-!     The device copies hold the default values until here
-      !$acc update device(flowIsNavierStokes, computeGradients)
 
       ! If Lamb vector is requested, computeGradient should be enabled
       if (controlVariables % logicalValueForKey(saveLambVectorKey) .or. &
@@ -441,6 +438,7 @@
       S_div_TRef_Sutherland = S_Sutherland / TRef_Sutherland
       TemperatureReNormalization_Sutherland = refValues_ % T / TRef_Sutherland
       !$acc update device(S_Sutherland, TRef_Sutherland, S_div_TRef_Sutherland,TemperatureReNormalization_Sutherland)
+      !$acc update device(flowIsNavierStokes, computeGradients)
 !
 !     **********************************************************************
 !     Set the global (proteted) thermodynamics, dimensionless, and refValues

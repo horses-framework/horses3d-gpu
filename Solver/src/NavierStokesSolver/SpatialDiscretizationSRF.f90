@@ -50,6 +50,8 @@ module SpatialDiscretizationSRF
          !$acc parallel loop gang vector_length(128) num_gangs(9700) present(mesh) async(1)
          do eID = 1 , size(mesh % elements)
 
+!           The flow type is tested once per element, outside the node loops
+            if (flowIsNavierStokes) then
             !$acc loop vector collapse(3) private(inviscidFlux, viscousFlux)
             do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
                
@@ -60,13 +62,8 @@ module SpatialDiscretizationSRF
                beta  = 0.0_RP
                kappa = mesh % elements(eID) % storage % mu_ns(2,i,j,k)
 
-!              Euler flows have no viscous flux, and their gradients may not be allocated
-               if (flowIsNavierStokes) then
-                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , &
-                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
-               else
-                  viscousFlux = 0.0_RP
-               end if
+               call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k) , mesh % elements(eID) % storage % U_x(:,i,j,k) , & 
+                                       mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), mu, beta, kappa, viscousFlux)
             
                do eq =1, NCONS
 
@@ -91,6 +88,36 @@ module SpatialDiscretizationSRF
                mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                end do
             end do               ; end do                ; end do
+
+            else    ! Euler: no gradients, so no viscous flux
+            !$acc loop vector collapse(3) private(inviscidFlux)
+            do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+
+               call EulerFlux_Rotref(mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % geom % x(:,i,j,k), &
+                                     rotationParams % omega, rotationParams % center, inviscidFlux)
+
+               do eq =1, NCONS
+
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradXi(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradXi(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradXi(IZ,i,j,k)
+
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradEta(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradEta(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradEta(IZ,i,j,k)
+
+               mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ)  = &
+                                                           inviscidFlux(eq,IX) * mesh % elements(eID) % geom % jGradZeta(IX,i,j,k)  &
+                                                         + inviscidFlux(eq,IY) * mesh % elements(eID) % geom % jGradZeta(IY,i,j,k)  &
+                                                         + inviscidFlux(eq,IZ) * mesh % elements(eID) % geom % jGradZeta(IZ,i,j,k)
+
+               ! initialize to 0 to accumulate
+               mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
+               end do
+            end do               ; end do                ; end do
+            end if
 
 !
 !           Artificial viscosity, with the sign of the viscous flux
@@ -143,20 +170,17 @@ module SpatialDiscretizationSRF
          !$acc loop gang
          do eID = 1 , size(mesh % elements)
       
+!           The flow type is tested once per element, outside the node loops
+            if (flowIsNavierStokes) then
             !$acc loop vector collapse(3) private(Flux)
             do k = 0, mesh % elements(eID) % Nxyz(3)  
                do j = 0, mesh % elements(eID) % Nxyz(2)  
                   do i = 0, mesh % elements(eID) % Nxyz(1)
 
-!                 Euler flows have no viscous flux, and their gradients may not be allocated
-                  if (flowIsNavierStokes) then
-                     call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), &
-                                             mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
-                                             mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
-                                             mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
-                  else
-                     Flux = 0.0_RP
-                  end if
+                  call ViscousFlux_GradVars( NCONS, NGRAD, mesh % elements(eID) % storage % Q(:,i,j,k), mesh % elements(eID) % storage % U_x(:,i,j,k), & 
+                                          mesh % elements(eID) % storage % U_y(:,i,j,k) , mesh % elements(eID) % storage % U_z(:,i,j,k), &
+                                          mesh % elements(eID) % storage % mu_ns(1,i,j,k), 0.0_RP, &
+                                          mesh % elements(eID) % storage % mu_ns(2,i,j,k), Flux)
                   !$acc loop seq
                   do eq = 1, NCONS
            
@@ -175,6 +199,20 @@ module SpatialDiscretizationSRF
                      mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
                   end do
             end do               ; end do                ; end do
+
+            else    ! Euler: no viscous flux, only the two-point flux below
+            !$acc loop vector collapse(3)
+            do k = 0, mesh % elements(eID) % Nxyz(3) ; do j = 0, mesh % elements(eID) % Nxyz(2) ; do i = 0, mesh % elements(eID) % Nxyz(1)
+               !$acc loop seq
+               do eq = 1, NCONS
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IX) = 0.0_RP
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IY) = 0.0_RP
+                  mesh % elements(eID) % storage % contravariantFlux(eq,i,j,k,IZ) = 0.0_RP
+                  ! initialize to 0 to accumulate
+                  mesh % elements(eID) % storage % Qdot(eq,i,j,k)  = 0.0_RP
+               end do
+            end do               ; end do                ; end do
+            end if
 
 !
 !           Artificial viscosity, with the sign of the viscous flux

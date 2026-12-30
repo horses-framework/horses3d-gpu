@@ -261,6 +261,7 @@ module SurfaceIntegrals
 !        ---------------
 !
          integer  :: zonefID, fID, eID, i, j, ierr
+         integer  :: usedType
          real(kind=RP)  :: localval(NDIM)
          real(kind=RP)  :: val(NDIM)
          real(kind=RP)  :: valx, valy, valz
@@ -277,8 +278,17 @@ module SurfaceIntegrals
          valz = 0.0_RP
 
          call ProlongToFaces(mesh, zoneID)
+!
+!        Euler flows without gradients have no viscous stress: the viscous force is
+!        zero (as final_val already is), and the total force is the pressure force
+!        --------------------------------------------------------------------------
+         usedType = integralType
+         if ( .not. computeGradients ) then
+            if ( integralType .eq. VISCOUS_FORCE ) return
+            if ( integralType .eq. TOTAL_FORCE )   usedType = PRESSURE_FORCE
+         end if
 
-         select case ( integralType )
+         select case ( usedType )
          case ( SURFACE )
 
 !$acc parallel loop gang present(mesh) num_gangs(mesh % zones(zoneID) % no_of_faces) reduction(+:valx, valy, valz)
@@ -342,13 +352,8 @@ module SurfaceIntegrals
             !              Compute the integral
             !              --------------------
                            p = Pressure(mesh % faces(fid) % storage(1) % Q(:,i,j)) - pGauge
-            !              Euler flows without gradients: there is no viscous stress
-                           if (computeGradients) then
-                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
-                           else
-                              tau = 0.0_RP
-                           end if
+                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
             
                            localval  = ( p * mesh % faces(fid) % geom % normal(:,i,j) - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) ) &
                                      * mesh % faces(fid) % geom % jacobian(i,j) &
@@ -434,13 +439,8 @@ module SurfaceIntegrals
             !
             !              Compute the integral
             !              --------------------
-            !              Euler flows without gradients: there is no viscous stress
-                           if (computeGradients) then
-                              call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
-                                                   mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
-                           else
-                              tau = 0.0_RP
-                           end if
+                           call getStressTensor(mesh % faces(fid) % storage(1) % Q(:,i,j),  mesh % faces(fid) % storage(1) % U_x(:,i,j),&
+                                                mesh % faces(fid) % storage(1) % U_y(:,i,j),mesh % faces(fid) % storage(1) % U_z(:,i,j), tau)
                            
                            val = - matmul(tau,mesh % faces(fid) % geom % normal(:,i,j)) * mesh % faces(fid) % geom % jacobian(i,j) &
                                        * NodalStorage(mesh % faces(fid) % Nf(1)) % w(i) &
