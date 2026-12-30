@@ -351,7 +351,7 @@
                   QExpected(:,i,j,k) = Q 
                end do;        end do;        end do
                end associate
-               maxError = MAXVAL(ABS(QExpected - mesh % elements(eID) % storage % Q))
+               maxError = MAX(maxError, MAXVAL(ABS(QExpected - mesh % elements(eID) % storage % Q)))
             end do
             end associate
 
