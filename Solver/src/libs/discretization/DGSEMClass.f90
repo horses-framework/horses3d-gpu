@@ -683,7 +683,7 @@ Module DGSEMClass
       c    = 0.0_RP 
       nanFlag = 0
 
-!$acc parallel loop gang present(mesh) reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag)
+!$acc parallel loop gang present(mesh) private(N) reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag)
 !$omp parallel shared(maxResidual, R1, R2, R3, R4, R5, R6, c, nanFlag, mesh) default(private)
 !$omp do reduction(max:R1,R2,R3,R4,R5,R6,c,nanFlag) schedule(runtime)
       DO id = 1, SIZE( mesh % elements )

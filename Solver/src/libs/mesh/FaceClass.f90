@@ -9,6 +9,7 @@
 !
 !////////////////////////////////////////////////////////////////////////
 !
+#include "Includes.h"
       Module FaceClass
       use SMConstants
       use MeshTypes
@@ -35,8 +36,8 @@
 !           1) Rotation: faces are not oriented in the same direction.
 !              --------  The direction adopted is always that of the left
 !                        element.
-!           2) Different polynomial order: elements at each side can have different
-!              --------------------------  polynomial orders.
+!           2) Polynomial order: tangential orders must agree after rotation.
+!              ----------------  The orders normal to the face may differ.
 !
 !        We have defined the following quantities:
 !
@@ -234,6 +235,15 @@
          self % NfRight(2)  = self % NelRight(1)
          self % NfRight(1)  = self % NelRight(2)
       end SELECT
+
+!     Face_Project routines rotate the data but do not project it onto a mortar.
+      if ( any(self % NfLeft /= self % NfRight) ) then
+         write(STD_OUT,*) "ERROR. Face", self % ID, "requires matching tangential orders.", &
+                          " Left", self % NfLeft, " Right (rotated)", self % NfRight
+         errorMessage(STD_OUT)
+         error stop
+      end if
+
 !
 !     ------------------------------------------------------------------
 !     Third, the face polynomial order (the maximum for both directions)

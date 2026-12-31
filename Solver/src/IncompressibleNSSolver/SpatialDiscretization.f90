@@ -870,7 +870,7 @@ module SpatialDiscretization
 
          integer                 :: i,j,k,eID,eq
 
-         call ScalarWeakIntegrals_StdFace( NCONS, e % Nxyz, &
+         call ScalarWeakIntegrals_StdFace( NCONS, e, &
                       mesh % faces(e % faceIDs(EFRONT))  % storage(e % faceSide(EFRONT))  % fStar, &
                       mesh % faces(e % faceIDs(EBACK))   % storage(e % faceSide(EBACK))   % fStar, &
                       mesh % faces(e % faceIDs(EBOTTOM)) % storage(e % faceSide(EBOTTOM)) % fStar, &
@@ -896,6 +896,32 @@ module SpatialDiscretization
 ! 
 !///////////////////////////////////////////////////////////////////////////////////////////// 
 ! 
+!     Right-side fluxes are in face order until Face_ProjectFluxToElements.
+      pure subroutine RightViscousFlux_iNS(f, flux, i, j, mu)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in)    :: f
+         real(kind=RP), intent(inout) :: flux(1:NGRAD,1:NDIM,0:f % Nf(1),0:*)
+         integer,       intent(in)    :: i, j
+         real(kind=RP), intent(in)    :: mu
+
+         call iViscousFlux(NCONS, NGRAD, f % storage(2) % Q(:,i,j), f % storage(2) % U_x(:,i,j), &
+                           f % storage(2) % U_y(:,i,j), f % storage(2) % U_z(:,i,j), mu, 0.0_RP, 0.0_RP, flux(:,:,i,j))
+      end subroutine RightViscousFlux_iNS
+
+      pure function NetFaceFlux(f, viscousFlux, eq, i, j) result(flux)
+         !$acc routine seq
+         use FaceClass
+         implicit none
+         type(Face),    intent(in) :: f
+         real(kind=RP), intent(in) :: viscousFlux(1:NCONS,0:f % Nf(1),0:*)
+         integer,       intent(in) :: eq, i, j
+         real(kind=RP)             :: flux
+
+         flux = (f % storage(1) % FStar(eq,i,j) - viscousFlux(eq,i,j)) * f % geom % jacobian(i,j)
+      end function NetFaceFlux
+
       SUBROUTINE computeElementInterfaceFlux_iNS(f)
          !$acc routine vector
          use FaceClass
@@ -906,7 +932,7 @@ module SpatialDiscretization
          integer       :: i, j, eq
          real(kind=RP) :: muL, muR
 
-         !$acc loop vector collapse(2) 
+         !$acc loop vector collapse(2) private(muL,muR)
                do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
 
                   call GetViscosity_selector(f % storage(1) % Q(INSRHO,i,j), muL)
@@ -923,8 +949,7 @@ module SpatialDiscretization
                   call iViscousFlux( NCONS, NGRAD, f % storage(1) % Q(:,i,j) , f % storage(1) % U_x(:,i,j), & 
                                     f % storage(1) % U_y(:,i,j) , f % storage(1) % U_z(:,i,j), muL, 0.0_RP, 0.0_RP, f % storage(1) % unStar(:,:,i,j))
 
-                  call iViscousFlux( NCONS, NGRAD, f % storage(2) % Q(:,i,j) , f % storage(2) % U_x(:,i,j), & 
-                                    f % storage(2) % U_y(:,i,j) , f % storage(2) % U_z(:,i,j), muR, 0.0_RP, 0.0_RP, f % storage(2) % unStar(:,:,i,j))
+                  call RightViscousFlux_iNS(f, f % storage(2) % unStar, i, j, muR)
 
             end do ; end do
 
@@ -946,7 +971,7 @@ module SpatialDiscretization
             do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
                !$acc loop seq
                do eq = 1, NCONS
-                  f % storage(1) % FStar(eq,i,j) = (f % storage(1) % FStar(eq,i,j) - f % storage(2) % FStar(eq,i,j)) * f % geom % jacobian(i,j)
+                  f % storage(1) % FStar(eq,i,j) = NetFaceFlux(f, f % storage(2) % FStar, eq, i, j)
                enddo
             end do ;  end do
    !
@@ -976,7 +1001,7 @@ module SpatialDiscretization
 !        Invscid fluxes
 !        --------------
 !
-         !$acc loop vector collapse(2) 
+         !$acc loop vector collapse(2) private(muL,muR)
          DO j = 0, f % Nf(2)
             DO i = 0, f % Nf(1)
 !      
@@ -992,8 +1017,7 @@ module SpatialDiscretization
                   call iViscousFlux( NCONS, NGRAD, f % storage(1) % Q(:,i,j) , f % storage(1) % U_x(:,i,j), & 
                                     f % storage(1) % U_y(:,i,j) , f % storage(1) % U_z(:,i,j), muL, 0.0_RP, 0.0_RP, f % storage(1) % unStar(:,:,i,j))
 
-                  call iViscousFlux( NCONS, NGRAD, f % storage(2) % Q(:,i,j) , f % storage(2) % U_x(:,i,j), & 
-                                    f % storage(2) % U_y(:,i,j) , f % storage(2) % U_z(:,i,j), muR, 0.0_RP, 0.0_RP, f % storage(2) % unStar(:,:,i,j))
+                  call RightViscousFlux_iNS(f, f % storage(2) % unStar, i, j, muR)
 
             end do ; end do
 
@@ -1015,7 +1039,7 @@ module SpatialDiscretization
             do j = 0, f % Nf(2) ; do i = 0, f % Nf(1)
                !$acc loop seq
                do eq = 1, NCONS
-                  f % storage(1) % FStar(eq,i,j) = (f % storage(1) % FStar(eq,i,j) - f % storage(2) % FStar(eq,i,j)) * f % geom % jacobian(i,j)
+                  f % storage(1) % FStar(eq,i,j) = NetFaceFlux(f, f % storage(2) % FStar, eq, i, j)
                enddo
             end do ;  end do
 !

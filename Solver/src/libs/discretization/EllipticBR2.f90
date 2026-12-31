@@ -1,8 +1,8 @@
 #include "Includes.h"
 !
 !  BR2 viscous discretization.
-!  NOTE: BR2 has only been tested on CPUs (gfortran + MPI: NavierStokes/CylinderBR2 and
-!  NavierStokes/TaylorGreenKEP_BR2). Its OpenACC kernels compile with nvfortran, but have not been run on GPUs.
+!  NOTE: BR2 has been tested on CPUs (gfortran + MPI: NavierStokes/CylinderBR2 and
+!  NavierStokes/TaylorGreenKEP_BR2). Some TaylorGreenKEP_BR2 checks still fail on GPUs.
 !  The HO_Elements path (local time stepping in the Euler RK3 method) is not ported, as in BR1 and IP.
 !
 module EllipticBR2
@@ -26,7 +26,6 @@ module EllipticBR2
    public   BassiRebay2_t
 
    type, extends(EllipticDiscretization_t)   :: BassiRebay2_t
-      real(kind=RP)        :: eta = 1.0_RP
       contains
          procedure      :: Construct          => BR2_Construct
          procedure      :: ComputeGradient    => BR2_ComputeGradient
@@ -132,7 +131,7 @@ module EllipticBR2
          implicit none
          class(BassiRebay2_t), intent(in)  :: self
 
-         !$acc enter data copyin(self)
+         !$acc update device(self % eqName, self % scheme, self % sigma, self % eta)
 
       end subroutine BR2_CreateDeviceData
 
@@ -627,7 +626,7 @@ module EllipticBR2
 !        ---------------
 !
          integer       :: i,j,eq
-         real(kind=RP) :: UL(nGradEqn), UR(nGradEqn)
+         real(kind=RP) :: UL(NGRAD), UR(NGRAD)
          real(kind=RP) :: uStar
 
 
@@ -676,10 +675,10 @@ module EllipticBR2
 !        Local variables
 !        ---------------
 !
-         real(kind=RP) :: UL(nGradEqn), UR(nGradEqn)
-         real(kind=RP) :: Uhat(nGradEqn)
+         real(kind=RP) :: UL(NGRAD), UR(NGRAD)
+         real(kind=RP) :: Uhat
 
-         integer       :: i,j, maxId, Sidearray
+         integer       :: i,j,eq, maxId, Sidearray
          
          !$acc loop vector collapse(2) private(UL, UR, Uhat)
          do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
@@ -691,10 +690,13 @@ module EllipticBR2
             call GradientVariables_Selector(gradVars, nEqn, nGradEqn, f % storage(2) % Q(:,i,j), UR, 0.0_RP, 0.0_RP)
 #endif
    
-            Uhat = 0.5_RP * (UR - UL) * f % geom % jacobian(i,j)
-            f % storage(1) % unStar(:,IX,i,j) = Uhat * f % geom % normal(IX,i,j)
-            f % storage(1) % unStar(:,IY,i,j) = Uhat * f % geom % normal(IY,i,j)
-            f % storage(1) % unStar(:,IZ,i,j) = Uhat * f % geom % normal(IZ,i,j)
+            !$acc loop seq
+            do eq = 1, nGradEqn
+               Uhat = 0.5_RP * (UR(eq) - UL(eq)) * f % geom % jacobian(i,j)
+               f % storage(1) % unStar(eq,IX,i,j) = Uhat * f % geom % normal(IX,i,j)
+               f % storage(1) % unStar(eq,IY,i,j) = Uhat * f % geom % normal(IY,i,j)
+               f % storage(1) % unStar(eq,IZ,i,j) = Uhat * f % geom % normal(IZ,i,j)
+            end do
          end do               ; end do
 
          !Code to replace maxloc that is not supported 
