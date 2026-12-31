@@ -626,7 +626,7 @@ module EllipticBR2
 !        ---------------
 !
          integer       :: i,j,eq
-         real(kind=RP) :: UL(nGradEqn), UR(nGradEqn)
+         real(kind=RP) :: UL(NGRAD), UR(NGRAD)
          real(kind=RP) :: uStar
 
 
@@ -675,10 +675,10 @@ module EllipticBR2
 !        Local variables
 !        ---------------
 !
-         real(kind=RP) :: UL(nGradEqn), UR(nGradEqn)
-         real(kind=RP) :: Uhat(nGradEqn)
+         real(kind=RP) :: UL(NGRAD), UR(NGRAD)
+         real(kind=RP) :: Uhat
 
-         integer       :: i,j, maxId, Sidearray
+         integer       :: i,j,eq, maxId, Sidearray
          
          !$acc loop vector collapse(2) private(UL, UR, Uhat)
          do j = 0, f % Nf(2)  ; do i = 0, f % Nf(1)
@@ -690,10 +690,13 @@ module EllipticBR2
             call GradientVariables_Selector(gradVars, nEqn, nGradEqn, f % storage(2) % Q(:,i,j), UR, 0.0_RP, 0.0_RP)
 #endif
    
-            Uhat = 0.5_RP * (UR - UL) * f % geom % jacobian(i,j)
-            f % storage(1) % unStar(:,IX,i,j) = Uhat * f % geom % normal(IX,i,j)
-            f % storage(1) % unStar(:,IY,i,j) = Uhat * f % geom % normal(IY,i,j)
-            f % storage(1) % unStar(:,IZ,i,j) = Uhat * f % geom % normal(IZ,i,j)
+            !$acc loop seq
+            do eq = 1, nGradEqn
+               Uhat = 0.5_RP * (UR(eq) - UL(eq)) * f % geom % jacobian(i,j)
+               f % storage(1) % unStar(eq,IX,i,j) = Uhat * f % geom % normal(IX,i,j)
+               f % storage(1) % unStar(eq,IY,i,j) = Uhat * f % geom % normal(IY,i,j)
+               f % storage(1) % unStar(eq,IZ,i,j) = Uhat * f % geom % normal(IZ,i,j)
+            end do
          end do               ; end do
 
          !Code to replace maxloc that is not supported 
